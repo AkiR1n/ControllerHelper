@@ -1,0 +1,174 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Collections.Generic;
+using System.Text.Json;
+using System.Text.Encodings.Web;
+
+namespace ControllerHelper;
+
+enum OutputMode { Direct, XInput, DS4, DS5, DSE, Keyboard }
+enum GuideMethod { Auto, Native, GameBar }
+
+enum TriggerStyle { Off, Constant, Progressive, Pulse }
+sealed record TriggerSetting(TriggerStyle Style=TriggerStyle.Off,int Start=20,int Strength=35,int Frequency=15)
+{
+    public bool Valid=>Enum.IsDefined(Style) && Start is >=0 and <=90 && Strength is >=1 and <=100 && Frequency is >=1 and <=40;
+    public void Encode(Span<byte> effect){
+        effect.Clear();
+        if(!Valid || Style==TriggerStyle.Off){effect[0]=5;return;}
+        int first=Start/10,mask=0;
+        uint forces=0;
+        for(int zone=first;zone<10;zone++){
+            mask|=1<<zone;
+            int strength=Style==TriggerStyle.Progressive?Strength*(zone-first+1)/(10-first):Strength;
+            int step=Math.Clamp((strength*8+50)/100,1,8);
+            forces|=(uint)(step-1)<<(zone*3);
+        }
+        effect[0]=Style==TriggerStyle.Pulse?(byte)0x26:(byte)0x21;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(effect[1..],(ushort)mask);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(effect[3..],forces);
+        if(Style==TriggerStyle.Pulse)effect[9]=(byte)Frequency;
+    }
+}
+sealed record TriggerPair(bool Enabled,TriggerSetting Left,TriggerSetting Right)
+{
+    public bool Synchronized {get;init;}
+    public static readonly TriggerPair Default=new(false,new(),new());
+    public bool Valid=>Left is {Valid:true} && Right is {Valid:true} && (!Synchronized || Left==Right);
+    public static TriggerPair Parse(string value)=>JsonSerializer.Deserialize<TriggerPair>(value) is {Valid:true} pair?
+        pair:throw new InvalidDataException("扳机设置无效");
+}
+
+sealed record Profile
+{
+    public string Exe { get; set; } = "";
+    public bool Exclusive { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Managed { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public TriggerPair? Adaptive {get;init;}
+    public TriggerPair? TriggerEffects {get;set;}
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasResistance=>Adaptive is {Enabled:true} pair?
+        pair.Left.Style!=TriggerStyle.Off || pair.Right.Style!=TriggerStyle.Off:Resistance!=0;
+    public Profile Effective(bool manage,bool paused,TriggerPair? adaptive=null){
+        if(paused)return new();
+        var pair=adaptive is {Enabled:true,Valid:true}?adaptive:TriggerEffects;
+        var output=Copy() with{Adaptive=Virtual && pair is {Enabled:true,Valid:true}?pair:null};
+        if(!Virtual)return output with{Managed=false,Exclusive=false};
+        return manage?output with{Managed=true,Exclusive=false}:output;
+    }
+    // Read the old bool, but only persist the unambiguous output mode.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Xbox { get=>Mode==OutputMode.XInput; set=>Mode=value?OutputMode.XInput:OutputMode.Direct; }
+    [System.Text.Json.Serialization.JsonPropertyName("Xbox")]
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? LegacyXbox { get=>null; set { if(value is bool x)Xbox=x; } }
+    public OutputMode Mode { get; set; }
+    public bool Virtual => Mode is not (OutputMode.Direct or OutputMode.Keyboard);
+    public string ModeName => Mode switch {OutputMode.Direct=>"直连",OutputMode.Keyboard=>"键盘",_=>Mode.ToString()};
+    public int[] KeyboardKeys { get; set; } = new int[Sources.Length];
+    public bool? WhileRunning { get; set; }
+    public GuideMethod Guide { get; set; }
+    public int[] Keys { get; set; } = [3,1,2,4, 5,6,7,8, 9,10,11,12, 13,14,15,16, 17,9,0,0,0,0,0,0,0];
+    public int Left { get; set; } = 8;
+    public int Right { get; set; } = 8;
+    public int Trigger { get; set; } = 3;
+    public int Curve { get; set; } = 100;
+    public bool Flip { get; set; }
+    public bool Swap { get; set; }
+    public int Shift { get; set; }
+    public int[] Alternate { get; set; } = Enumerable.Repeat(-1,25).ToArray();
+    public int[] Hold { get; set; } = Enumerable.Repeat(-1,25).ToArray();
+    public int HoldMs { get; set; } = 400;
+    public bool TouchMouse { get; set; }
+    public int TouchInertia { get; set; } = 35;
+    public int Gyro { get; set; }
+    public int Gain { get; set; } = 100;
+    public bool InvertGyro { get; set; }
+    public int Smooth { get; set; } = 20;
+    public int Rumble { get; set; } = 80;
+    public int Light { get; set; }
+    public int Resistance { get; set; }
+    public int Speaker { get; set; } = -1;
+    public bool MuteMic { get; set; }
+    public string Title => Exe == "" ? "全局默认" : Path.GetFileName(Exe);
+    public Profile Copy() => this with { KeyboardKeys=(int[])KeyboardKeys.Clone(), Keys = (int[])Keys.Clone(), Alternate=(int[])Alternate.Clone(), Hold=(int[])Hold.Clone() };
+    public static readonly string[] Sources = ["□ 方块","× 叉","○ 圆圈","△ 三角","↑ 上","↓ 下","← 左","→ 右","创建","选项","L1","R1","L3","R3","L2","R2","PS","触板按下","静音键","Fn 左","Fn 右","左背键","右背键","触板左按","触板右按"];
+    public static readonly string[] Targets = ["不输出","A","B","X","Y","↑","↓","←","→","Back","Start","LB","RB","LS","RS","LT","RT","Guide"];
+    public void Validate()
+    {
+        if (!Enum.IsDefined(Mode) || !Enum.IsDefined(Guide) || Exe == null || (Exe != "" && (!Path.IsPathFullyQualified(Exe) || !Exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)))
+            || KeyboardKeys==null || KeyboardKeys.Length!=Sources.Length || KeyboardKeys.Any(key=>!KeyboardOutput.Labels.ContainsKey(key))
+            || Keys == null || Keys.Length != Sources.Length || Keys.Any(x => x < 0 || x >= Targets.Length)
+            || Alternate==null || Hold==null || Alternate.Length!=Keys.Length || Hold.Length!=Keys.Length
+            || Alternate.Concat(Hold).Any(x=>x< -1 || x>=Targets.Length) || Shift<0 || Shift>Sources.Length || HoldMs is <150 or >1200
+            || Left is <0 or >50 || Right is <0 or >50 || Trigger is <0 or >90 || Curve is <50 or >250
+            || TouchInertia is <0 or >100 || Gyro is <0 or >4 || Gain is <1 or >400 || Smooth is <0 or >95 || Rumble is <0 or >100
+            || TriggerEffects is {Valid:false} || Light is <0 or >5 || Resistance is <0 or >3 || Speaker is <-1 or >100)
+            throw new InvalidDataException("配置内容无效或版本不匹配");
+    }
+}
+sealed class Settings
+{
+    public static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ControllerHelper");
+    public static readonly string FileName = Path.Combine(Folder,"profiles.json");
+    public static readonly JsonSerializerOptions Format = new() { WriteIndented=true, IgnoreReadOnlyProperties=true, Encoder=JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    public bool KeepRunning { get; set; }
+    public bool Auto { get; set; } = true;
+    public List<Profile> Profiles { get; set; } = [new()];
+    public int Bind(string path){
+        int index=Profiles.FindIndex(p=>p.Exe.Equals(path,StringComparison.OrdinalIgnoreCase));
+        if(index<0){
+            Profiles.Add(Profiles[0].Copy() with{Exe=path,Xbox=true,WhileRunning=true});
+            index=Profiles.Count-1;
+        }
+        Auto=true;
+        return index;
+    }
+    public Profile Match(string path) => (Auto ? Profiles.FirstOrDefault(p=>p.Exe.Equals(path,StringComparison.OrdinalIgnoreCase)) : null) ?? Profiles[0];
+    readonly List<string> runningOrder=new();
+    public static bool IsOverlay(string path)=>Path.GetFileName(path).ToLowerInvariant() is
+        "gamebar.exe" or "gamebarftserver.exe" or "gamebarfullscreen.exe" or "xboxgamebarwidgets.exe" or "gamebarcompact.exe";
+    public Profile Resolve(string foreground,Profile? previous,Func<string,bool> isRunning)
+    {
+        if(!Auto){runningOrder.Clear();return Profiles[0];}
+        bool overlay=IsOverlay(foreground);
+        var match=overlay?Profiles[0]:Match(foreground);
+        // Foreground wins. Otherwise use the most recently launched or focused bound app.
+        var live=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach(var p in Profiles.Skip(1)){
+            if(!(p.WhileRunning??KeepRunning) || !(p==match || isRunning(p.Exe)))continue;
+            live.Add(p.Exe);
+            if(!runningOrder.Contains(p.Exe))runningOrder.Add(p.Exe);
+        }
+        runningOrder.RemoveAll(path=>!live.Contains(path));
+        if(match!=Profiles[0]){
+            if(runningOrder.Remove(match.Exe))runningOrder.Add(match.Exe);
+            return match;
+        }
+        if(overlay && previous!=null && Profiles.Contains(previous) &&
+           (previous.Exe=="" || live.Contains(previous.Exe) || isRunning(previous.Exe)))return previous;
+        return runningOrder.Count>0?Match(runningOrder[^1]):Profiles[0];
+    }
+    public static Settings Load(string file)
+    {
+        if (!File.Exists(file)) return new();
+        if (new FileInfo(file).Length > 4_000_000) throw new InvalidDataException("配置文件过大");
+        var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(file)) ?? throw new InvalidDataException();
+        if(s.Profiles is not { Count: >0 } || s.Profiles[0].Exe!="" ||
+           s.Profiles.Select(p=>p.Exe).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=s.Profiles.Count)
+            throw new InvalidDataException("缺少默认方案或重复绑定");
+        foreach(var p in s.Profiles) p.Validate();
+        return s;
+    }
+    public void Save(string file)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        var tmp=file+".new";
+        File.WriteAllText(tmp,JsonSerializer.Serialize(this,Format));
+        if(File.Exists(file)) File.Replace(tmp,file,file+".bak");
+        else File.Move(tmp,file);
+    }
+}

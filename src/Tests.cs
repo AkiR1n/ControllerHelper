@@ -1,0 +1,338 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Diagnostics;
+using System.Collections.Generic;
+
+namespace ControllerHelper;
+
+static class Tests
+{
+    public static int Run(string mode)
+    {
+        var output=new List<string>();
+        void Check(bool ok,string test){
+            if(!ok)throw new Exception("FAIL: "+test);
+            output.Add("PASS "+test);
+        }
+        try{
+            byte[] b=new byte[64];b[0]=1;b[1]=b[2]=b[3]=b[4]=128;b[8]=8;b[33]=b[37]=128;
+            var p=new Profile();
+            var m=new Mapper();
+            Output Read(){
+                if(!Frame.Parse(b,out var f))throw new Exception("USB parse");
+                return m.Apply(f,p,.004);
+            }
+            Check(Read()==default,"neutral");
+            var original=new Profile{Exclusive=true,Left=23};
+            var managed=original.Effective(true,false);
+            Check(!managed.Managed && managed.Mode==OutputMode.Direct && !managed.Exclusive && managed.Left==23 && !original.Virtual && original.Exclusive,"direct overrides takeover, preserve profile");
+            using(var releasedEngine=new Engine()){
+                releasedEngine.Desired=managed;
+                Check(SpinWait.SpinUntil(()=>releasedEngine.Current.Released,1500) && releasedEngine.Current.Raw==null && !releasedEngine.Current.Managed && !releasedEngine.Current.Virtual,"direct engine releases device without opening HID");
+            }
+            Check(!original.Effective(true,true).Managed && !original.Effective(true,true).Virtual,"pause bypasses filter");
+            foreach(var protocol in new[]{OutputMode.DS4,OutputMode.DS5,OutputMode.DSE,OutputMode.XInput})
+                Check((original with{Mode=protocol}).Effective(true,false).Mode==protocol,"managed "+protocol);
+            const string id=@"HID\VID_054C&PID_0DF2&MI_03\9&AB&0&0000";
+            Check(Takeover.DeviceId(@"\\?\hid#vid_054c&pid_0df2&mi_03#9&ab&0&0000#{guid}")==id,"HID instance selection");
+            var owned=HideChange.Plan(id,"app",["other"],[],false,false);
+            Check(owned.AddApp && owned.Activate && owned.Remove(["other",id,"new"],id).SequenceEqual(["other","new"]),"remove own rule only");
+            var shared=HideChange.Plan(id,"app",["APP"],["other"],true,false);
+            Check(!shared.AddApp && !shared.Activate,"preserve previous app and active flag");
+            bool Rejected(string[] ids,bool active,bool inverse){
+                try{HideChange.Plan(id,"app",[],ids,active,inverse);return false;}catch(IOException){return true;}
+            }
+            Check(Rejected(["other"],false,false) && Rejected([],true,true) && Rejected([id+"!1"],true,false),"reject inactive rules, inverse and session conflict");
+            b[8]=0x21;b[5]=255;b[9]=0x11;
+            Check(Read()==new Output(0x1129,255,0,0,0,0,0),"USB Cross, diagonal, Create, LB, LT");
+            p.Keys[1]=2;
+            Check(Read().Buttons==0x2129,"remap");
+            b[1]=0;b[2]=0;b[3]=255;
+            Check(Read().LX< -23000 && Read().LY>23000 && Read().RX==32767,"radial dead zone and axes");
+            b[18]=64;b[19]=6;p.Gyro=1;
+            Check(Read().RX<21000,"gyro stick");
+            p.Gyro=3;Check(Read().DX<0,"gyro mouse");
+            b[10]=0xc0;p.Keys[21]=4;p.Keys[22]=3;
+            Check((Read().Buttons&0xc000)==0xc000,"Edge paddles");
+            var bt=new byte[78];bt[0]=0x31;b.AsSpan(1).CopyTo(bt.AsSpan(2));
+            BitConverter.GetBytes(Reports.Crc(0xa1,bt.AsSpan(0,74))).CopyTo(bt,74);
+            Check(Frame.Parse(bt,out var f)&&f.BT&&f.Full&&f.Held(1)&&f.LT==255,"Bluetooth full report");
+            bt[11]^=1;Check(!Frame.Parse(bt,out _) && !Frame.Parse(b.AsSpan(0,5),out _),"corrupt and short packets");
+            Array.Clear(bt);bt[0]=1;bt[5]=0x28;bt[8]=187;
+            Check(Frame.Parse(bt,out f)&&!f.Full&&f.Held(1)&&f.LT==187 && Frame.Parse(bt.AsSpan(0,10),out f) && f.BT,"Bluetooth simple report");
+            Check(Reports.Crc((byte)'1',"23456789"u8)==0xcbf43926u,"CRC32 reference");
+            var data=Reports.Make(true,1,p,0xffff,true,true,true);
+            Check(data.Length==78 && data[5]==204 && data[6]==204 && data[1]==16,"BT feedback");
+            var triggerPair=new TriggerPair(true,new(TriggerStyle.Progressive,20,100),new(TriggerStyle.Pulse,50,60,17));
+            var game=new Profile{Mode=OutputMode.XInput,Resistance=2,Rumble=100};
+            var custom=game with{TriggerEffects=triggerPair};
+            var savedEffects=System.Text.Json.JsonSerializer.Deserialize<Profile>(System.Text.Json.JsonSerializer.Serialize(custom,Settings.Format))!;
+            savedEffects.Validate();
+            Check(savedEffects.Effective(false,false).Adaptive==triggerPair && game.TriggerEffects==null,"per-profile triggers saved independently");
+            var overridePair=triggerPair with{Left=new(TriggerStyle.Constant)};
+            Check(custom.Effective(true,false,overridePair).Adaptive==overridePair && custom.Effective(true,false,TriggerPair.Default).Adaptive==triggerPair,"trigger override priority and restore");
+            Check(custom.Effective(false,true).Adaptive==null && (custom with{Mode=OutputMode.Keyboard}).Effective(false,false).Adaptive==null,"profile triggers released");
+            var on=game.Effective(true,false,triggerPair);
+            Check(on.HasResistance && game.Adaptive==null && TriggerPair.Parse(System.Text.Json.JsonSerializer.Serialize(triggerPair))==triggerPair,"trigger preference round trip and profile isolation");
+            var effect=Reports.Make(false,0,on,0x7500,false,true,true);
+            Check(effect[11]==0x26 && effect[12]==224 && effect[13]==3 && effect[20]==17,"right pulse zones and Hz");
+            Check(effect[22]==0x21 && effect[23]==252 && effect[24]==3 && (effect[28]&56)==56,"left progressive ramp");
+            Check(effect[3]==0 && effect[4]==117 && Reports.Make(false,0,on,0x0075,false,false,true)[3]==117,"isolated test motors");
+            var wire=Reports.Make(true,2,on,0x7500,false,true,true);
+            Check(wire.AsSpan(3,47).SequenceEqual(effect.AsSpan(1)) && Reports.Crc(0xa2,wire.AsSpan(0,74))==BitConverter.ToUInt32(wire,74),"trigger BT framing and checksum");
+            var off=Reports.Make(false,0,game.Effective(false,false,TriggerPair.Default with{Enabled=true}),0,false,true,false);
+            Check(off[11]==5 && off[22]==5,"global off overrides local resistance");
+            Check(Reports.Make(false,0,game.Effective(false,false,TriggerPair.Default),0,false,true,false)[13]==120,"restore per application resistance");
+            Check(game.Effective(true,true,triggerPair).Adaptive==null && new Profile().Effective(true,false,triggerPair).Adaptive==null &&
+                new Profile{Mode=OutputMode.Keyboard}.Effective(false,false,triggerPair).Adaptive==null,"pause direct keyboard no trigger override");
+            Check(!(triggerPair.Left with{Strength=255}).Valid && !(triggerPair.Right with{Frequency=0}).Valid,"invalid trigger bounds");
+            var s=new Settings();s.Profiles.Add(new(){Exe=@"C:\Games\Test.exe",Xbox=true});
+            Check(s.Match(@"c:\games\TEST.exe").Xbox && !s.Match(@"D:\Games\Test.exe").Xbox,"exact path / fallback");
+            s.KeepRunning=true;
+            Check(s.Resolve("",s.Profiles[1],_=>true).Xbox && !s.Resolve("",s.Profiles[1],_=>false).Xbox,"process lifetime");
+            s.Auto=false;
+            Check(!s.Resolve(s.Profiles[1].Exe,s.Profiles[1],_=>true).Xbox,"disabled auto");
+            var layers=new Profile{Shift=11};
+            layers.Alternate[1]=4;layers.Keys[10]=0;
+            var layered=new Mapper();
+            var cross=new Frame(128,128,128,128,0,0,2,0,0,100,false,true,false);
+            Check(layered.Apply(cross with {Bits=1026},layers,.002).Buttons==0x8000,"shift chord");
+            layers.Hold[1]=3;
+            Check(layered.Apply(cross,layers,.1).Buttons==0 && layered.Apply(cross,layers,.31).Buttons==0x4000 &&
+                  layered.Apply(cross with {Bits=0},layers,.01).Buttons==0,"hold without extra tap");
+            layered.Apply(cross,layers,.06);
+            Check(layered.Apply(cross with {Bits=0},layers,.01).Buttons==0x1000,"short tap");
+            var keysProfile=new Profile{Mode=OutputMode.Keyboard,Exclusive=true,Trigger=10};
+            keysProfile.KeyboardKeys[0]=keysProfile.KeyboardKeys[1]='K';
+            keysProfile.KeyboardKeys[14]=32;
+            var kb=keysProfile.Effective(true,false);
+            Check(!kb.Managed && !kb.Virtual && !kb.Exclusive && kb.Mode==OutputMode.Keyboard && kb.Effective(true,true).Mode==OutputMode.Direct,"keyboard and pause outside virtual takeover");
+            keysProfile.KeyboardKeys[1]='P';
+            Check(kb.KeyboardKeys[1]=='K' && kb.Keys[1]==1,"independent keyboard and controller mappings");
+            var events=new List<int>();
+            var neutral=cross with{Bits=0};
+            using(var writer=new KeyboardOutput((k,down)=>{events.Add(down?k:-k);return true;})){
+                writer.Submit(cross,kb,true);
+                writer.Submit(neutral,kb,true);
+                Check(events.Count==0,"ignore buttons held when switching");
+                writer.Submit(cross,kb,true);writer.Submit(cross,kb,true);
+                writer.Submit(cross with{Bits=3},kb,true);
+                writer.Submit(cross with{Bits=1},kb,true);
+                Check(events.SequenceEqual(new[]{75}),"one down, two sources share one key");
+                writer.Submit(neutral,kb,true);
+                Check(events.SequenceEqual(new[]{75,-75}),"last source releases key");
+                events.Clear();
+                writer.Submit(cross with{Bits=1<<14,LT=25},kb,true);
+                Check(events.Count==0,"trigger within dead zone");
+                writer.Submit(cross with{Bits=1<<14,LT=26},kb,true);
+                writer.Submit(cross,kb,false);writer.Submit(cross,kb,true);
+                Check(events.SequenceEqual(new[]{32,-32}),"focus loss releases and held input stays blocked");
+                events.Clear();
+                writer.Submit(neutral,kb,true);writer.Submit(cross,kb,true);
+                writer.Submit(cross,original,true);
+                Check(events.SequenceEqual(new[]{75,-75}),"direct transition releases keys");
+                events.Clear();
+                writer.Submit(neutral,kb,true);writer.Submit(cross,kb,true);
+            }
+            Check(events.SequenceEqual(new[]{75,-75}),"keyboard dispose releases on disconnect");
+            var restoredKeys=System.Text.Json.JsonSerializer.Deserialize<Profile>(System.Text.Json.JsonSerializer.Serialize(kb,Settings.Format))!;
+            restoredKeys.Validate();
+            Check(restoredKeys.KeyboardKeys.SequenceEqual(kb.KeyboardKeys) && restoredKeys.Mode==OutputMode.Keyboard,"keyboard profile round trip");
+            foreach(int[] invalid in new[]{new int[2],Enumerable.Repeat(999,25).ToArray()}){
+                try{(kb with{KeyboardKeys=invalid}).Validate();throw new Exception("invalid keyboard map accepted");}
+                catch(InvalidDataException){Check(true,"reject invalid keyboard map "+invalid.Length);}
+            }
+            var touch=new Profile {TouchMouse=true};
+            var firstContact=new Frame(128,128,128,128,0,0,0,0,0,100,false,true,false,500,500,1);
+            var tm=new Mapper();
+            Check(tm.Apply(firstContact,touch,.001).DX==0 && tm.Apply(firstContact with {TouchX=522},touch,.001).DX==22,"touch delta");
+            Check(f.Contacts==0,"basic Bluetooth has no touch contacts");
+            var pad=new byte[64];pad[0]=1;pad[8]=8;pad[10]=2;
+            void Point(int offset,int id,int x,int y){
+                pad[offset]=(byte)id;pad[offset+1]=(byte)x;
+                pad[offset+2]=(byte)((x>>8)|(y<<4));pad[offset+3]=(byte)(y>>4);
+            }
+            Point(33,0,411,941);Point(37,127,1901,1033);
+            Check(Frame.Parse(pad,out var pair) && pair is {Contacts:2,Finger:0,TouchX:411,TouchY:941,Finger2:127,TouchX2:1901,TouchY2:1033}
+                && pair.Held(17) && pair.Held(23) && pair.Held(24),"USB two contacts and both click zones");
+            Array.Clear(bt);bt[0]=0x31;pad.AsSpan(1).CopyTo(bt.AsSpan(2));
+            BitConverter.GetBytes(Reports.Crc(0xa1,bt.AsSpan(0,74))).CopyTo(bt,74);
+            Check(Frame.Parse(bt,out var wireless) && wireless==(pair with{BT=true}),"Bluetooth two contact coordinates");
+            pad[33]=128;
+            Check(Frame.Parse(pad,out var solo) && solo.Contacts==1 && solo.Finger==-1 && solo.Finger2==127
+                && !solo.Held(23) && solo.Held(24),"second slot only");
+            var pointer=new Mapper();
+            Check(pointer.Apply(pair,touch,.01).DX==0 && pointer.Apply(solo,touch,.01).DX==0,"no jump on finger handoff");
+            Check(pointer.Apply(solo with{TouchX2=1885},touch,.01).DX==-16,"second slot mouse motion");
+            Point(33,127,1873,1033);Point(37,5,300,400);
+            Check(Frame.Parse(pad,out var swap) && pointer.Apply(swap,touch,.01).DX==-12,"track pointer by ID across slots");
+            pad[33]=pad[37]=128;
+            Check(Frame.Parse(pad,out var up) && up.Contacts==0 && !up.Held(23) && !up.Held(24) &&
+                pointer.Apply(up,touch,.01).DX==0 && pointer.Apply(solo,touch,.01).DX==0,"release and retouch");
+            var released=firstContact with{Finger=-1};
+            Mapper Flick(Profile profile,int step){
+                var pointerMap=new Mapper();
+                for(int ms=0;ms<=80;ms+=step)
+                    pointerMap.Apply(firstContact with{TouchX=500+ms,TouchY=500-ms},profile,step*.001);
+                return pointerMap;
+            }
+            int Distance(int amount,int step){
+                var profile=touch with{TouchInertia=amount};
+                var glide=Flick(profile,step);
+                int total=0;
+                for(int ms=0;ms<2000;ms+=step){
+                    var motion=glide.Apply(released,profile,step*.001);
+                    if(motion.DX<0 || motion.DX!=-motion.DY || (ms>=1900 && motion.DX!=0))throw new Exception("inertia direction or settling");
+                    total+=motion.DX;
+                }
+                return total;
+            }
+            int shortRoll=Distance(35,1),longRoll=Distance(100,1);
+            Check(Distance(0,1)==0 && shortRoll>0 && longRoll>shortRoll,"inertia off and strength");
+            Check(Math.Abs(shortRoll-Distance(35,4))<=1 && Math.Abs(longRoll-Distance(100,8))<=1,"inertia 1/4/8ms "+shortRoll+" / "+longRoll);
+            var moving=Flick(touch,4);
+            Check(moving.Apply(released,touch,.008).DX>0 && moving.Apply(firstContact,touch,.008).DX==0 &&
+                moving.Apply(released,touch,.008).DX==0,"touch cancels glide");
+            moving=Flick(touch,4);
+            for(int i=0;i<15;i++)moving.Apply(firstContact with{TouchX=580,TouchY=420},touch,.004);
+            Check(moving.Apply(released,touch,.008).DX==0,"no glide after resting");
+            foreach(var halt in new[]{released with{Bits=1<<17},pair,firstContact with{Finger=55}}){
+                moving=Flick(touch,4);
+                moving.Apply(halt,touch,.004);
+                Check(moving.Apply(released,touch,.008).DX==0,"glide cancel on click, multi-touch or handoff "+halt.Bits);
+            }
+            moving=Flick(touch,4);
+            Check(moving.Apply(released,touch,.1).DX==0 && moving.Apply(released,touch,.008).DX==0,"no stale report glide");
+            moving=Flick(touch,4);
+            Check(moving.Apply(released,touch with{TouchMouse=false},.008).DX==0 && moving.Apply(released,touch,.008).DX==0,"disabled stops glide");
+            var appConfig=new Settings();
+            var first=appConfig.Profiles[appConfig.Bind(@"C:\One\App.exe")];
+            var second=appConfig.Profiles[appConfig.Bind(@"C:\Two\App.exe")];
+            first.Mode=OutputMode.DSE;first.Left=32;first.Right=38;first.Trigger=52;
+            second.Mode=OutputMode.DS4;second.Left=1;second.Right=1;second.Trigger=1;
+            var running=new HashSet<string>{first.Exe};
+            Check(appConfig.Resolve("",null,running.Contains)==first,"launch in background applies DSE");
+            running.Add(second.Exe);
+            Check(appConfig.Resolve("",first,running.Contains)==second,"newly launched DS4 takes priority");
+            Check(appConfig.Resolve(first.Exe,second,running.Contains)==first,"foreground overrides startup");
+            Check(appConfig.Resolve("",first,running.Contains)==first,"background retention");
+            running.Remove(first.Exe);
+            Check(appConfig.Resolve("",first,running.Contains)==second,"exit restores previous app");
+            second.WhileRunning=false;
+            Check(appConfig.Resolve("",second,running.Contains)==appConfig.Profiles[0],"foreground only");
+            second.Mode=OutputMode.XInput;
+            Check(appConfig.Resolve(@"C:\WindowsApps\GameBar.exe",second,running.Contains)==second,"Game Bar retains XInput");
+            running.Clear();
+            Check(appConfig.Resolve("GameBar.exe",second,running.Contains)==appConfig.Profiles[0],"exit during overlay");
+            var offset=cross with{LX=147,RX=154,LT=103,RT=80,Bits=0xc000};
+            var near=new Mapper().Apply(offset,first,.004);
+            var far=new Mapper().Apply(offset,second,.004);
+            Check(near==default && far.LX>0 && far.RX>0 && far.LT>0 && far.RT>0,"independent stick and trigger dead zones");
+            var ps=new Mapper().Apply(cross with{Bits=1<<16},second,.004);
+            var key=new GuideSwitch();
+            Check(ps.Buttons==0x400 && key.Rising(ps) && !key.Rising(ps) && !key.Rising(default) && key.Rising(ps),"PS -> Guide once per press");
+            Check(GuideSwitch.NeedsShortcut(GuideMethod.Auto,false) && !GuideSwitch.NeedsShortcut(GuideMethod.Auto,true)
+                && !GuideSwitch.NeedsShortcut(GuideMethod.Native,false) && GuideSwitch.NeedsShortcut(GuideMethod.GameBar,true),"Guide auto and override");
+            var navigation=GuideSwitch.Navigation();
+            Check(new Mapper().Apply(cross with{Bits=0,LX=127,RY=127},navigation,.004)==default,"Game Bar centered sticks stay neutral");
+            var nav=new Mapper().Apply(cross with{Bits=2|4|16|128|1024|2048},navigation,.004);
+            var chord=nav with{Buttons=(ushort)(nav.Buttons|0x400)};
+            Check(GuideSwitch.Report(chord,GuideMethod.Auto)==chord && GuideSwitch.Report(chord,GuideMethod.Native)==chord &&
+                GuideSwitch.Report(chord,GuideMethod.GameBar)==nav,"Guide chord routed without duplicate system calls");
+            var heldGuide=new GuideSwitch();
+            Check(Enumerable.Range(0,1500).Count(_=>heldGuide.Rising(chord))==1 && !heldGuide.Rising(nav) && heldGuide.Rising(chord),"Guide hold and release");
+            var analog=new Mapper().Apply(firstContact with{Bits=(1<<14)|(1<<15),LT=6,RT=255,LX=190,RY=80},navigation,.004);
+            Check(analog.LT==6 && analog.RT==255 && analog.LX>0 && analog.RY>0 && analog.DX==0 && analog.DY==0,"overlay analog and mouse isolation");
+            Check(nav.Buttons==0x3309,"Game Bar A B dpad and bumpers");
+            Check(SonyReport.Buttons(default)==8 && SonyReport.Buttons(nav)==0x361 && SonyReport.Buttons(new(0xf3f0,1,1,0,0,0,0))==0xfff8,
+                "DS4 neutral, diagonal, face buttons, shoulders, triggers and clicks");
+            Check(SonyReport.Special(ps,true)==3 && SonyReport.Axis(0)==128 && SonyReport.Axis(-32767)==0 && SonyReport.Axis(32767)==255,"Sony PS touch and axis limits");
+            byte[] sony=new byte[64];sony[0]=1;
+            var extreme=new Output(0x1409,3,171,-32767,32767,32767,-32767);
+            bt[11]=0xf4;
+            SonyReport.Pack(sony.AsSpan(1),extreme,bt,true,37,true);
+            Check(Frame.Parse(sony,out var edge) && edge.LX==0 && edge.LY==0 && edge.RX==255 && edge.RY==255 && edge.LT==3 &&
+                edge.RT==171 && edge.Held(1) && edge.Held(16) && edge.Held(17) && edge.Held(21) && edge.Contacts==2 &&
+                edge.TouchX2==pair.TouchX2 && sony[7]==37,"BT to DSE USB body with both touches and Edge keys");
+            SonyReport.Pack(sony.AsSpan(1),ps,bt,false,38,false);
+            Check(Frame.Parse(sony,out var ds5) && !ds5.Held(21) && ds5.Held(16) && ds5.Held(18) && ds5.Contacts==2,"DS5 drops Edge-only bits");
+            SonyReport.Pack(sony.AsSpan(1),default,default,false,39,false);
+            Check(Frame.Parse(sony,out var idle) && idle.Contacts==0 && idle.Bits==0 && idle.LX==128,"neutral Sony report clears contacts");
+            using(var context=new HIDMaestro.HMContext()){
+                context.LoadDefaultProfiles();
+                Check(VirtualSense.Persona(context,true).Id=="dualsense-edge" && VirtualSense.Persona(context,false).Id=="dualsense","HIDMaestro DSE and DS5 profiles + USB IDs");
+            }
+            var legacy=System.Text.Json.JsonSerializer.Deserialize<Profile>("{\"Xbox\":true}")!;
+            Check(legacy.Mode==OutputMode.XInput && !new Profile().Virtual,"migrate 2.2 Xbox flag");
+            Check(legacy.TouchInertia==35 && !legacy.TouchMouse && legacy.KeyboardKeys.All(k=>k==0),"legacy defaults without keyboard output");
+            first.TouchInertia=71;
+            Check(second.TouchInertia==35,"independent inertia");
+            foreach(int bad in new[]{-1,101}){
+                try{(first with{TouchInertia=bad}).Validate();throw new Exception("invalid inertia accepted");}
+                catch(InvalidDataException){Check(true,"invalid inertia rejected "+bad);}
+            }
+            foreach(var modeValue in Enum.GetValues<OutputMode>()){
+                first.Mode=modeValue;
+                var json=System.Text.Json.JsonSerializer.Serialize(first,Settings.Format);
+                var saved=System.Text.Json.JsonSerializer.Deserialize<Profile>(json)!;
+                saved.Validate();
+                Check(saved.Mode==modeValue && saved.TouchInertia==71 && saved.Left==32 && saved.WhileRunning==true && !json.Contains("\"Xbox\""),"round trip "+modeValue);
+            }
+            string temp=Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".json");
+            try{s.Save(temp);Check(Settings.Load(temp).Profiles[1].Xbox,"settings roundtrip");}finally{File.Delete(temp);}
+            p.Keys[0]=19;try{p.Validate();throw new Exception("bad map accepted");}catch(InvalidDataException){output.Add("PASS invalid map rejected");}
+            if(mode=="--device" || mode=="--loopback"){
+                var d=Reports.Find();using var stream=Reports.Open(d);
+                var raw=new byte[d.GetMaxInputReportLength()];
+                var sw=Stopwatch.StartNew();int n=0,peak=0;
+                do{
+                    int len=stream.Read(raw,0,raw.Length);
+                    if(Frame.Parse(raw.AsSpan(0,len),out f)){n++;peak=Math.Max(peak,f.Contacts);}
+                }while(sw.ElapsedMilliseconds<1050);
+                Check(n>0,$"HID PID={d.ProductID:X4} frames={n} peakContacts={peak} in {sw.ElapsedMilliseconds}ms length={raw.Length} full={f.Full} BT={f.BT} battery={f.Battery} axes={f.LX},{f.LY},{f.RX},{f.RY}");
+                output.Add("Audio: "+AudioScope.Describe());
+                int before=Native.Count();
+                output.Add("Existing XInput devices: "+before);
+                if(mode=="--loopback"){
+                    using(var xbox=new Xbox()){
+                        xbox.Submit(default);
+                        Thread.Sleep(450);
+                        int slot=xbox.Slot;
+                        var available=SpinWait.SpinUntil(()=>Native.Count()==before+1,5500);
+                        var sample=m.Apply(f,new Profile(),.001);
+                        xbox.Submit(sample with {Buttons=0,LT=0,RT=0,LX=121,LY=-234,RX=345,RY=-456});
+                        Thread.Sleep(40);
+                        Native.XInputGetState(slot,out var echo);
+                        Check(echo.LX==121 && echo.LY==-234 && echo.RX==345 && echo.RY==-456,$"XInput axis loopback {echo.LX},{echo.LY},{echo.RX},{echo.RY}");
+                        xbox.Submit(default);
+                        Thread.Sleep(40);
+                        var rc=Native.XInputGetState(slot,out var state);
+                        Check(available && rc==0 && state.Buttons==0 && state.RX==0,$"ViGEm neutral -> XInput slot {slot}, count={Native.Count()}, rc={rc}, buttons={state.Buttons}, RX={state.RX}");
+                        uint motors=0x80004000;
+                        try{
+                            Check(Native.XInputSetState(slot,ref motors)==0 && SpinWait.SpinUntil(()=>xbox.Motors!=0,1000),"XInput feedback -> ViGEm callback (physical rumble disabled)");
+                        }finally{motors=0;Native.XInputSetState(slot,ref motors);}
+                    }
+                    Check(SpinWait.SpinUntil(()=>Native.Count()==before,5500),"virtual unplug");
+                    using var engine=new Engine();
+                    Check(SpinWait.SpinUntil(()=>engine.Current.Released,3000),"engine native");
+                    engine.Desired=new Profile{Xbox=true,Rumble=0};
+                    Check(SpinWait.SpinUntil(()=>engine.Current.Xbox && Native.Count()==before+1,5500),"live DualSense -> engine -> XInput");
+                    Thread.Sleep(550);
+                    var snapshot=engine.Current;
+                    output.Add("Expected "+snapshot.Mapped.ToString());
+                    for(int i=0;i<4;i++)if(Native.XInputGetState(i,out var actual)==0)output.Add($"Slot {i} packet {actual.Packet}: {actual.LX},{actual.LY},{actual.RX},{actual.RY}, triggers {actual.LT}/{actual.RT}");
+                    Check(Enumerable.Range(0,4).Any(i=>Native.XInputGetState(i,out var actual)==0 &&
+                        actual.LX==snapshot.Mapped.LX && actual.RY==snapshot.Mapped.RY && actual.LT==snapshot.Mapped.LT &&
+                        actual.RX==snapshot.Mapped.RX && actual.LY==snapshot.Mapped.LY && actual.RT==snapshot.Mapped.RT),"live axes & triggers match");
+                    engine.Desired=new Profile();
+                    Check(SpinWait.SpinUntil(()=>engine.Current.Released && Native.Count()==before,5500),"engine return to native");
+                }
+            }
+            return 0;
+        }catch(Exception e){output.Add(e.ToString());return 1;}
+        finally{File.WriteAllLines(Path.Combine(AppContext.BaseDirectory,"test-results.txt"),output);}
+    }
+}

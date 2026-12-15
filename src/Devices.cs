@@ -1,0 +1,306 @@
+using System;
+using System.Buffers.Binary;
+using System.Linq;
+using System.IO;
+using System.Runtime.InteropServices;
+using HidSharp;
+using Nefarius.ViGEm.Client;
+using Nefarius.ViGEm.Client.Targets;
+using NAudio.CoreAudioApi;
+
+namespace ControllerHelper;
+
+static class Reports
+{
+    public static uint Crc(byte prefix,ReadOnlySpan<byte> bytes)
+    {
+        uint c=uint.MaxValue;
+        void Add(byte b){
+            c^=b;
+            for(int i=0;i<8;i++) c=(c>>1)^((c&1)==1?0xedb88320u:0u);
+        }
+        Add(prefix);
+        foreach(byte b in bytes)Add(b);
+        return ~c;
+    }
+    public static byte[] Make(bool bt,int seq,Profile p,int motors,bool light,bool triggers,bool vibration)
+    {
+        byte[] data=new byte[bt?78:48];
+        data[0]=(byte)(bt?0x31:2);
+        if(bt){data[1]=(byte)(seq<<4);data[2]=0x10;}
+        var b=data.AsSpan(bt?3:1);
+        if(vibration){
+            b[0]|=3;
+            b[2]=(byte)((motors&255)*p.Rumble/100);
+            b[3]=(byte)(((motors>>8)&255)*p.Rumble/100);
+        }
+        if(triggers){
+            b[0]|=12;
+            if(p.Adaptive is {Enabled:true} pair){
+                pair.Right.Encode(b.Slice(10,11));
+                pair.Left.Encode(b.Slice(21,11));
+            }else{
+                b[10]=b[21]=(byte)(p.Resistance==0?5:1);
+                b[11]=b[22]=48;
+                b[12]=b[23]=(byte)(p.Resistance*60);
+            }
+        }
+        if(light){
+            if(p.Light==0)b[1]|=8;
+            else {
+                b[1]|=4;
+                (int r,int g,int blue)=p.Light switch {1=>(26,110,255),2=>(8,190,130),3=>(152,55,235),4=>(255,65,12),_=>(0,0,0)};
+                b[44]=(byte)r;b[45]=(byte)g;b[46]=(byte)blue;
+            }
+        }
+        if(bt)BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(74),Crc(0xa2,data.AsSpan(0,74)));
+        return data;
+    }
+    [DllImport("cfgmgr32.dll",CharSet=CharSet.Unicode)]
+    static extern int CM_Locate_DevNodeW(out uint node,string id,int flags);
+    [DllImport("cfgmgr32.dll")]
+    static extern int CM_Get_Parent(out uint parent,uint node,int flags);
+    [DllImport("cfgmgr32.dll",CharSet=CharSet.Unicode)]
+    static extern int CM_Get_Device_IDW(uint node,System.Text.StringBuilder id,int length,int flags);
+    // Follow the HID collection to its bus. The virtual personas use the same VID/PID as Sony.
+    public static bool IsPhysical(string path){
+        var parts=path.Split('#');
+        if(parts.Length<4)return false;
+        if(CM_Locate_DevNodeW(out var node,@"HID\"+parts[1]+@"\"+parts[2],0)!=0)return false;
+        var id=new System.Text.StringBuilder(512);
+        for(int i=0;i<12 && CM_Get_Parent(out var parent,node,0)==0;i++){
+            node=parent;
+            if(CM_Get_Device_IDW(node,id,id.Capacity,0)!=0)return false;
+            string key=id.ToString().ToUpperInvariant();
+            if(key.Contains("HIDMAESTRO") || key.Contains("VIGEM") || key.Contains("VIRTUALPAD"))return false;
+            if(key.StartsWith(@"USB\") || key.StartsWith(@"BTHENUM\") || key.StartsWith(@"BTHLEDEVICE\"))return true;
+        }
+        return false;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct PropertyKey {public Guid Format;public uint Key;}
+    [DllImport("cfgmgr32.dll",CharSet=CharSet.Unicode)]
+    static extern int CM_Get_DevNode_PropertyW(uint node,ref PropertyKey key,out uint type,byte[] bytes,ref uint size,uint flags);
+    public static bool FilterAttached(string id){
+        var key=new PropertyKey{Format=new Guid("540B947E-8B40-45BC-A8A2-6A0B894CBDA2"),Key=14};
+        var data=new byte[8192];
+        uint size=(uint)data.Length;
+        return CM_Locate_DevNodeW(out var node,id,0)==0 &&
+            CM_Get_DevNode_PropertyW(node,ref key,out _,data,ref size,0)==0 &&
+            System.Text.Encoding.Unicode.GetString(data,0,(int)size).Split('\0').Contains(@"\Driver\HidHide",StringComparer.OrdinalIgnoreCase);
+    }
+    public static HidDevice Find() => DeviceList.Local.GetHidDevices(0x054c)
+        .Where(d=>d.ProductID is 0x0ce6 or 0x0df2 && d.GetMaxInputReportLength()>=64 && IsPhysical(d.DevicePath))
+        .OrderBy(d=>d.GetMaxInputReportLength()).FirstOrDefault() ?? throw new IOException("等待 DualSense 接入");
+    public static HidStream Open(HidDevice d,bool enhanced=false)
+    {
+        var s=d.Open();
+        s.ReadTimeout=450;s.WriteTimeout=120;
+        if(enhanced && d.GetMaxInputReportLength()>64){
+            byte[] calibration=new byte[41]; calibration[0]=5;
+            try{s.GetFeature(calibration);}catch(IOException){}
+        }
+        return s;
+    }
+}
+
+sealed class InputStream : IDisposable
+{
+    readonly HidStream? shared;
+    readonly FileStream? exclusive;
+    public bool Locked=>exclusive!=null;
+    public InputStream(HidDevice device,bool request,bool enhanced){
+        if(request){
+            try{
+                exclusive=new FileStream(device.DevicePath,FileMode.Open,FileAccess.ReadWrite,FileShare.None,1,FileOptions.Asynchronous);
+                if(enhanced && device.GetMaxInputReportLength()>64)EnableMotion();
+                return;
+            }catch(Exception e) when(e is IOException or UnauthorizedAccessException){
+                exclusive?.Dispose();exclusive=null;
+            }
+        }
+        shared=Reports.Open(device,enhanced);
+    }
+    [DllImport("hid.dll")] static extern bool HidD_GetFeature(Microsoft.Win32.SafeHandles.SafeFileHandle handle,[In,Out]byte[] buffer,int length);
+    public void EnableMotion(){
+        var buf=new byte[41];buf[0]=5;
+        if(exclusive!=null)HidD_GetFeature(exclusive.SafeFileHandle,buf,buf.Length);
+        else try{shared!.GetFeature(buf);}catch(IOException){}
+    }
+    readonly System.Threading.CancellationTokenSource timeout=new();
+    public int Read(byte[] data){
+        if(shared!=null)return shared.Read(data,0,data.Length);
+        timeout.CancelAfter(450);
+        var n=exclusive!.ReadAsync(data.AsMemory(),timeout.Token).AsTask().GetAwaiter().GetResult();
+        timeout.CancelAfter(-1);
+        return n;
+    }
+    public void Write(byte[] data){
+        if(shared!=null){shared.Write(data,0,data.Length);return;}
+        timeout.CancelAfter(150);
+        exclusive!.WriteAsync(data.AsMemory(),timeout.Token).AsTask().GetAwaiter().GetResult();
+        timeout.CancelAfter(-1);
+    }
+    public void Dispose(){shared?.Dispose();exclusive?.Dispose();timeout.Dispose();}
+}
+
+interface ITarget:IDisposable
+{
+    int Motors {get;}
+    void Submit(Output o,ReadOnlySpan<byte> raw=default,bool touch=false);
+}
+sealed class Xbox : ITarget
+{
+    readonly ViGEmClient client=new();
+    readonly IXbox360Controller pad;
+    volatile int motors;
+    public int Motors => motors;
+    public int Slot => pad.UserIndex;
+    public Xbox()
+    {
+        try {
+            pad=client.CreateXbox360Controller();
+            pad.AutoSubmitReport=false;
+            pad.FeedbackReceived+=(_,e)=>motors=(e.LargeMotor<<8)|e.SmallMotor;
+            pad.Connect();
+            // XUSB may publish its startup packet after Connect returns. Wait for the
+            // slot, then force a changed report inside the dead zone and verify zero.
+            bool synchronized=false;
+            int slot=-1;
+            for(int i=0;i<80;i++){
+                if(slot<0){
+                    try{slot=pad.UserIndex;}
+                    catch(Nefarius.ViGEm.Client.Targets.Xbox360.Exceptions.Xbox360UserIndexNotReportedException){
+                        System.Threading.Thread.Sleep(10);
+                        continue;
+                    }
+                }
+                if(Native.XInputGetState(slot,out var state)==0){
+                    if(i>0 && state.Packet>1 && state.LX==0 && state.LY==0 && state.RX==0 && state.RY==0){
+                        synchronized=true;
+                        break;
+                    }
+                    Submit(new Output(0,0,0,1,0,0,0));
+                    System.Threading.Thread.Sleep(3);
+                    Submit(default);
+                }
+                System.Threading.Thread.Sleep(10);
+            }
+            if(!synchronized){
+                pad.Disconnect();
+                throw new IOException("Windows 未确认空闲的 XInput 槽位，请重连或检查其它映射程序。");
+            }
+        } catch {client.Dispose(); throw;}
+    }
+    public void Submit(Output o,ReadOnlySpan<byte> raw=default,bool touch=false)
+    {
+        pad.SetButtonsFull(o.Buttons);
+        pad.LeftTrigger=o.LT;pad.RightTrigger=o.RT;
+        pad.LeftThumbX=o.LX;pad.LeftThumbY=o.LY;
+        pad.RightThumbX=o.RX;pad.RightThumbY=o.RY;
+        pad.SubmitReport();
+    }
+    public void Dispose(){
+        try{try{Submit(default);}finally{pad.Disconnect();}}finally{client.Dispose();}
+    }
+}
+
+sealed class AudioScope : IDisposable
+{
+    readonly System.Collections.Generic.List<Action> restore=new();
+    readonly System.Collections.Generic.List<MMDevice> devices=new();
+    public static string Describe()
+    {
+        using var e=new MMDeviceEnumerator();
+        var labels=new System.Collections.Generic.List<string>();
+        foreach(var d in e.EnumerateAudioEndPoints(DataFlow.All,DeviceState.Active))
+            using(d)if(IsPad(d))labels.Add(d.DataFlow==DataFlow.Render?"扬声器":"麦克风");
+        return string.Join(" · ",labels);
+    }
+    static bool IsPad(MMDevice d)=>d.FriendlyName.Contains("DualSense",StringComparison.OrdinalIgnoreCase);
+    public void Apply(Profile p)
+    {
+        if(p.Speaker<0 && !p.MuteMic)return;
+        using var e=new MMDeviceEnumerator();
+        foreach(var d in e.EnumerateAudioEndPoints(DataFlow.All,DeviceState.Active)){
+            try{if(IsPad(d)){devices.Add(d);continue;}}
+            catch{d.Dispose();throw;}
+            d.Dispose();
+        }
+        if(devices.Count==0 || devices.GroupBy(d=>d.DataFlow).Any(g=>g.Count()>1))
+            throw new IOException("未找到唯一的 DualSense 音频端点");
+        foreach(var d in devices){
+            var volume=d.AudioEndpointVolume;
+            if(d.DataFlow==DataFlow.Render && p.Speaker>=0){
+                float old=volume.MasterVolumeLevelScalar;
+                volume.MasterVolumeLevelScalar=p.Speaker/100f;
+                var set=volume.MasterVolumeLevelScalar;
+                restore.Add(()=>{if(Math.Abs(volume.MasterVolumeLevelScalar-set)<.001)volume.MasterVolumeLevelScalar=old;});
+            }
+            if(d.DataFlow==DataFlow.Capture && p.MuteMic && !volume.Mute){
+                volume.Mute=true;
+                restore.Add(()=>{if(volume.Mute)volume.Mute=false;});
+            }
+        }
+    }
+    public void Dispose(){
+        foreach(var action in restore)try{action();}catch(Exception e){Log.Write(e.Message);}
+        restore.Clear();
+        foreach(var d in devices)try{d.Dispose();}catch(Exception e){Log.Write(e.Message);}
+        devices.Clear();
+    }
+}
+
+static class Native
+{
+    [DllImport("user32.dll")] internal static extern bool RegisterHotKey(IntPtr h,int id,uint modifiers,uint key);
+    [DllImport("user32.dll")] internal static extern bool UnregisterHotKey(IntPtr h,int id);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out int pid);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags,int dx,int dy,uint data,UIntPtr extra);
+    public static void Move(int dx,int dy)=>mouse_event(1,dx,dy,0,UIntPtr.Zero);
+    [DllImport("kernel32.dll")]
+    static extern Microsoft.Win32.SafeHandles.SafeProcessHandle OpenProcess(uint access,bool inherit,int id);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
+    static extern bool QueryFullProcessImageName(Microsoft.Win32.SafeHandles.SafeProcessHandle process,uint flags,
+        System.Text.StringBuilder buffer,ref int length);
+    public static string ImagePath(int id){
+        const uint QueryLimitedInformation=0x1000;
+        if(id<=0)return "";
+        using var h=OpenProcess(QueryLimitedInformation,false,id);
+        if(h.IsInvalid)return "";
+        var buffer=new System.Text.StringBuilder(512);
+        int n=buffer.Capacity;
+        if(QueryFullProcessImageName(h,0,buffer,ref n))return buffer.ToString();
+        buffer.EnsureCapacity(32768);
+        n=buffer.Capacity;
+        return QueryFullProcessImageName(h,0,buffer,ref n)?buffer.ToString():"";
+    }
+    public static int ForegroundPid(){
+        var hwnd=GetForegroundWindow();
+        if(hwnd==IntPtr.Zero || GetWindowThreadProcessId(hwnd,out int id)==0 || id==Environment.ProcessId)return 0;
+        return id;
+    }
+    public static string Foreground(){
+        var hwnd=GetForegroundWindow();
+        if(hwnd==IntPtr.Zero || GetWindowThreadProcessId(hwnd,out int id)==0 || id==Environment.ProcessId)return "";
+        return ImagePath(id);
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct State {public uint Packet;public ushort Buttons;public byte LT,RT;public short LX,LY,RX,RY;}
+    [DllImport("xinput1_4.dll")] internal static extern uint XInputGetState(int index,out State state);
+    [DllImport("xinput1_4.dll")] internal static extern uint XInputSetState(int index,ref uint motors);
+    public static int Count()=>Enumerable.Range(0,4).Count(i=>XInputGetState(i,out _)==0);
+}
+static class Log
+{
+    static readonly object Gate=new();
+    public static void Write(string msg){
+        lock(Gate)try{
+            Directory.CreateDirectory(Settings.Folder);
+            string path=Path.Combine(Settings.Folder,"helper.log");
+            if(File.Exists(path)&&new FileInfo(path).Length>512000)File.Move(path,path+".old",true);
+            File.AppendAllText(path,DateTimeOffset.Now.ToString("O")+"  "+msg+Environment.NewLine);
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+    }
+}

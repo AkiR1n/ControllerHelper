@@ -1,0 +1,299 @@
+using System;
+using System.Threading;
+using System.Diagnostics;
+using System.IO;
+using HidSharp;
+
+namespace ControllerHelper;
+
+sealed record Status(string Model="",string Note="正在扫描 USB 与蓝牙…",Frame? Raw=null,Output Mapped=default,
+                     int Rate=0,bool Xbox=false,string Name="",string Warning="",OutputMode Mode=OutputMode.Direct,bool Managed=false,bool TouchClick=false)
+{
+    public bool Virtual=>Mode is not (OutputMode.Direct or OutputMode.Keyboard);
+    public bool Released {get;init;}
+}
+
+// Captured after submission. A missing target must never look like a successful remap.
+readonly record struct Operation(Frame? Raw,OutputMode Mode=OutputMode.Direct,Output Sent=default,
+    bool Touch=false,bool Shortcut=false,string? Keys=null,bool Waiting=false,
+    DateTimeOffset Received=default,DateTimeOffset Submitted=default,int HoldStarted=0);
+
+sealed class Engine : IDisposable
+{
+    readonly Thread worker;
+    readonly ManualResetEvent stop=new(false);
+    public volatile Profile Desired=new();
+    public volatile Status Current=new();
+    public volatile Action<Operation>? ObserveInput;
+    public volatile bool Calibrate,Restart,GameBarFocused;
+    public volatile bool UseGameBarShortcut=GuideSwitch.SystemEnabled()==false;
+    public long GuideUntil;
+    public long PulseUntil;
+    int pulseMotors=0x6565;
+    public void TestRumble(int motors){
+        Interlocked.Exchange(ref pulseMotors,motors & 0xffff);
+        Interlocked.Exchange(ref PulseUntil,Environment.TickCount64+350);
+    }
+    string error="";
+    Profile? failedExclusive;
+    readonly Takeover filter=new();
+    public Engine(){
+        worker=new Thread(Run){IsBackground=true,Name="DualSense input"};
+        worker.Start();
+    }
+    public void Dispose(){stop.Set();if(worker.Join(2500))stop.Dispose();}
+    void Run()
+    {
+        while(!stop.WaitOne(0)){
+            try{
+                if(Restart)failedExclusive=null;
+                Restart=false;
+                if(filter.Active)filter.Release();
+                var initial=Desired;
+                if(initial.Mode==OutputMode.Direct){
+                    Current=new(Note:"直连",Name:initial.Title){Released=true};
+                    while(!Restart && ReferenceEquals(initial,Desired) && !stop.WaitOne(25)){}
+                    continue;
+                }
+                var d=Reports.Find();
+                if(!ReferenceEquals(initial,Desired))continue;
+                bool request=initial.Virtual && initial.Exclusive && initial!=failedExclusive;
+                using var s=new InputStream(d,request,true);
+                try{
+                    if(initial.Mode==OutputMode.Keyboard)KeyboardSession(d,s,initial);
+                    else Session(d,s,request);
+                }finally{
+                    try{ObserveInput?.Invoke(new(null));}finally{filter.Release();}
+                }
+            }catch(Exception e){
+                if(error!=e.Message){error=e.Message;Log.Write(error);}
+                Current=new(Note:e.Message);
+                var failed=Desired;
+                for(int retry=0;retry<26 && !Restart && ReferenceEquals(Desired,failed);retry++)
+                    if(stop.WaitOne(50))break;
+            }
+        }
+        try{filter.Dispose();}catch(Exception e){Log.Write(e.Message);}
+    }
+    void KeyboardSession(HidDevice d,InputStream stream,Profile p){
+        using var keys=new KeyboardOutput();
+        string? changes=null;
+        keys.Accepted=(key,down)=>{
+            if(ObserveInput==null)return;
+            var label="键盘 "+KeyboardOutput.Labels[key]+(down?" 按下":" 松开");
+            changes=changes==null?label:changes+"、"+label;
+        };
+        void Report(Frame? input,bool waiting=false,DateTimeOffset received=default){
+            if(input!=null || changes!=null)ObserveInput?.Invoke(new(input,OutputMode.Keyboard,Keys:changes,Waiting:waiting,
+                Received:received,Submitted:changes==null?default:DateTimeOffset.UtcNow));
+            changes=null;
+        }
+        var raw=new byte[d.GetMaxInputReportLength()];
+        string model=d.ProductID==0x0df2?"DualSense Edge":"DualSense";
+        long start=Environment.TickCount64,ui=start-40;
+        int pid=-1,count=0,rate=0;
+        bool matched=false;
+        try{
+        while(!Restart && !stop.WaitOne(0) && ReferenceEquals(Desired,p)){
+            int len=stream.Read(raw);
+            var received=ObserveInput==null?default:DateTimeOffset.UtcNow;
+            if(len==0)throw new IOException("连接已断开");
+            if(Restart || stop.WaitOne(0) || !ReferenceEquals(Desired,p))break;
+            if(!Frame.Parse(raw.AsSpan(0,len),out var frame)){
+                if(!keys.Reset())throw new IOException("键盘松开失败");
+                Report(null);continue;
+            }
+            int foreground=Native.ForegroundPid();
+            if(pid!=foreground){
+                if(!keys.Reset())throw new IOException("键盘松开失败");
+                pid=foreground;
+                matched=pid!=0 && (p.Exe=="" || p.Exe.Equals(Native.ImagePath(pid),StringComparison.OrdinalIgnoreCase));
+            }
+            bool allowed=matched && !GameBarFocused;
+            bool ok=keys.Submit(frame,p,allowed);
+            Report(frame,!allowed,received);
+            if(!ok)throw new IOException("Windows 未接受键盘输入，请检查目标程序");
+            long now=Environment.TickCount64;
+            count++;
+            if(now-start>=1000){rate=(int)(count*1000L/(now-start));start=now;count=0;}
+            if(now-ui>=32){
+                Current=new(model,allowed?"键盘":"键盘 · 等待前台",frame,Rate:rate,Name:p.Title,Mode:OutputMode.Keyboard);
+                ui=now;
+            }
+        }
+        }finally{
+            keys.Reset();
+            Report(null);
+        }
+    }
+    void Session(HidDevice d,InputStream stream,bool request)
+    {
+        var model=d.ProductID==0x0df2?"DualSense Edge":"DualSense";
+        int size=d.GetMaxInputReportLength();
+        var raw=new byte[size];
+        bool bt=size>64;
+        Profile? last=null;
+        Profile effective=new();
+        long checkFilter=0;
+        string filterWarning="";
+        ITarget? target=null;
+        using var audio=new AudioScope();
+        var mapper=new Mapper();
+        var guide=new GuideSwitch();
+        var navigation=GuideSwitch.Navigation();
+        var barMapper=new Mapper();
+        bool previousBar=false;
+        int seq=0,motors=0,rate=0,count=0,calN=0,invalid=0;
+        double pitch=0,yaw=0;
+        var clock=Stopwatch.StartNew();
+        long start=0,ui=-100,feedback=-100,calEnd=0,prev=0;
+        string warning="";
+        bool lit=false,resist=false;
+        void Write(Profile p,int next,bool led,bool triggers,bool vib)
+        {
+            try{
+                var bytes=Reports.Make(bt,seq++,p,next,led,triggers,vib);
+                stream.Write(bytes);
+                motors=next;lit=p.Light!=0;resist=p.HasResistance;
+            }catch(Exception e){
+                if(!warning.StartsWith("手柄反馈"))Log.Write(e.Message);
+                warning="手柄反馈写入失败："+e.Message;
+            }
+        }
+        void Reset()
+        {
+            if(lit || resist || motors!=0)Write(new(),0,lit,resist,motors!=0);
+            if(target!=null){
+                try{target.Dispose();}catch(Exception e){Log.Write(e.Message);}
+                target=null;
+            }
+        }
+        try{
+            while(!Restart && !stop.WaitOne(0)){
+                int len=stream.Read(raw);
+                var received=ObserveInput==null?default:DateTimeOffset.UtcNow;
+                if(!Desired.Virtual || Restart || stop.WaitOne(0))break;
+                if(len==0)throw new IOException("连接已断开");
+                if(!Frame.Parse(raw.AsSpan(0,len),out var f)){
+                    if(++invalid>=3)target?.Submit(default);
+                    if(invalid>45)throw new IOException("无法解析手柄报告");
+                    continue;
+                }
+                invalid=0;error="";
+                var now=clock.ElapsedMilliseconds;
+                var desired=Desired;
+                if(!desired.Virtual || request!=(desired.Exclusive && desired!=failedExclusive))break;
+                bool change=desired!=last;
+                if(change){
+                    warning=request && !stream.Locked?"独占失败，已使用共享读取。其他程序可能正在使用手柄。":"";
+                    bool keepXbox=desired.Xbox && target is Xbox;
+                    if(!keepXbox && (last?.Mode!=desired.Mode || (target is Xbox && !desired.Managed)))Reset();
+                    effective=desired;
+                    if(desired.Virtual && target==null){
+                        if(bt && !f.Full)stream.EnableMotion();
+                        try{
+                            target=desired.Mode switch {
+                                OutputMode.XInput=>new Xbox(),
+                                OutputMode.DS4=>new DualShock(),
+                                OutputMode.DSE or OutputMode.DS5=>new VirtualSense(desired.Mode==OutputMode.DSE),
+                                _=>throw new InvalidOperationException()
+                            };
+                        }catch(Exception e){
+                            if(desired.Managed && !desired.Xbox){
+                                Log.Write(desired.ModeName+" 回退 XInput："+e.Message);
+                                target=new Xbox();
+                            }else{
+                                warning=e is IOException?e.Message:desired.ModeName+" 启动失败，请检查 "+
+                                    (desired.Mode is OutputMode.DS4 or OutputMode.XInput?"ViGEmBus":"HIDMaestro")+" · "+e.GetType().Name;
+                                Log.Write(e.ToString());
+                                if(stream.Locked){failedExclusive=desired;return;}
+                            }
+                        }
+                    }
+                    if(target is Xbox && !desired.Xbox){
+                        effective=desired with{Mode=OutputMode.XInput};
+                        warning=desired.ModeName+" 不可用，已切至 XInput。请检查驱动与管理员权限。";
+                    }
+                    if(!desired.Managed || target==null){
+                        filter.Release();
+                        filterWarning="";
+                    }
+                    if(last==null || effective.Speaker!=last.Speaker || effective.MuteMic!=last.MuteMic){
+                        audio.Dispose();
+                        try{audio.Apply(effective);}catch(Exception e){warning+=" 音频："+e.Message;Log.Write(e.Message);}
+                    }
+                    mapper=new Mapper{PitchBias=mapper.PitchBias,YawBias=mapper.YawBias};
+                    last=desired;
+                    ui=-100;
+                }
+                var p=effective;
+                if(Calibrate){
+                    Calibrate=false;calEnd=now+1500;calN=0;pitch=yaw=0;
+                }
+                if(calEnd>0 && f.Full){
+                    pitch+=f.Pitch;yaw+=f.Yaw;calN++;
+                    if(now>=calEnd){
+                        mapper.PitchBias=pitch/calN;mapper.YawBias=yaw/calN;calEnd=0;
+                    }
+                }
+                var ticks=clock.ElapsedTicks;
+                bool bar=p.Xbox && GameBarFocused;
+                if(previousBar!=bar){
+                    mapper=new Mapper{PitchBias=mapper.PitchBias,YawBias=mapper.YawBias};
+                    previousBar=bar;
+                }
+                double elapsed=(ticks-prev)/(double)Stopwatch.Frequency;
+                var mapped=bar?barMapper.Apply(f,navigation,elapsed):mapper.Apply(f,p,elapsed);
+                prev=ticks;
+                bool touch=false;
+                if(target!=null){
+                    bool pressed=guide.Rising(p.Xbox?mapped:default);
+                    if(pressed)Interlocked.Exchange(ref GuideUntil,Environment.TickCount64+1100);
+                    bool open=pressed && GuideSwitch.NeedsShortcut(p.Guide,!UseGameBarShortcut);
+                    touch=!p.Xbox && f.Held(17) && p.Keys[17]==9 && p.Hold[17]<0 &&
+                        !(p.Shift>0 && f.Held(p.Shift-1) && p.Alternate[17]>=0);
+                    var sent=p.Xbox?GuideSwitch.Report(mapped,p.Guide):mapped;
+                    target.Submit(sent,raw.AsSpan(0,len),touch);
+                    var submitted=ObserveInput==null?default:DateTimeOffset.UtcNow;
+                    mapped=sent;
+                    if(p.Managed && (change || now>=checkFilter)){
+                        checkFilter=now+3000;
+                        try{
+                            if(!filter.Active)filter.Start(d.DevicePath);
+                            if(!filter.Valid())throw new IOException("HidHide 规则发生变化，请重新连接。");
+                            filterWarning="";
+                        }catch(System.ComponentModel.Win32Exception e) when(filter.Active && e.NativeErrorCode==32){
+                            filterWarning="HidHide 正忙，等待重新核验。";
+                        }catch(Exception e){
+                            filter.Release();
+                            filterWarning="未接管 · "+e.Message;
+                        }
+                    }
+                    if(open)GuideSwitch.Open();
+                    if(mapped.DX!=0 || mapped.DY!=0)Native.Move(mapped.DX,mapped.DY);
+                    ObserveInput?.Invoke(new(f,p.Mode,sent,touch,open,Received:received,
+                        Submitted:open || mapped.DX!=0 || mapped.DY!=0?DateTimeOffset.UtcNow:submitted,
+                        HoldStarted:bar?0:mapper.HoldStarted));
+                    int next=Environment.TickCount64<Interlocked.Read(ref PulseUntil)?Volatile.Read(ref pulseMotors):target.Motors;
+                    if(p.Rumble==0)next=0;
+                    if(change || now-feedback>=6){
+                        bool led=change && (p.Light!=0 || lit),triggers=change && (p.HasResistance || resist || p.Adaptive!=null);
+                        bool vib=motors!=next || (next!=0 && (change || now-feedback>200));
+                        if((led || triggers || vib) && (!warning.StartsWith("手柄反馈") || now-feedback>1000)){
+                            Write(p,next,led,triggers,vib);
+                            feedback=now;
+                        }
+                    }
+                }else ObserveInput?.Invoke(new(f,Received:received));
+                count++;
+                if(now-start>=1000){rate=(int)Math.Round(count*1000d/(now-start));count=0;start=now;}
+                if(now-ui>=32){
+                    string note=target==null?"转换未就绪":
+                        calEnd>0?"正在校准，请保持静止":p.ModeName+(bar?" · Game Bar":filter.Active?" · 全局接管":!f.Full?" · 基础报告":stream.Locked?" · 独占":" · 已连接");
+                    Current=new(model,note,f,mapped,rate,target!=null && p.Xbox,p.Title,filterWarning!=""?filterWarning:warning,target==null?OutputMode.Direct:p.Mode,filter.Active,touch);
+                    ui=now;
+                }
+            }
+        }finally{Interlocked.Exchange(ref PulseUntil,0);Reset();}
+    }
+}

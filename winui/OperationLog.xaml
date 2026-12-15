@@ -1,0 +1,15 @@
+<UserControl x:Class="ControllerHelper.OperationLog"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <Grid ColumnSpacing="5" RowSpacing="5">
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="14"/><ColumnDefinition/><ColumnDefinition Width="58"/></Grid.ColumnDefinitions>
+  <TextBlock Text="原始输入" FontWeight="SemiBold" FontSize="13"/>
+  <TextBlock Text="实际输出" Grid.Column="2" FontWeight="SemiBold" FontSize="13"/>
+  <TextBlock Text="输出时间" Grid.Column="3" FontWeight="SemiBold" FontSize="13"/>
+  <StackPanel x:Name="Times" Grid.Column="3" Grid.Row="1"/>
+  <StackPanel x:Name="Arrows" Grid.Column="1" Grid.Row="1"/>
+  <StackPanel x:Name="LeftRows" Grid.Row="1"/>
+  <StackPanel x:Name="RightRows" Grid.Row="1" Grid.Column="2"/>
+  <TextBlock x:Name="Empty" Grid.Row="1" Grid.ColumnSpan="4" FontSize="13" VerticalAlignment="Center" HorizontalAlignment="Center" Opacity=".8"/>
+ </Grid>
+</UserControl>

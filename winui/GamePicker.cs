@@ -1,0 +1,137 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Windows.System;
+
+namespace ControllerHelper;
+internal sealed class GamePicker : ContentDialog
+{
+    internal sealed record Entry(string Exe,string Title,bool Windowed,bool Bound){
+        public string Caption=>Title.Length==0?Path.GetFileName(Exe):Path.GetFileName(Exe)+"  ·  "+Title;
+        public string Status=>Bound?"已绑定":Windowed?"":"后台";
+        public string Details=>Caption+Environment.NewLine+Exe;
+    }
+    readonly HashSet<string> bound;
+    Entry[] entries=[];
+
+    internal readonly TextBox Query=new(){PlaceholderText="搜索进程名、标题或路径",MinWidth=0,MinHeight=36,HorizontalAlignment=HorizontalAlignment.Stretch};
+    internal readonly CheckBox BackgroundApps=new(){Content="显示后台进程",MinWidth=0};
+    internal readonly Button RefreshButton=new(){
+        HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,
+        HorizontalContentAlignment=HorizontalAlignment.Center,VerticalContentAlignment=VerticalAlignment.Center,
+        Width=36,Height=36,MinWidth=0,Padding=new(0),CornerRadius=new(8)
+    };
+    readonly FontIcon refreshIcon=new(){Glyph="\uE72C",FontSize=16};
+    readonly ProgressRing progress=new(){Width=18,Height=18,IsActive=false,Visibility=Visibility.Collapsed};
+    internal FrameworkElement RefreshGlyph=>busy?progress:refreshIcon;
+    internal void RefreshState(bool reading){
+        busy=reading;
+        RefreshButton.IsEnabled=!reading;
+        refreshIcon.Visibility=reading?Visibility.Collapsed:Visibility.Visible;
+        progress.Visibility=reading?Visibility.Visible:Visibility.Collapsed;
+        progress.IsActive=reading;
+    }
+    internal readonly TextBlock CountLabel=new(){Text="读取中…",VerticalAlignment=VerticalAlignment.Center,FontSize=12,Opacity=.75,TextTrimming=TextTrimming.CharacterEllipsis};
+    internal readonly ListView Rows=new(){Height=218,SelectionMode=ListViewSelectionMode.Single};
+    internal string? SelectedPath= null;
+    bool closed,busy;
+    readonly string recent;
+    internal GamePicker(Settings config,string recent=""){
+        this.recent=recent;
+        bound=new(config.Profiles.Select(p=>p.Exe),StringComparer.OrdinalIgnoreCase);
+        Title="绑定应用";PrimaryButtonText="绑定";SecondaryButtonText="浏览文件";CloseButtonText="取消";IsPrimaryButtonEnabled=false;
+        DefaultButton=ContentDialogButton.Primary;
+        RefreshButton.Content=new Grid{Children={refreshIcon,progress}};
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(RefreshButton,"刷新进程列表");
+        ToolTipService.SetToolTip(RefreshButton,"刷新进程列表 (F5)");
+        // Keep the entire TextBox row free for its focus border and built-in clear button.
+        var options=new Grid{ColumnSpacing=8};
+        options.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        options.ColumnDefinitions.Add(new());
+        options.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        Grid.SetColumn(CountLabel,1);
+        Grid.SetColumn(BackgroundApps,2);
+        BackgroundApps.VerticalAlignment=VerticalAlignment.Center;
+        options.Children.Add(RefreshButton);
+        options.Children.Add(CountLabel);
+        options.Children.Add(BackgroundApps);
+        Content=new StackPanel{Spacing=8,Children={Query,options,Rows}};
+        RefreshButton.Click+=async (_,_)=>await Refresh();
+        Query.TextChanged+=(_,_)=>Filter();
+        BackgroundApps.Click+=(_,_)=>Filter();
+        Rows.SelectionChanged+=(_,_)=>{
+            var item=(Rows.SelectedItem as ListViewItem)?.Tag as Entry;
+            SelectedPath=item?.Exe;IsPrimaryButtonEnabled=item!=null;
+            PrimaryButtonText=item?.Bound==true?"选择方案":"绑定";
+        };
+        KeyDown+=async (_,e)=>{if(e.Key==VirtualKey.F5){e.Handled=true;await Refresh();}};
+        Opened+=async (_,_)=>{Query.Focus(FocusState.Programmatic);if(!App.Testing)await Refresh();};
+        Closed+=(_,_)=>closed=true;
+    }
+    // The saved path must agree with the foreground matcher, including for duplicate names.
+    internal Entry[] Scan(){
+        var results=new List<Entry>();
+        using var current=Process.GetCurrentProcess();
+        int session=current.SessionId;
+        foreach(var process in Process.GetProcesses()){
+            using(process){
+                try{
+                    if(process.Id==Environment.ProcessId || process.SessionId!=session ||
+                       process.ProcessName.Equals("ControllerHelper",StringComparison.OrdinalIgnoreCase))continue;
+                    string path=Native.ImagePath(process.Id);
+                    if(string.IsNullOrEmpty(path) || !Path.IsPathFullyQualified(path) ||
+                       !path.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))continue;
+                    bool window=process.MainWindowHandle!=IntPtr.Zero;
+                    string title=window?process.MainWindowTitle.Trim():"";
+                    results.Add(new(path,title,window,bound.Contains(path)));
+                }catch(Exception ex) when(ex is Win32Exception or InvalidOperationException or NotSupportedException or ArgumentException){
+                    // The process exited or Windows denied access to the image path.
+                }
+            }
+        }
+        return results.ToArray();
+    }
+
+    async Task Refresh(){
+        if(busy || closed)return;
+        RefreshState(true);CountLabel.Text="读取中…";
+        try{
+            var result=await Task.Run(Scan);
+            if(!closed){entries=result;Filter();}
+        }catch(Exception){CountLabel.Text="请从文件选择";}
+        finally{RefreshState(false);}
+    }
+    internal void Populate(Entry[] data){entries=data;Filter();}
+    internal void Filter(){
+        var term=Query.Text.Trim();
+        string? previous=SelectedPath;
+        bool Recent(Entry item)=>item.Exe.Equals(recent,StringComparison.OrdinalIgnoreCase);
+        var items=entries.Where(i=>(i.Windowed || Recent(i) || BackgroundApps.IsChecked==true) &&
+            (i.Exe.Contains(term,StringComparison.OrdinalIgnoreCase) || i.Title.Contains(term,StringComparison.OrdinalIgnoreCase)))
+            .OrderByDescending(i=>i.Windowed).ThenByDescending(i=>i.Title.Length>0)
+            .DistinctBy(i=>i.Exe,StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(Recent).ThenByDescending(i=>i.Windowed).ThenBy(i=>i.Caption,StringComparer.CurrentCultureIgnoreCase).ToArray();
+        Rows.Items.Clear();
+        CountLabel.Text=items.Length>0?$"{items.Length} 个程序":"无匹配程序";
+        foreach(var entry in items){
+            var text=new StackPanel{Spacing=2,Margin=new(0,4,0,4)};
+            string label=Recent(entry)?"最近前台":entry.Status;
+            text.Children.Add(new TextBlock{Text=(label==""?"":"["+label+"]  ")+entry.Caption,
+                FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis});
+            text.Children.Add(new TextBlock{Text=entry.Exe,FontSize=11,Opacity=.75,TextTrimming=TextTrimming.CharacterEllipsis});
+            var row=new ListViewItem{Tag=entry,Content=text,HorizontalContentAlignment=HorizontalAlignment.Stretch,Padding=new(7,2,7,2)};
+            ToolTipService.SetToolTip(row,entry.Details);
+            row.DoubleTapped+=(_,_)=>{SelectedPath=entry.Exe;Accepted=true;Hide();};
+            Rows.Items.Add(row);
+            if(entry.Exe.Equals(previous,StringComparison.OrdinalIgnoreCase) || (items.Length==1 && term!=""))Rows.SelectedItem=row;
+        }
+        if(Rows.SelectedItem!=null)Rows.ScrollIntoView(Rows.SelectedItem);
+    }
+    internal bool Accepted;
+}
