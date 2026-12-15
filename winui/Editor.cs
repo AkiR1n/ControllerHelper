@@ -203,7 +203,7 @@ public sealed partial class Dashboard
         Page.Children.Clear();
         Heading();
         if(Tab==8)ControllerTests();
-        if(Tab==7)PermissionPage();
+        if(Tab==7)GeneralPage();
         if(Tab==6)SupportPage();
         ProfileActions.Visibility=Tab>=4?Visibility.Collapsed:Visibility.Visible;
         if(Tab==5)ThemePage();

@@ -27,13 +27,15 @@ public sealed partial class Dashboard : UserControl
     internal void PrepareEditor(){
         if(EditorPending)BuildEditor();
     }
-    internal int Tab=>preferences?SettingsTabs.Items.IndexOf(SettingsTabs.SelectedItem) switch{1=>7,2=>8,3=>4,4=>6,_=>5}:Math.Max(0,Tabs.Items.IndexOf(Tabs.SelectedItem));
+    internal int Tab=>preferences?SettingsTabs.Items.IndexOf(SettingsTabs.SelectedItem) switch{1=>5,2=>8,3=>4,4=>6,_=>7}:Math.Max(0,Tabs.Items.IndexOf(Tabs.SelectedItem));
     internal void Navigate(int tab){
         navigating=true;
         preferences=tab>=4;
         Tabs.Visibility=preferences?Visibility.Collapsed:Visibility.Visible;
-        PrefNav.Visibility=preferences?Visibility.Visible:Visibility.Collapsed;
-        if(preferences)SettingsTabs.SelectedItem=SettingsTabs.Items[tab==7?1:tab==8?2:tab==4?3:tab==6?4:0];
+        SettingsTabs.Visibility=preferences?Visibility.Visible:Visibility.Collapsed;
+        Describe(Preferences,preferences?"返回方案":"软件设置");
+        Preferences.Style=(Style)Application.Current.Resources[preferences?"AccentButtonStyle":"SubtleButtonStyle"];
+        if(preferences)SettingsTabs.SelectedItem=SettingsTabs.Items[tab==5?1:tab==8?2:tab==4?3:tab==6?4:0];
         else Tabs.SelectedItem=Tabs.Items[tab];
         navigating=false;
         BuildEditor();
@@ -54,11 +56,10 @@ public sealed partial class Dashboard : UserControl
             PanelName.Text="完整面板";
             WidthLeft.Width=new(322);WidthRight.Width=new(1,GridUnitType.Star);
             Pin.Visibility=Hide.Visibility=Full.Visibility=Diagnostic.Visibility=Motor.Visibility=Visibility.Collapsed;
-            Hotkey.Visibility=Quick.Visibility=Remove.Visibility=Editor.Visibility=Visibility.Visible;
+            Quick.Visibility=Remove.Visibility=Editor.Visibility=Visibility.Visible;
             Tabs.SelectedItem=Tabs.Items[0];
             Tabs.SelectionChanged+=(_,_)=>{if(!navigating && !preferences)BuildEditor();};
             SettingsTabs.SelectionChanged+=(_,_)=>{if(!navigating && preferences)BuildEditor();};
-            ReturnToGame.Click+=(_,_)=>Navigate(Math.Max(0,Tabs.Items.IndexOf(Tabs.SelectedItem)));
         }else{
             Root.ColumnSpacing=0;
             Columns.ColumnSpacing=0;
@@ -75,7 +76,21 @@ public sealed partial class Dashboard : UserControl
         Quit.Click+=(_,_)=>app.Quit();
         Quick.Click+=(_,_)=>app.ShowQuick();
         Full.Click+=(_,_)=>{app.full.Navigate(0);app.ShowFull();};
-        Preferences.Click+=(_,_)=>{app.full.Navigate(5);app.ShowFull();};
+        void FitStatus(){
+            double side=Math.Max(Tools.ActualWidth,FooterActions.ActualWidth)+8;
+            StatusGroup.MaxWidth=Math.Max(0,FooterRow.ActualWidth-2*side);
+        }
+        FooterRow.SizeChanged+=(_,_)=>FitStatus();
+        FooterActions.SizeChanged+=(_,_)=>FitStatus();
+        Tools.SizeChanged+=(_,_)=>FitStatus();
+        Preferences.Click+=(_,_)=>{
+            if(app.Busy)return;
+            var target=app.full;
+            if(target.preferences && app.fullWindow.AppWindow.IsVisible)
+                target.Navigate(Math.Max(0,target.Tabs.Items.IndexOf(target.Tabs.SelectedItem)));
+            else target.Navigate(7);
+            if(!editor)app.ShowFull();
+        };
         Diagnostic.Click+=(_,_)=>app.ShowFull(true);
         Retry.Click+=(_,_)=>{if(app.engine!=null)app.engine.Restart=true;app.RefreshInfo();};
         Pin.Click+=(_,_)=>((OverlappedPresenter)window.AppWindow.Presenter).IsAlwaysOnTop=Pin.IsChecked==true;
@@ -190,6 +205,7 @@ public sealed partial class Dashboard : UserControl
     internal OperationLog Journal=>Activity;
     internal Button QuickButton=>Quick;
     string? lastFocus,lastState;
+    string footerState="",footerProfile="";
     internal void Render(Status s,string warning){
         Activity.Render(app.Events,s);
         Model.Text=s.Released?(app.Paused?"已暂停":"原生直连"):s.Model==""?"等待手柄":s.Model;
@@ -202,10 +218,12 @@ public sealed partial class Dashboard : UserControl
             StatusDot.Fill=new SolidColorBrush(app.Paused?Color.FromArgb(255,220,147,18):
                 s.Raw==null && !s.Released?Color.FromArgb(255,142,149,162):Color.FromArgb(255,27,178,123));
         }
-        string status=current+"   ·   "+(app.active?.Title??"全局默认");
-        if(status!=Active.Text){
-            Active.Text=status;
-            ToolTipService.SetToolTip(Active,"生效方案   "+status);
+        string profile=app.active?.Title??"全局默认";
+        if(current!=footerState || profile!=footerProfile){
+            footerState=current;footerProfile=profile;
+            int split=editor?-1:current.IndexOf(" · ",StringComparison.Ordinal);
+            Active.Text=(split<0?current:current[..split])+" · "+profile;
+            ToolTipService.SetToolTip(Active,current+" · "+profile);
         }
         string focus=app.Recent==""?"选择正在运行的应用":
             (app.RecentIsForeground?"前台   ":"最近前台   ")+Path.GetFileName(app.Recent);

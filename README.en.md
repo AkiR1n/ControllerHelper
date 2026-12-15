@@ -22,7 +22,7 @@ Use direct input for games with native DualSense support and XInput for Xbox-onl
 
 | Goal | Control |
 | :--- | :--- |
-| Let a game use the physical controller | **直连 / Direct** releases the controller and stops mapping. Press `Ctrl + Alt + F12` to pause or resume all profiles. |
+| Let a game use the physical controller | **直连 / Direct** releases the controller and stops mapping. Use `Ctrl + Alt + F12` (customizable) to pause or resume all profiles. |
 | Remap buttons | **按键映射 / Mapping** supports single presses, holds and chords. Choose XInput, DS4, DS5, DSE or keyboard output. |
 | Tune sticks and triggers | **摇杆与扳机 / Sticks & triggers** adjusts dead zones, response curves and trigger travel. Link L2 and R2 or set constant, progressive or pulsing resistance independently. |
 | Move the pointer | **体感与触控 / Motion & touch** adjusts glide after lifting a finger. Touch again to stop. Route motion to the mouse or right stick. |
@@ -43,9 +43,11 @@ Use direct input for games with native DualSense support and XInput for Xbox-onl
 
 ## Updates and support
 
-<img align="right" width="40%" src="docs/images/updates.png" alt="Update channels and GitHub links">
+<img align="right" width="40%" src="docs/images/updates.png" alt="Startup options and global shortcuts in General">
 
-Open **软件设置 → 调试与支持** for updates and support. Startup checks are on by default. Automatic installation is opt-in. Preview includes both prereleases and stable builds. Each round allows at most three requests and stops on timeout.
+Select the gear at the bottom left to open **通用 / General**. Select it again to return to your profile. Customize global shortcuts, launch at sign-in, start silently in the tray, and manage permissions and update preferences here.
+
+Open **调试与支持** for manual updates and support. Startup checks are on by default. Automatic installation is opt-in. Preview includes both prereleases and stable builds. Each round allows at most three requests and stops on timeout.
 
 Click **复制环境信息** to copy an environment summary for a [new issue](https://github.com/ExusiaiSkraCovenant/ControllerHelper/issues/new). Include steps and expected results. Review any locally exported debug ZIP before sharing: it may include logs and key events.
 

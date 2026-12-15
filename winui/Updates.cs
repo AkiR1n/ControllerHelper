@@ -275,30 +275,31 @@ public sealed partial class Dashboard
         };
         Page.Children.Add(new StackPanel{Orientation=Orientation.Horizontal,Spacing=12,Children={
             CheckUpdate,InstallUpdate,ProjectLink("发布记录 ↗",Release.Latest)}});
-        var startup=new ToggleSwitch{IsOn=app.Updates.Startup,OffContent="启动时检查更新",OnContent="启动时检查更新"};
-        var automatic=AutoUpdate=new ToggleSwitch{IsOn=app.Automatic,OffContent="自动更新",OnContent="自动更新"};
-        var channel=new PageComboBox{ItemsSource=new[]{"正式版","预览版（含正式版）"},SelectedIndex=app.Updates.Preview?1:0,MinWidth=175,
-            HorizontalAlignment=HorizontalAlignment.Left};
-        Row(Page,"更新渠道",100,channel);
-        Page.Children.Add(new StackPanel{Orientation=Orientation.Horizontal,Spacing=16,Children={startup,automatic}});
         updateText=new TextBlock{TextWrapping=TextWrapping.Wrap,Opacity=.8};
         Page.Children.Add(updateText);
+        Hint(Page,"在「通用」中选择更新渠道、启动检查和自动更新。");
+        RefreshUpdate();
+    }
+    void UpdatePreferences(){
+        Header(Page,"更新");
+        GeneralSwitch("启动时检查更新",app.Updates.Startup,v=>app.SetUpdates(app.Updates with{Startup=v}));
+        AutoUpdate=GeneralSwitch("自动更新",app.Automatic,v=>app.SetUpdates(app.Updates with{Automatic=v}));
+        var channel=new PageComboBox{ItemsSource=new[]{"正式版","预览版（含正式版）"},SelectedIndex=app.Updates.Preview?1:0,MinWidth=175,
+            HorizontalAlignment=HorizontalAlignment.Right};
+        Row(Page,"更新渠道",100,channel);
+        var feedback=new TextBlock{TextWrapping=TextWrapping.Wrap,Opacity=.8,Visibility=Visibility.Collapsed};
+        Page.Children.Add(feedback);
         Hint(Page,"从 GitHub 获取安装包。自动更新每 12 小时检查一次，收起面板且处于直连或暂停、没有应用方案生效时安装。");
         bool restoring=false;
-        void SaveOptions(){
-            if(restoring || channel.SelectedIndex<0 || !ReferenceEquals(automatic,AutoUpdate))return;
-            var prefs=new UpdateOptions(startup.IsOn,automatic.IsOn,channel.SelectedIndex==1);
-            if(prefs==app.Updates)return;
-            try{app.SetUpdates(prefs);RefreshUpdate();}
+        channel.SelectionChanged+=(_,_)=>{
+            if(restoring || channel.SelectedIndex<0 || Tab!=7)return;
+            bool preview=channel.SelectedIndex==1;
+            if(preview==app.Updates.Preview)return;
+            try{app.SetUpdates(app.Updates with{Preview=preview});feedback.Visibility=Visibility.Collapsed;}
             catch{
-                restoring=true;automatic.IsOn=app.Automatic;startup.IsOn=app.Updates.Startup;
-                channel.SelectedIndex=app.Updates.Preview?1:0;restoring=false;
-                updateText.Text="无法保存，请使用已安装的版本。";
+                restoring=true;channel.SelectedIndex=app.Updates.Preview?1:0;restoring=false;
+                feedback.Text="无法保存，请使用已安装的版本。";feedback.Visibility=Visibility.Visible;
             }
-        }
-        automatic.Toggled+=(_,_)=>SaveOptions();
-        startup.Toggled+=(_,_)=>SaveOptions();
-        channel.SelectionChanged+=(_,_)=>SaveOptions();
-        RefreshUpdate();
+        };
     }
 }

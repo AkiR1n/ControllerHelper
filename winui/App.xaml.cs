@@ -95,7 +95,7 @@ public partial class App : Application
                 if(Shell.MessageBox(0,"安装 HIDMaestro 2.4.2 的虚拟手柄驱动和本机受信任签名证书？此操作会更改 Windows 驱动和证书存储，仅 DSE / DS5 需要。","确认安装驱动",0x134)==6){
                     using var ctx=new HIDMaestro.HMContext();
                     ctx.InstallDriver();
-                    Shell.MessageBox(0,"驱动已安装。使用 DSE 或 DS5 时，请在软件设置 → 运行权限中申请管理员权限。","ControllerHelper",64);
+                    Shell.MessageBox(0,"驱动已安装。使用 DSE 或 DS5 时，请在软件设置 → 通用中申请管理员权限。","ControllerHelper",64);
                 }
                 Exit();return;
             }
@@ -104,6 +104,8 @@ public partial class App : Application
             }
             if(!Testing){
                 if(restart)AwaitPrevious(command);
+                LoadGeneral();
+                trayLaunch=StartInTray(mode,General.Silent,trayLaunch);
                 mutex=new Mutex(true,@"Local\ControllerHelper.Desktop",out bool owner);
                 if(!owner){
                     if(!trayLaunch)Shell.MessageBox(0,"已有 ControllerHelper 在运行，请先从托盘退出旧版。","ControllerHelper",64);
@@ -132,11 +134,12 @@ public partial class App : Application
             Reload(0);
             if(Testing){
                 shell=new(Handle(quickWindow),_=>{});
+                RegisterShortcuts();
                 await Smoke();Quit();return;
             }
             Log.Write("ControllerHelper "+DebugReport.Version+" 启动，管理员="+VirtualSense.Elevated);
             shell=new(Handle(quickWindow),id=>quickWindow.DispatcherQueue.TryEnqueue(()=>TrayAction(id)));
-            if(!shell.HasHotkey)full.Hotkey.Text="暂停快捷键已被占用";
+            RegisterShortcuts();
             timer=quickWindow.DispatcherQueue.CreateTimer();
             timer.Interval=TimeSpan.FromMilliseconds(40);
             timer.Tick+=(_,_)=>Tick();
@@ -208,6 +211,7 @@ public partial class App : Application
             case 2:ShowFull();break;
             case 3:TogglePause();break;
             case 4:Quit();break;
+            case 5:ShowPreview();break;
         }
     }
     internal void ShowQuick(){

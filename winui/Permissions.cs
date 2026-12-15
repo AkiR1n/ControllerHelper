@@ -80,7 +80,7 @@ public partial class App
     internal ContentDialog PermissionDialog(Dashboard panel)=>new(){
         XamlRoot=panel.XamlRoot,RequestedTheme=panel.RequestedTheme,
         Title="启动权限",
-        Content="虚拟 DSE / DS5 需要管理员权限。直连、XInput 和 DS4 通常使用标准权限即可。\n\n选择每次申请后，Windows 可能在启动时要求确认。可在软件设置 → 运行权限中更改。",
+        Content="虚拟 DSE / DS5 需要管理员权限。直连、XInput 和 DS4 通常使用标准权限即可。\n\n选择每次申请后，Windows 可能在启动时要求确认。可在软件设置 → 通用中更改。",
         PrimaryButtonText="每次申请",CloseButtonText="标准启动",DefaultButton=ContentDialogButton.Close
     };
     void OfferPermission(Dashboard panel){
@@ -118,7 +118,7 @@ public sealed partial class Dashboard
 {
     void PermissionPage(){
         bool elevated=VirtualSense.Elevated;
-        Header(Page,"当前会话");
+        Header(Page,"运行权限");
         var row=new StackPanel{Orientation=Orientation.Horizontal,Spacing=10,Margin=new(0,5,0,5)};
         row.Children.Add(new FontIcon{Glyph="\uEA18",FontSize=21});
         row.Children.Add(new TextBlock{Text=elevated?"已使用管理员权限运行":"正在使用标准权限",VerticalAlignment=VerticalAlignment.Center});
@@ -135,18 +135,7 @@ public sealed partial class Dashboard
             try{if(!app.RequestAdmin(settings:true))note.Text="本次未提升权限，当前连接保持不变。";}
             finally{app.Busy=false;}
         };
-        Header(Page,"启动偏好");
-        var toggle=new ToggleSwitch{IsOn=app.AlwaysAdmin==true,OnContent="每次启动申请管理员权限",OffContent="每次启动申请管理员权限"};
-        Page.Children.Add(toggle);
+        AdminToggle=GeneralSwitch("每次启动申请管理员权限",app.AlwaysAdmin==true,app.SetPermission);
         Hint(Page,"下次启动生效。取消授权后会以普通权限运行。");
-        bool restoring=false;
-        toggle.Toggled+=(_,_)=>{
-            if(restoring)return;
-            try{app.SetPermission(toggle.IsOn);}
-            catch(Exception e){
-                restoring=true;toggle.IsOn=app.AlwaysAdmin==true;restoring=false;
-                Shell.MessageBox(App.Handle(window),e.Message,"无法保存启动权限",48);
-            }
-        };
     }
 }

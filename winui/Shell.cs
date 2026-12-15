@@ -47,7 +47,24 @@ internal sealed class Shell : IDisposable
     readonly Action<int> dispatch;
     readonly uint recreated=RegisterWindowMessage("TaskbarCreated");
     Notice data;
-    public readonly bool HasHotkey,HasTray;
+    public readonly bool HasTray;
+    readonly int[] ids=new int[Shortcut.Count];
+    internal bool Bound(int slot)=>ids[slot]!=0;
+    internal bool Assign(int slot,Shortcut value,Action save){
+        int old=ids[slot],first=1509+2*slot;
+        int next=old==first?first+1:first;
+        // Keep the previous registration until both Windows and the file accept the change.
+        if(value==default)next=0;
+        else if(!App.Testing && !Native.RegisterHotKey(data.hwnd,next,value.Modifiers|0x4000,value.Key))return false;
+        try{save();}
+        catch{
+            if(next!=0 && !App.Testing)Native.UnregisterHotKey(data.hwnd,next);
+            throw;
+        }
+        ids[slot]=next;
+        if(old!=0 && !App.Testing)Native.UnregisterHotKey(data.hwnd,old);
+        return true;
+    }
     public Shell(nint hwnd,Action<int> action){
         hook=Process;
         dispatch=action;
@@ -56,7 +73,6 @@ internal sealed class Shell : IDisposable
         data=new(){size=Marshal.SizeOf<Notice>(),hwnd=hwnd,id=1,flags=7,message=0x8041,
             icon=LoadImage(0,Icon,1,pixels,pixels,0x10),tip="ControllerHelper",info="",title=""};
         HasTray=Shell_NotifyIcon(0,ref data);
-        HasHotkey=!App.Testing && Native.RegisterHotKey(hwnd,1509,0x4003,0x7b);
     }
     public static string Icon=>Path.Combine(AppContext.BaseDirectory,"controller.ico");
     public void Notify(string text){
@@ -72,7 +88,10 @@ internal sealed class Shell : IDisposable
     }
     nint Process(nint h,uint msg,nint w,nint l,nuint id,nuint ctx){
         if(msg==recreated)Shell_NotifyIcon(0,ref data);
-        if(msg==0x0312 && w==1509){dispatch(3);return 0;}
+        if(msg==0x0312 && w!=0){
+            int slot=Array.IndexOf(ids,(int)w);
+            if(slot>=0){dispatch(slot switch{0=>3,1=>1,2=>2,_=>5});return 0;}
+        }
         if(msg==data.message && w==1){
             if(l==0x202)dispatch(0);
             if(l==0x205){
@@ -104,7 +123,7 @@ internal sealed class Shell : IDisposable
         app.MoveAndResize(new(test?-22000:x,test?-22000:y,w,h));
     }
     public void Dispose(){
-        if(HasHotkey)Native.UnregisterHotKey(data.hwnd,1509);
+        foreach(int id in ids)if(id!=0 && !App.Testing)Native.UnregisterHotKey(data.hwnd,id);
         Shell_NotifyIcon(2,ref data);
         RemoveWindowSubclass(data.hwnd,hook,1);
         if(data.icon!=0)DestroyIcon(data.icon);

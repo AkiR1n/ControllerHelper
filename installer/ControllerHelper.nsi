@@ -270,6 +270,9 @@ Section "Uninstall"
   StrCpy $RemoveRoot "$INSTDIR"
   !insertmacro RemovePayload
   Delete "$SMPROGRAMS\ControllerHelper.lnk"
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ControllerHelper"
+  StrCmp $0 '"$INSTDIR\ControllerHelper.exe" --login' 0 +2
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ControllerHelper"
   DeleteRegKey HKCU "${KEY}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"

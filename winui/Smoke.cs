@@ -61,6 +61,35 @@ public partial class App
         await Task.Delay(300);
         Check(full.IsLoaded && !quickWindow.AppWindow.IsVisible,"independent windows");
         Check(!full.EditorPending && full.MappingTiles!=null,"materialize visible editor");
+        Check(!StartAtLogin && !General.Silent && !StartInTray("--login",false,false) &&
+            StartInTray("--login",true,false) && StartInTray("",true,false) &&
+            StartInTray("--tray",false,true) && !StartInTray("--restart-admin",true,false),"independent login and tray flags");
+        Check(LoginCommand(@"C:\Apps Folder\ControllerHelper.exe")=="\"C:\\Apps Folder\\ControllerHelper.exe\" --login","quoted login command");
+        Check(Bound(0) && !Bound(1) && General.Bindings[0].ToString()=="Ctrl + Alt + F12","default global shortcuts");
+        Check(ChangeShortcut(1,new(3,123))!="" && !Bound(1) && Bound(0),"reject duplicate shortcuts");
+        Check(ChangeShortcut(1,new(4,65))!="" && ChangeShortcut(1,new(1,115))!="" && !Bound(1),"reject unsafe shortcuts");
+        Check(ChangeShortcut(1,new(6,80))=="" && Bound(1),"custom shortcut");
+        var roundTrip=GeneralOptions.Parse(System.Text.Json.JsonSerializer.Serialize(General with{Silent=true}));
+        Check(roundTrip.Silent && roundTrip.Bindings[1].ToString()=="Ctrl + Shift + P","persist silent and shortcuts");
+        try{shell!.Assign(1,new(3,78),()=>throw new IOException());throw new Exception("missing save error");}
+        catch(IOException){Check(Bound(1) && General.Bindings[1]==new Shortcut(6,80),"retain previous binding on save failure");}
+        Check(ChangeShortcut(1,default)=="" && !Bound(1),"unbind shortcut");
+        full.Navigate(2);Click(full.Preferences);await Task.Delay(220);
+        Check(full.Tab==7 && full.BindingButtons.All(b=>b.ActualHeight>=32),"gear opens general");
+        full.LoginToggle!.IsOn=true;Check(StartAtLogin && !General.Silent,"login toggle independent");
+        full.SilentToggle!.IsOn=true;full.LoginToggle.IsOn=false;
+        Check(!StartAtLogin && General.Silent,"silent toggle independent");
+        full.SilentToggle.IsOn=false;
+        var pickerDialog=full.ShortcutDialog(0); // No OS-level shortcut registration in smoke mode.
+        var opened=pickerDialog.ShowAsync();await Capture(pickerDialog,"shortcut");
+        Check(pickerDialog.IsPrimaryButtonEnabled && pickerDialog.IsSecondaryButtonEnabled,"shortcut dialog");
+        pickerDialog.Hide();await opened;
+        full.Navigate(5);Click(full.Preferences);await Task.Delay(220);
+        Check(full.Tab==2,"gear returns to previous profile page");
+        ShowQuick();Click(compact.Preferences);await Task.Delay(240);
+        Check(full.Tab==7 && fullWindow.AppWindow.IsVisible,"compact opens settings");
+        Click(full.Preferences);await Task.Delay(220);
+        Check(full.Tab==2,"return from compact settings");
         if(Environment.GetCommandLineArgs().Contains("--verify-folder")){
             full.Navigate(6);await Task.Delay(400);
             Click(full.DebugExport!);await Task.Delay(350);
@@ -165,6 +194,15 @@ public partial class App
             compact.Render(demoInput,"");full.Render(demoInput,"");
             await Capture(compact,"compact"+(dark?"-dark":""));
             await Capture(full,"advanced"+(dark?"-dark":""));
+            foreach(var surface in new[]{compact,full}){
+                var status=surface.StatusGroup;
+                double center=status.TransformToVisual(surface).TransformPoint(default).X+status.ActualWidth/2;
+                Check(Math.Abs(center-surface.ActualWidth/2)<1.6,"status center "+surface.ActualWidth);
+                Check(surface.Preferences.TransformToVisual(surface).TransformPoint(default).X<22 &&
+                    surface.Preferences.TransformToVisual(surface).TransformPoint(default).Y>surface.ActualHeight-54 &&
+                    center+status.ActualWidth/2<surface.FooterActions.TransformToVisual(surface).TransformPoint(default).X,"footer clearance "+surface.ActualWidth);
+            }
+            Check(!compact.Active.IsTextTrimmed && compact.Active.Text=="XInput · 全局默认","compact status fits");
             Check(full.LightDemo()>=2 && compact.LightDemo()>=2,"adjacent glow "+dark);
             await Capture(compact,"light"+(dark?"-dark":""));
             Look.PointerLight=false;ApplyAppearance(false);
@@ -257,11 +295,11 @@ public partial class App
                     SetTriggers(TriggerPair.Default);
                 }
                 if(i==7){
-                    var toggle=full.Page.Children.OfType<ToggleSwitch>().Single();
+                    var toggle=full.AdminToggle!;
                     toggle.IsOn=true;Check(AlwaysAdmin==true,"admin opt in");
                     toggle.IsOn=false;Check(AlwaysAdmin==false,"admin opt out");
                     Check(full.Page.Children.OfType<Button>().Single().IsEnabled!=VirtualSense.Elevated,"current access reflects token");
-                    await Capture(full,"permissions"+(dark?"-dark":""));
+                    await Capture(full,"general"+(dark?"-dark":""));
                 }
                 if(i==4){
                     for(int j=0;j<60 && full.ComponentStatus.Contains("检测中");j++)await Task.Delay(50);
@@ -312,6 +350,7 @@ public partial class App
             NextCheck(100,new(false),true)==long.MaxValue && NextCheck(100,new(false,true),true)==100+Interval,"independent startup preference");
         var prefs=new UpdateOptions(false,true,true);
         Check(UpdateOptions.Parse(System.Text.Json.JsonSerializer.Serialize(prefs))==prefs,"persist preview channel and switches");
+        full.Navigate(7);
         full.AutoUpdate!.IsOn=true;
         Check(Automatic,"opt into updates");full.AutoUpdate.IsOn=false;
         Check(!Automatic && !SafeToRestart(true,false,false,false,false,true)
@@ -364,6 +403,7 @@ public partial class App
             Check(refused,"reject corrupt download");
         }
         Check(full.DebugFolder()!=null,"folder picker created");
+        full.Navigate(6);
         var fixture=Directory.CreateDirectory(FileInApp("support-"+Guid.NewGuid().ToString("N"))).FullName;
         var stamp=new DateTimeOffset(2026,1,2,3,4,5,TimeSpan.Zero).AddTicks(1234567);
         Events.Record(new(Demo.Raw!.Value with{Bits=2},OutputMode.XInput,new Output(0x1000,0,0,0,0,0,0),
