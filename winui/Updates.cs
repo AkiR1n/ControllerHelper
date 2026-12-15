@@ -265,7 +265,7 @@ public sealed partial class Dashboard
         updateText.Text=app.UpdateStatus;
     }
     void UpdateControls(){
-        Header(Page,"版本与更新  ·  "+DebugReport.Version);
+        var group=SupportGroup("版本与更新   ·   "+DebugReport.Version,"\uE895");
         CheckUpdate=new Button{Content="检查更新"};
         InstallUpdate=new Button{Content="更新并重启"};
         CheckUpdate.Click+=async (_,_)=>await app.RunUpdate(false);
@@ -273,11 +273,10 @@ public sealed partial class Dashboard
             if(!App.Testing && Shell.MessageBox(App.Handle(window),"安装时会短暂断开手柄并重启到托盘。现在更新？","ControllerHelper",0x124)==6)
                 await app.RunUpdate(true);
         };
-        Page.Children.Add(new StackPanel{Orientation=Orientation.Horizontal,Spacing=12,Children={
-            CheckUpdate,InstallUpdate,ProjectLink("发布记录 ↗",Release.Latest)}});
-        updateText=new TextBlock{TextWrapping=TextWrapping.Wrap,Opacity=.8};
-        Page.Children.Add(updateText);
-        Hint(Page,"在「通用」中选择更新渠道、启动检查和自动更新。");
+        updateText=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=13,Opacity=.8};
+        group.Children.Add(updateText);
+        group.Children.Add(new StackPanel{Orientation=Orientation.Horizontal,Spacing=8,Children={
+            CheckUpdate,InstallUpdate,ProjectLink("发布记录",Release.Latest)}});
         RefreshUpdate();
     }
     void UpdatePreferences(){

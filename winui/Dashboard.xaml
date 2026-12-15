@@ -58,7 +58,7 @@
   </Grid>
   <Grid x:Name="Columns" Grid.Row="1" ColumnSpacing="14" Margin="16,4,16,8">
    <Grid.ColumnDefinitions><ColumnDefinition x:Name="WidthLeft"/><ColumnDefinition x:Name="WidthRight" Width="0"/></Grid.ColumnDefinitions>
-   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
+   <ScrollViewer x:Name="DeviceScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
     <StackPanel Spacing="10">
      <Border x:Name="DeviceCard" Style="{StaticResource Card}" Background="{ThemeResource AccentFillColorDefaultBrush}" Padding="15,12">
       <Grid x:Name="Hero" ColumnSpacing="6">

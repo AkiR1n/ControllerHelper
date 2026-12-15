@@ -32,6 +32,12 @@ Windows 11 x64　·　USB / 蓝牙　·　WinUI 3
 <tr><td><b>确认改键是否生效</b><br>点左上角日志，对照按下、松开与实际提交时间。它显示软件提交的输出，不代表游戏已接收。</td><td><b>调节两侧扳机</b><br>按游戏分别保存，或用全局设置覆盖。调整后点「应用」生效。</td></tr>
 </table>
 
+### 实时预览死区与响应曲线
+
+打开 **完整面板 → 摇杆与扳机**，推摇杆或按扳机，拖动滑块就能对照调整前后的数值。蓝色代表左侧，橙色代表右侧。空心点和竖线表示原始输入，实心点和彩条表示当前方案处理后的值。键盘模式只显示扳机触发状态。
+
+<img src="docs/images/axes.png" alt="左右摇杆的死区、输入与输出点位、响应曲线及 L2 和 R2 行程" width="940">
+
 ## 第一次使用
 
 1. 在 [Releases](https://github.com/ExusiaiSkraCovenant/ControllerHelper/releases/latest) 下载 **ControllerHelper-…-Setup.exe**，双击安装。完成后从系统托盘打开。运行库已包含在安装包里。

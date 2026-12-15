@@ -38,9 +38,10 @@ public sealed partial class Dashboard
         var button=new Button{Height=38,MinWidth=0,Padding=new(0),CornerRadius=new(8),
             HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Center,
             VerticalContentAlignment=VerticalAlignment.Center};
+        bool xbox=Edited.Xbox && label!="修饰键";
         void Display(int selected){
             index=selected;
-            button.Content=Key(values[index]).Icon();
+            button.Content=Key(values[index]).Icon(xbox);
             Describe(button,label+" → "+values[index]);
         }
         Display(index);
@@ -58,7 +59,7 @@ public sealed partial class Dashboard
                 for(int i=0;i<values.Length;i++){
                     int item=i;
                     if(i%columns==0)panel.RowDefinitions.Add(new(){Height=GridLength.Auto});
-                    var tile=new Button{Width=40,Height=40,Padding=new(0),CornerRadius=new(8),Content=Key(values[i]).Icon()};
+                    var tile=new Button{Width=40,Height=40,Padding=new(0),CornerRadius=new(8),Content=Key(values[i]).Icon(xbox)};
                     Describe(tile,values[i]);
                     tile.Click+=(_,_)=>{
                         flyout.Hide();
@@ -123,7 +124,7 @@ public sealed partial class Dashboard
         if(label=="震动强度")motor=slider;
         slider.ValueChanged+=(_,e)=>{
             int n=(int)e.NewValue;number.Text=Caption(n);
-            if(!syncing){update(n);app.Change();}
+            if(!syncing){update(n);AxisView?.Refresh();app.Change();}
         };
     }
     static void ArrangeTiles(Grid grid,double width,int min=126){
@@ -198,7 +199,7 @@ public sealed partial class Dashboard
         HideLight();
         var p=Edited;
         motor=null;componentRows=null;diag=null;readings=null;managedState=null;
-        MappingTiles=null;MappingLayer=null;
+        MappingTiles=null;MappingLayer=null;AxisView=null;
         AdaptiveSwitch=GlobalOverride=null;ApplyEffects=null;TriggerScope=null;EffectMode=new PageComboBox[2];
         Page.Children.Clear();
         Heading();
@@ -212,7 +213,8 @@ public sealed partial class Dashboard
             else if(Tab==1){
                 Header(Page,"扳机");
                 SliderRow(Page,"扳机死区",0,90,p.Trigger,v=>p.Trigger=v);
-                Hint(Page,"扳机超过死区时按下对应的键。");
+                AddPreview(p);
+                Hint(Page,"预览仅显示扳机状态，不会发送键盘按键。");
                 AdaptiveControls(p);
             }else Hint(Page,"键盘模式下，体感、触控鼠标、反馈和音频设置不生效。");
             Scroll.ChangeView(null,0,null,true);Rise(Page);return;
@@ -223,7 +225,7 @@ public sealed partial class Dashboard
         }
         if(!p.Virtual)Hint(Page,"直连时不接管手柄，映射和日志已停用。");
         var targets=p.Mode is OutputMode.DSE or OutputMode.DS5 or OutputMode.DS4
-            ? new[]{"不输出","× 叉","○ 圆圈","□ 方块","△ 三角","↑","↓","←","→",p.Mode==OutputMode.DS4?"Share":"创建","选项","L1","R1","L3","R3","L2","R2","PS"}
+            ? new[]{"不输出","× 叉","○ 圆圈","□ 方块","△ 三角","↑","↓","←","→",p.Mode==OutputMode.DS4?"Share":"创建",p.Mode==OutputMode.DS4?"Options":"选项","L1","R1","L3","R3","L2","R2","PS"}
             : Profile.Targets;
 
         var mappingGrid=new StackPanel{Spacing=9};
@@ -267,12 +269,13 @@ public sealed partial class Dashboard
         Hint(Page,"Fn 与背键需要 Edge 报告独立按键。板载配置可能同时发送原按键。");
         }
         if(Tab==1){
-        Header(Page,"摇杆与扳机");
         SliderRow(Page,"左摇杆死区",0,50,p.Left,v=>p.Left=v);
         SliderRow(Page,"右摇杆死区",0,50,p.Right,v=>p.Right=v);
         SliderRow(Page,"扳机死区",0,90,p.Trigger,v=>p.Trigger=v);
         SliderRow(Page,"响应曲线",50,250,p.Curve,v=>p.Curve=v);
-        Hint(Page,"100% 为线性，数值越大，中心越不灵敏。");
+        AddPreview(p);
+        Page.Children.Add(new TextBlock{Text="100% 为线性。预览按当前方案计算，不含改键、轴交换、反转或体感。",
+            TextWrapping=TextWrapping.Wrap,FontSize=13,Opacity=.72,LineHeight=20,Margin=new(0,0,0,14)});
         Toggle(Page,"反转右摇杆 Y 轴",p.Flip,v=>p.Flip=v);
         Toggle(Page,"交换左右摇杆",p.Swap,v=>p.Swap=v);
         AdaptiveControls(p);

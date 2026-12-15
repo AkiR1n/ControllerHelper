@@ -1,8 +1,8 @@
-# ControllerHelper 0.0.2 · WinUI 3
+# ControllerHelper 0.0.3 · WinUI 3
 
 面向 Windows 11 x64 的 DualSense / DualSense Edge 手柄转换工具。
 
-双击 ControllerHelper-0.0.2-Setup.exe 在后台安装到当前用户的 %LOCALAPPDATA%\Programs\ControllerHelper，完成后自动启动到系统托盘。更新时会请求正在运行的版本保存配置、释放手柄并退出。若旧版正以管理员权限运行，Windows 会请求确认权限以完成更新。正常更新不显示向导。Windows「设置 → 应用 → 已安装的应用」可卸载，保留 %LOCALAPPDATA%\ControllerHelper 下的方案和外观设置。安装记录见同目录 setup.log。
+双击 ControllerHelper-0.0.3-Setup.exe 在后台安装到当前用户的 %LOCALAPPDATA%\Programs\ControllerHelper，完成后自动启动到系统托盘。更新时会请求正在运行的版本保存配置、释放手柄并退出。若旧版正以管理员权限运行，Windows 会请求确认权限以完成更新。正常更新不显示向导。Windows「设置 → 应用 → 已安装的应用」可卸载，保留 %LOCALAPPDATA%\ControllerHelper 下的方案和外观设置。安装记录见同目录 setup.log。
 
 安装时检测 ViGEmBus 和 HidHide，仅缺失时调用内置的官方安装器，可能需要 Windows 管理员确认及重新连接设备。已有驱动跳过，HIDMaestro 需另外确认。
 
@@ -78,6 +78,8 @@ USB 和蓝牙完整报告支持两个触点。实心和空心标记分别对应�
 ## 功能与注意事项
 
 - 一次连接一只手柄，优先 USB。蓝牙基础报告只能提供按键和摇杆等基础输入，体感与触控需要完整报告。
+- 在「摇杆与扳机」拖动滑块，查看左右摇杆的圆形死区、响应曲线和 L2/R2 行程。蓝色实线为左侧，橙色虚线为右侧，灰色虚线为线性参考。曲线横轴是输入、纵轴是输出。预览使用正在编辑的方案，不包含改键、交换、反转或体感；最终输出见操作日志。键盘模式只预览扳机触发阈值。暂停、释放手柄或断开时不显示实时点位。
+- XInput 的面键、方向键、摇杆、肩键、扳机、菜单和视图键调用 Windows 内置的 [Microsoft Segoe 图标](https://learn.microsoft.com/windows/apps/design/iconography/segoe-fluent-icons-font)。方向键叠加方向提示。Guide、PlayStation 系列及特殊操作使用本项目绘制的图形或键名，并非厂商发布的素材。
 - 虚拟输出提供普通映射、组合层、长按、触板按压分区、摇杆曲线与死区、陀螺仪、鼠标、震动、灯条和固定扳机阻力。设置长按后短按改为松开时触发。Edge 的 Fn 和背键取决于固件和板载映射。
 - 体感与触控鼠标会移动 Windows 指针。若游戏不支持手柄与鼠标混用，建议将体感输出设为右摇杆。将手柄平放后点静置校准，重新连接后需重新校准。
 - 原生高级触觉及动态扳机由支持它们的游戏提供。XInput 只转发普通震动。音频面板调整 Windows 识别的 DualSense 扬声器音量及麦克风静音，默认保持原状，不修改默认音频设备。主动启用后会影响使用该端点的其他应用。正常退出尝试恢复，异常退出请检查 Windows 音量。

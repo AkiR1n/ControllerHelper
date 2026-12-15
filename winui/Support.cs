@@ -28,24 +28,36 @@ public sealed partial class Dashboard
     internal const string Repository="https://github.com/"+Slug;
     internal const string NewIssue=Repository+"/issues/new";
     static HyperlinkButton ProjectLink(string caption,string address){
-        var link=new HyperlinkButton{Content=caption,NavigateUri=new Uri(address),Padding=new Thickness(0,4,0,4)};
+        var link=new HyperlinkButton{NavigateUri=new Uri(address),Padding=new(9,0,9,0),MinHeight=32,
+            VerticalContentAlignment=VerticalAlignment.Center,CornerRadius=new(8),
+            Content=new StackPanel{Orientation=Orientation.Horizontal,Spacing=6,Children={
+                new TextBlock{Text=caption,VerticalAlignment=VerticalAlignment.Center},
+                new FontIcon{Glyph="\uE8A7",FontSize=11,VerticalAlignment=VerticalAlignment.Center}}}};
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(link,caption);
         ToolTipService.SetToolTip(link,address);
         return link;
     }
+    StackPanel SupportGroup(string title,string glyph){
+        var group=new StackPanel{Spacing=7};
+        group.Children.Add(new StackPanel{Orientation=Orientation.Horizontal,Spacing=9,Children={
+            new FontIcon{Glyph=glyph,FontSize=16,VerticalAlignment=VerticalAlignment.Center},
+            new TextBlock{Text=title,FontSize=16,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold}}});
+        Page.Children.Add(new Border{Style=(Style)Resources["Card"],Child=group});
+        return group;
+    }
     void SupportPage(){
         UpdateControls();
-        Header(Page,"GitHub");
-        Page.Children.Add(new StackPanel{Orientation=Orientation.Horizontal,Spacing=24,Children={
-            ProjectLink("项目主页 ↗",Repository),ProjectLink("提交问题 ↗",NewIssue)
-        }});
-        Hint(Page,"复制环境信息，点「提交问题」，粘贴后补充复现步骤、预期结果和实际表现。");
+        var feedback=SupportGroup("GitHub 反馈","\uE8F2");
         var copy=new Button{Content="复制环境信息",Style=(Style)Application.Current.Resources["AccentButtonStyle"]};
         var copied=new TextBlock{VerticalAlignment=VerticalAlignment.Center,Opacity=.8};
-        Page.Children.Add(new StackPanel{Orientation=Orientation.Horizontal,Spacing=12,Children={copy,copied}});
-        Hint(Page,"包含系统、版本、手柄、驱动和当前输出，不含应用名、路径或操作记录。");
+        Hint(feedback,"提交问题时，请粘贴环境信息并说明复现步骤。环境信息不含应用名、路径和操作记录。");
+        feedback.Children.Add(new StackPanel{Orientation=Orientation.Horizontal,Spacing=8,Children={
+            copy,ProjectLink("提交问题",NewIssue),ProjectLink("项目主页",Repository)}});
+        copied.Visibility=Visibility.Collapsed;
+        feedback.Children.Add(copied);
         copy.Click+=async (_,_)=>await Guard(async ()=>{
             copy.IsEnabled=false;
-            copied.Text="正在读取…";
+            copied.Visibility=Visibility.Visible;copied.Text="正在读取…";
             try{
                 var report=Snapshot(false,false);
                 var summary=await Task.Run(()=>report.Summary(Components.Read()));
@@ -57,33 +69,33 @@ public sealed partial class Dashboard
             }catch{copied.Text="无法复制，请重试。";}
             finally{copy.IsEnabled=true;}
         });
-        Header(Page,"导出调试包");
-        Hint(Page,"ZIP 包含环境信息、设备和驱动、运行状态、全部方案设置，以及现有的程序和安装日志。");
-        var events=new CheckBox{Content="附带手柄操作和映射输出",IsChecked=true};
-        var original=new CheckBox{Content="保留程序和安装日志原文（不遮盖个人信息）"};
-        Page.Children.Add(events);
-        Hint(Page,"记录最近 10,000 条变化，含精确时间和映射的键盘按键。清空日志或收起所有面板后删除。");
-        Page.Children.Add(original);
-        var note=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=13,Opacity=.85};
+        var bundle=SupportGroup("导出调试包","\uE8B7");
+        Hint(bundle,"ZIP 包含环境、设备和驱动信息、运行状态、全部方案设置，以及程序和安装日志。");
+        var events=new CheckBox{Content="附带手柄操作和映射输出",IsChecked=true,HorizontalAlignment=HorizontalAlignment.Left};
+        var original=new CheckBox{Content="保留日志原文（含个人信息）",HorizontalAlignment=HorizontalAlignment.Left};
+        bundle.Children.Add(events);
+        bundle.Children.Add(new TextBlock{Margin=new(28,-6,0,0),FontSize=12,Opacity=.75,TextWrapping=TextWrapping.Wrap,
+            Text="最多 10,000 条，含精确时间与映射的键盘按键。清空日志或收起所有面板后删除。"});
+        bundle.Children.Add(original);
+        var note=new TextBlock{Margin=new(28,-6,0,2),TextWrapping=TextWrapping.Wrap,FontSize=12,Opacity=.8};
         void Privacy()=>note.Text=original.IsChecked==true?
             "原文可能包含用户名、文件路径和设备标识。请勿直接上传到公开 Issue。":
             "默认遮盖日志中的常见路径和设备标识。文件只保存在本机，请检查后再分享。";
         Privacy();original.Click+=(_,_)=>Privacy();
-        Page.Children.Add(note);
+        bundle.Children.Add(note);
         var export=DebugExport=new Button{Content="选择文件夹并导出…"};
-        var result=new TextBlock{TextWrapping=TextWrapping.Wrap,IsTextSelectionEnabled=true};
+        var result=new TextBlock{TextWrapping=TextWrapping.Wrap,IsTextSelectionEnabled=true,Visibility=Visibility.Collapsed};
         export.Click+=async (_,_)=>await Guard(async ()=>{
             export.IsEnabled=events.IsEnabled=original.IsEnabled=false;
-            result.Text="";
+            result.Visibility=Visibility.Collapsed;result.Text="";
             try{
                 var folder=await DebugFolder().PickSingleFolderAsync();
                 if(string.IsNullOrEmpty(folder?.Path))return;
                 result.Text="正在打包…";
                 result.Text="已保存到 "+await ExportDebug(folder.Path,events.IsChecked==true,original.IsChecked==true);
             }catch(Exception e){result.Text="导出失败："+e.Message;}
-            finally{export.IsEnabled=events.IsEnabled=original.IsEnabled=true;}
+            finally{result.Visibility=result.Text.Length==0?Visibility.Collapsed:Visibility.Visible;export.IsEnabled=events.IsEnabled=original.IsEnabled=true;}
         });
-        Page.Children.Add(export);Page.Children.Add(result);
-        Hint(Page,"Windows x64   ·   WinUI 3");
+        bundle.Children.Add(export);bundle.Children.Add(result);
     }
 }

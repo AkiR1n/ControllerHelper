@@ -43,32 +43,16 @@ public sealed class KeyVisual
             "×"=>"M3,3 L17,17 M17,3 L3,17",
             "○"=>circle,
             "△"=>"M10,2 L18,17 H2 Z",
-            "↑"=>"M3,10 L10,3 L17,10 M10,3 V18",
-            "↓"=>"M3,10 L10,17 L17,10 M10,17 V2",
-            "←"=>"M10,3 L3,10 L10,17 M3,10 H18",
-            "→"=>"M10,3 L17,10 L10,17 M17,10 H2",
-            "A"=>circle+" M6.5,14 L10,6 L13.5,14 M8,11 H12",
-            "B"=>circle+" M8,6 V14 H11 A2,2 0 0 0 11,10 H8 H11 A2,2 0 0 0 11,6 Z",
-            "X"=>circle+" M7,6 L13,14 M7,14 L13,6",
-            "Y"=>circle+" M7,6 L10,10 L13,6 M10,10 V14",
-            "L1" or "LB"=>"M2,15 V11 Q2,5 10,5 H18 V15 Z",
-            "R1" or "RB"=>"M18,15 V11 Q18,5 10,5 H2 V15 Z",
-            "L2" or "LT"=>"M3,17 L4,7 Q5,2 13,2 L16,17 Z",
-            "R2" or "RT"=>"M17,17 L16,7 Q15,2 7,2 L4,17 Z",
-            "LS" or "L3"=>circle+" M10,6 A4,4 0 1 1 10,14 A4,4 0 1 1 10,6 Z M3,10 H6",
-            "RS" or "R3"=>circle+" M10,6 A4,4 0 1 1 10,14 A4,4 0 1 1 10,6 Z M14,10 H17",
+            "↑"=>"M4,17 V8 L10,2 L16,8 V17 Z M7.5,11 L10,8.5 L12.5,11",
+            "↓"=>"M4,3 V12 L10,18 L16,12 V3 Z M7.5,9 L10,11.5 L12.5,9",
+            "←"=>"M17,4 H8 L2,10 L8,16 H17 Z M11,7.5 L8.5,10 L11,12.5",
+            "→"=>"M3,4 H12 L18,10 L12,16 H3 Z M9,7.5 L11.5,10 L9,12.5",
             "静音键"=>"M4,9 Q4,16 10,16 H12 M10,16 V19 M7,6 V5 A3,3 0 0 1 13,5 V9 M2,2 L18,18",
             "触板左按"=>"M1,4 H19 L17,16 H3 Z M6,7 V13",
             "触板右按"=>"M1,4 H19 L17,16 H3 Z M14,7 V13",
             "触板按下"=>"M1,4 H19 L17,16 H3 Z M8,10 H12",
-            "创建" or "Share"=>"M4,11 V17 H16 V11 M10,13 V2 M6,6 L10,2 L14,6",
-            "选项" or "Start"=>"M3,5 H17 M3,10 H17 M3,15 H17",
-            "Back"=>"M7,7 H17 V17 H7 Z M4,13 H2 V2 H13 V4",
-            "PS" or "Guide"=>"M2,9 L10,2 L18,9 V17 H12 V12 H8 V17 H2 Z",
-            "左背键"=>"M5,3 Q16,4 12,17 L6,14 Z",
-            "右背键"=>"M15,3 Q4,4 8,17 L14,14 Z",
-            "Fn 左"=>"M2,13 V6 Q2,3 5,3 H15 Q18,3 18,6 V13 Q10,21 2,13 Z M11,7 L8,10 L11,13",
-            "Fn 右"=>"M2,13 V6 Q2,3 5,3 H15 Q18,3 18,6 V13 Q10,21 2,13 Z M9,7 L12,10 L9,13",
+            "创建"=>"M10,2 V11 M2,6 L6,12 M18,6 L14,12",
+            "选项"=>"M3,5 H17 M3,10 H17 M3,15 H17",
             "无长按"=>"M5,5 A7,7 0 1 0 16,6 M10,1 V3 M10,7 V11 L13,13 M2,2 L18,18",
             "关闭组合层"=>"M2,7 L10,2 L18,7 L10,12 Z M2,12 L10,17 L18,12 M2,2 L18,18",
             "沿用普通"=>"M3,9 H13 A4,4 0 0 1 13,17 H9 M8,4 L3,9 L8,14",
@@ -81,9 +65,58 @@ public sealed class KeyVisual
         };
         if(rgb!=0)Color=new SolidColorBrush(Windows.UI.Color.FromArgb(255,(byte)(rgb>>16),(byte)(rgb>>8),(byte)rgb));
     }
+    // These codepoints are documented in Microsoft's Segoe Fluent Icons table.
+    // Use the installed Windows font; no vendor font or logo is embedded here.
+    internal string? SystemGlyph=>Name switch {
+        "A"=>"\uF093","B"=>"\uF094","X"=>"\uF096","Y"=>"\uF095",
+        "Back"=>"\uEECA","Start"=>"\uEDE3",
+        "↑" or "↓" or "←" or "→"=>"\uF10E",
+        "LS"=>"\uF108","RS"=>"\uF109","LT"=>"\uF10A","RT"=>"\uF10B",
+        "LB"=>"\uF10C","RB"=>"\uF10D",_=>null
+    };
     // Use the actual path bounds so asymmetric symbols also sit on the tile centre.
-    internal Canvas Icon(){
+    internal Canvas Icon(bool xbox=false){
         var canvas=new Canvas{Width=22,Height=22,IsHitTestVisible=false};
+        bool direction=SystemGlyph=="\uF10E";
+        if((!direction || xbox) && SystemGlyph is string glyph){
+            var icon=new FontIcon{Glyph=glyph,FontFamily=new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                FontSize=21,Width=22,Height=22,IsTextScaleFactorEnabled=false,MirroredWhenRightToLeft=false};
+            if(Color!=null)icon.Foreground=Color;
+            canvas.Children.Add(icon);
+            if(direction){
+                var cue=new Border{Width=5,Height=5,CornerRadius=new(1)};
+                void PaintDirection()=>cue.Background=new SolidColorBrush(canvas.ActualTheme==ElementTheme.Dark?Microsoft.UI.Colors.White:Microsoft.UI.Colors.Black);
+                canvas.ActualThemeChanged+=(_,_)=>PaintDirection();PaintDirection();
+                Canvas.SetLeft(cue,Name=="←"?3:Name=="→"?14:8.5);
+                Canvas.SetTop(cue,Name=="↑"?3:Name=="↓"?14:8.5);
+                canvas.Children.Add(cue);
+            }
+            return canvas;
+        }
+        string? marking=Name switch{
+            "L1" or "L2" or "R1" or "R2" or "L3" or "R3" or "PS"=>Name,
+            "Share"=>"SHARE","Options"=>"OPTIONS","Guide"=>"XB","Fn 左" or "Fn 右"=>"Fn",
+            "左背键"=>"LB","右背键"=>"RB",_=>null
+        };
+        if(marking!=null){
+            var text=new TextBlock{Text=marking,FontFamily=new FontFamily("Segoe UI"),FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,
+                FontSize=marking=="OPTIONS"?6.5:marking=="SHARE"?8:10,TextAlignment=TextAlignment.Center,
+                VerticalAlignment=VerticalAlignment.Center,IsTextScaleFactorEnabled=false};
+            var cap=new Border{Child=text,Width=marking is "SHARE" or "OPTIONS"?34:22,Height=Name.EndsWith("3") || Name=="Guide"?22:17,
+                CornerRadius=Name.EndsWith("3") || Name=="Guide"?new(11):Name.EndsWith("2")?new(8,8,4,4):new(5),
+                BorderThickness=new(1.35),Margin=new(0)};
+            void Tint()=>cap.BorderBrush=new SolidColorBrush(canvas.ActualTheme==ElementTheme.Dark?Microsoft.UI.Colors.White:Microsoft.UI.Colors.Black);
+            canvas.ActualThemeChanged+=(_,_)=>Tint();Tint();
+            Canvas.SetLeft(cap,(22-cap.Width)/2);Canvas.SetTop(cap,(22-cap.Height)/2);
+            canvas.Children.Add(cap);
+            if(Name.StartsWith("Fn ")){
+                var indicator=new Border{Width=8,Height=2,CornerRadius=new(1),Background=cap.BorderBrush};
+                canvas.ActualThemeChanged+=(_,_)=>indicator.Background=cap.BorderBrush;
+                Canvas.SetLeft(indicator,Name.EndsWith("左")?1:13);Canvas.SetTop(indicator,21);
+                canvas.Children.Add(indicator);
+            }
+            return canvas;
+        }
         var shape=CreatePath();
         var bounds=shape.Data.Bounds;
         Canvas.SetLeft(shape,11-bounds.X-bounds.Width/2);

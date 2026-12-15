@@ -28,12 +28,12 @@ sealed class KeyboardOutput : IDisposable
     int blocked;
     bool armed;
     public KeyboardOutput(Func<int,bool,bool>? writer=null)=>send=writer??Write;
+    internal static bool PastThreshold(byte value,int dead)=>value>dead*255/100;
     public bool Submit(Frame frame,Profile profile,bool allowed){
         if(!allowed || profile.Mode!=OutputMode.Keyboard)return Reset();
         int bits=frame.Bits;
-        int threshold=profile.Trigger*255/100;
-        if(frame.LT<=threshold)bits&=~(1<<14);
-        if(frame.RT<=threshold)bits&=~(1<<15);
+        if(!PastThreshold(frame.LT,profile.Trigger))bits&=~(1<<14);
+        if(!PastThreshold(frame.RT,profile.Trigger))bits&=~(1<<15);
         if(!armed){blocked=bits;armed=true;}
         blocked&=bits;
         bits&=~blocked;

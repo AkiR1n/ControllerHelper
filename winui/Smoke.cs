@@ -210,6 +210,8 @@ public partial class App
             Look.PointerLight=true;ApplyAppearance(false);
             Check(compact.ActualTheme==full.ActualTheme && (full.ActualTheme==ElementTheme.Dark)==dark,"theme "+dark);
             Check(new KeyVisual("□ 方块").CreatePath().Data.Bounds.Width>10,"vector geometry");
+            Check(Profile.Targets.Count(key=>new KeyVisual(key).SystemGlyph!=null)==16,"Windows controller glyphs");
+            Check(Profile.Sources.Concat(Profile.Targets).All(key=>new KeyVisual(key).Icon().Children.Count>0),"every controller key has content");
             Check(full.QuickButton.TransformToVisual(full).TransformPoint(default).Y>full.ActualHeight-60 &&
                 full.QuickButton.TransformToVisual(full).TransformPoint(default).X>full.ActualWidth-125,"bottom right quick action");
             foreach(var panel in new[]{compact,full})
@@ -221,7 +223,6 @@ public partial class App
                 Check(output.Held(17) && output.Held(21)==(mode==OutputMode.DSE) &&
                     output.Contacts==(mode==OutputMode.DS4?0:2),"mapped report "+mode);
             }
-            Mode(OutputMode.Direct);Save();
             Events.Clear(true);
             bool Centered(FrameworkElement parent,Canvas icon){
                 var at=icon.TransformToVisual(parent).TransformPoint(default);
@@ -243,6 +244,7 @@ public partial class App
                 popup.Hide();await Task.Delay(160);
             }
             full.MappingLayer!.SelectedIndex=0;
+            Mode(OutputMode.Direct);Save();
             Check(compact.Profiles is PageComboBox && compact.Rumble is PageSlider,"page wheel controls");
             for(int i=0;i<9;i++){
                 full.Navigate(i);Tick();await Task.Delay(70);
@@ -261,6 +263,29 @@ public partial class App
                 }
                 if(i==1){
                     Check(full.TriggerScope?.SelectedIndex==0,"profile triggers by default");
+                    Mode(OutputMode.XInput);
+                    var sliders=full.Page.Children.OfType<Grid>().SelectMany(g=>g.Children.OfType<PageSlider>()).Take(4).ToArray();
+                    var initial=sliders.Select(s=>s.Value).ToArray();
+                    for(int k=0;k<4;k++)sliders[k].Value=new[]{16,27,12,155}[k];
+                    Check(Edited.Left==16 && Edited.Right==27 && Edited.Trigger==12 && Edited.Curve==155,"preview slider binding");
+                    Check(Mapper.Response(.16,16,155)==0 && Mapper.Response(1.1,27,155)==1 &&
+                        Math.Abs(Mapper.Response(.6,20,200)-.25)<1e-8 && Mapper.Response(.5,0,50)>.5,"radial curve boundaries");
+                    Check(Mapper.TriggerValue(25,10)==0 && Mapper.TriggerValue(255,90)==255 &&
+                        !KeyboardOutput.PastThreshold(25,10) && KeyboardOutput.PastThreshold(26,10),"trigger cutoffs");
+                    Save();full.Render(demoInput,"");
+                    var chart=full.AxisView!;
+                    Check(chart.Live && chart.TriggerReadout(0).Contains("25"),"live response from raw report");
+                    await Capture(full,"axes"+(dark?"-dark":""));
+                    if(dark){
+                        chart.Width=320;await Task.Delay(130);
+                        Check(chart.ActualHeight>330,"narrow response graph on separate row");
+                        await Capture(chart,"axes-narrow");
+                        chart.Width=double.NaN;
+                    }
+                    full.Render(demoInput with{Released=true},"");
+                    Check(!chart.Live && chart.TriggerReadout(0).StartsWith("死区"),"release clears marker");
+                    for(int k=0;k<4;k++)sliders[k].Value=initial[k];
+                    Mode(OutputMode.Direct);Save();Tick();
                     full.AdaptiveSwitch!.IsOn=true;
                     full.EffectMode[0].SelectedIndex=1;
                     Click(full.ApplyEffects!);await Task.Delay(110);
@@ -293,6 +318,15 @@ public partial class App
                     full.GlobalOverride.IsOn=false;
                     Edited.TriggerEffects=null;
                     SetTriggers(TriggerPair.Default);
+                }
+                if(i==6){
+                    var groups=full.Page.Children.OfType<Border>().Select(b=>(StackPanel)b.Child).ToArray();
+                    var choices=groups.SelectMany(g=>g.Children.OfType<CheckBox>()).ToArray();
+                    Check(groups.Length==3 && choices.Length==2 && choices.All(c=>!Dashboard.LightSurface(c)),"no glow around checkboxes");
+                    Check(Dashboard.LightSurface(full.CheckUpdate!) && Dashboard.LightSurface(new PageComboBox()),"retain control light");
+                    full.ShowLight(choices[0].TransformToVisual(full.Root).TransformPoint(new(8,14)));
+                    await Capture(full,"support-hover"+(dark?"-dark":""));
+                    full.HideLight();
                 }
                 if(i==7){
                     var toggle=full.AdminToggle!;
@@ -341,10 +375,12 @@ public partial class App
         const string path=@"D:\Games\Aurora\Game.exe";
         Reload(Config.Bind(path));
         full.Navigate(6);await Capture(full,"support-dark");
-        var links=full.Page.Children.OfType<StackPanel>().SelectMany(panel=>panel.Children.OfType<HyperlinkButton>()).ToArray();
+        var links=full.Page.Children.OfType<Border>().Select(b=>(StackPanel)b.Child)
+            .SelectMany(g=>g.Children.OfType<StackPanel>()).SelectMany(panel=>panel.Children.OfType<HyperlinkButton>()).ToArray();
+        Check(links.All(link=>!Dashboard.LightSurface(link) && link.Padding.Left>=8 && link.ActualHeight>=31),"padded links without reveal outlines");
         Check(links.Length==3 && links.All(link=>link.ActualWidth>0 && link.NavigateUri.Scheme=="https")
-            && links[0].NavigateUri.AbsoluteUri==Release.Latest && links[1].NavigateUri.AbsoluteUri==Dashboard.Repository
-            && links[2].NavigateUri.AbsoluteUri==Dashboard.NewIssue,"GitHub support links");
+            && links[0].NavigateUri.AbsoluteUri==Release.Latest && links[1].NavigateUri.AbsoluteUri==Dashboard.NewIssue
+            && links[2].NavigateUri.AbsoluteUri==Dashboard.Repository,"GitHub support links");
         Check(!Automatic && full.CheckUpdate!.IsEnabled && full.InstallUpdate!.Visibility==Visibility.Collapsed,"manual update by default");
         Check(Updates.Startup && !Updates.Preview && NextCheck(100,Updates,true)==5100 &&
             NextCheck(100,new(false),true)==long.MaxValue && NextCheck(100,new(false,true),true)==100+Interval,"independent startup preference");
@@ -471,7 +507,10 @@ public partial class App
             Mode(mode);
             Check(Edited.Mode==mode && Config.Profiles[0].Mode==OutputMode.Direct,"output "+mode);
         }
-        Mode(OutputMode.DS4);
+        Mode(OutputMode.DS4);Save();active=Edited;
+        full.Navigate(0);
+        full.Render(Demo with{Note="DS4 · 已连接",Mode=OutputMode.DS4,Name=Edited.Title},"");
+        await Capture(full,"ds4-map-dark");
         full.Tabs.SelectedItem=full.Tabs.Items[1];Tick();
         full.Render(Demo with{Note="DS4 · 已连接",Mode=OutputMode.DS4,Name=Edited.Title},"");
         full.Saved.Text="已保存";
@@ -507,7 +546,18 @@ public partial class App
         full.Render(Demo with{Mode=OutputMode.Keyboard,Note="键盘 · 等待前台"},"");
         full.Saved.Text="已保存";
         await Capture(full,"keyboard-dark");
+        full.Navigate(1);
+        var checkKeys=Demo with{Mode=OutputMode.Keyboard,Note="键盘",Raw=Demo.Raw!.Value with{Bits=3<<14,LT=1,RT=255}};
+        full.Render(checkKeys,"");
+        Check(full.AxisView is {Live:true} keyGraph && keyGraph.TriggerReadout(0).EndsWith("松开") &&
+            keyGraph.TriggerReadout(1).EndsWith("触发"),"keyboard preview uses digital threshold");
+        await Capture(full,"keyboard-axes-dark");
+        full.Render(checkKeys with{Raw=null},"");
+        Check(!full.AxisView!.Live,"disconnect clears preview");
         Click(full.Pause);await Task.Delay(90);
+        full.Render(checkKeys,"");
+        Check(!full.AxisView!.Live,"pause ignores stale frames");
+        full.Navigate(0);
         Check(Paused && Edited.Mode==OutputMode.Keyboard && (string)compact.Pause.Content=="恢复","pause preserves keyboard mode");
         Click(full.Direct);await Task.Delay(110);
         Check(Paused && Edited.Mode==OutputMode.Direct,"editing does not resume paused output");

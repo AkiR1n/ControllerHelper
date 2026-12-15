@@ -208,6 +208,7 @@ public sealed partial class Dashboard : UserControl
     string footerState="",footerProfile="";
     internal void Render(Status s,string warning){
         Activity.Render(app.Events,s);
+        AxisView?.Render(s.Released || app.Paused?null:s.Raw);
         Model.Text=s.Released?(app.Paused?"已暂停":"原生直连"):s.Model==""?"等待手柄":s.Model;
         string current=s.Released?(app.Paused?"已暂停":"直连"):s.Raw==null?"未连接":s.Note;
         State.Text=current;

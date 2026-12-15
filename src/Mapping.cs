@@ -93,11 +93,16 @@ sealed class Mapper
     public double PitchBias,YawBias;
     // Links a deferred hold action to its source on the threshold frame.
     public int HoldStarted {get;private set;}
-    static (double x,double y) Stick(byte x,byte y,int dead,int curve)
+    internal static double Response(double radius,int dead,int curve){
+        double z=dead*.01;
+        return radius<=z?0:Math.Pow((Math.Min(1,radius)-z)/(1-z),curve*.01);
+    }
+    internal static int TriggerValue(int value,int dead)=>Math.Max(0,(value*100-255*dead)/(100-dead));
+    internal static (double x,double y) Stick(byte x,byte y,int dead,int curve)
     {
-        double a=(x-127.5)/127.5,b=(127.5-y)/127.5,d=Math.Sqrt(a*a+b*b),z=dead*.01;
-        if(d<=z)return (0,0);
-        var scale=Math.Pow((Math.Min(1,d)-z)/(1-z),curve*.01)/d;
+        double a=(x-127.5)/127.5,b=(127.5-y)/127.5,d=Math.Sqrt(a*a+b*b);
+        if(d==0)return (0,0);
+        var scale=Response(d,dead,curve)/d;
         return (a*scale,b*scale);
     }
     static short Axis(double v)=>(short)Math.Round(Math.Clamp(v,-1,1)*32767);
@@ -132,7 +137,7 @@ sealed class Mapper
                     tapFor[i]-=dt;v=255;
                 }
             }else if(!down)continue;
-            v=Math.Max(0,(v*100-255*p.Trigger)/(100-p.Trigger));
+            v=TriggerValue(v,p.Trigger);
             if(target==15)lt=Math.Max(lt,v);
             else if(target==16)rt=Math.Max(rt,v);
             else if(v>=128)btn|=Masks[target];

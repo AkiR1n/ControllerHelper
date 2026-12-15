@@ -32,6 +32,12 @@ Use direct input for games with native DualSense support and XInput for Xbox-onl
 <tr><td><b>Check your mapping</b><br>Click the log to compare physical input and submitted output. Timestamps show submission, not receipt by the game.</td><td><b>Tune the triggers</b><br>Save per game or override globally. Click Apply to send changes to the controller.</td></tr>
 </table>
 
+### Preview dead zones and response curves
+
+Open **完整面板 → 摇杆与扳机 (Full panel → Sticks & triggers)**. Move a stick or squeeze a trigger while adjusting the sliders. Blue represents the left side and orange the right. Rings and vertical marks show raw input. Solid dots and bars show the values after applying the selected profile’s dead zones and curve. Keyboard mode shows trigger thresholds only.
+
+<img src="docs/images/axes.png" alt="Stick dead zones, live input and output, response curves and trigger travel" width="940">
+
 ## First run
 
 1. Download **ControllerHelper-…-Setup.exe** from [Releases](https://github.com/ExusiaiSkraCovenant/ControllerHelper/releases/latest). Run it and open the app from the system tray. Runtimes are bundled.
