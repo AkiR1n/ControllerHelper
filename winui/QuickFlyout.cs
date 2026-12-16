@@ -423,6 +423,7 @@ internal sealed class QuickFlyout : UserControl
         };
 
         // ---- Mode-Adaptive Bottom Card 2: Direct Mode 4ch Haptics & Mic Guard ----
+        directFeedback = new TextBlock { FontSize = 11, Opacity = 0.78, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
         ch4Dot = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Center };
         ch4Text = new TextBlock { Text = "正在检测 DualSense 音频…", FontSize = 12, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
         ch4StatusBtn = new Button
@@ -484,7 +485,6 @@ internal sealed class QuickFlyout : UserControl
         dVol.Children.Add(speakerVal);
         dVol.Children.Add(directMicBtn);
 
-        directFeedback = new TextBlock { FontSize = 11, Opacity = 0.78, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
         directCard = new Border
         {
             Padding = new Thickness(12, 9, 10, 9),
