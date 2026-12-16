@@ -53,7 +53,7 @@ Open **完整面板 → 摇杆与扳机 (Full panel → Sticks & triggers)**. Mo
 
 Select the gear at the bottom left to open **通用 / General**. Select it again to return to your profile. Customize global shortcuts, launch at sign-in, start silently in the tray, and manage permissions and update preferences here.
 
-Open **调试与支持** for manual updates and support. Startup checks are on by default. Automatic installation is opt-in. Preview includes both prereleases and stable builds. Each round allows at most three requests and stops on timeout.
+Open **关于** (About) for update checks, update channel and automatic update settings, release notes, and support. Startup checks are on by default. Automatic installation is opt-in. Preview includes both prereleases and stable builds. Each round allows at most three requests and stops on timeout.
 
 Click **复制环境信息** to copy an environment summary for a [new issue](https://github.com/ExusiaiSkraCovenant/ControllerHelper/issues/new). Include steps and expected results. Review any locally exported debug ZIP before sharing: it may include logs and key events.
 
