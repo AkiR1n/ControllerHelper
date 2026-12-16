@@ -468,9 +468,9 @@ internal sealed class DualCircleOrb : Grid
     PathGeometry outSolidGeo = null!;
     PathGeometry outDirectGeo = null!;
     PathGeometry outWaitingGeo = null!;
-    PathGeometry? inContactGeo, inGlintGeo, outSolidGlintGeo, outDirectGlintGeo;
+    PathGeometry? inContactGeo, inGlintGeo, inGlintPulseGeo, outSolidGlintGeo, outDirectGlintGeo, outSolidPulseGlintGeo, outDirectPulseGlintGeo;
     PathGeometry? inCrossGeo;
-    PathGeometry? batteryTrackGeo, managedArcsGeo;
+    PathGeometry? batteryTrackGeo, batteryFullValueGeo, managedArcsGeo;
     readonly PathGeometry?[] outGlyphFills = new PathGeometry?[6];
     readonly PathGeometry?[] outGlyphStrokes = new PathGeometry?[6];
 
@@ -788,16 +788,20 @@ internal sealed class DualCircleOrb : Grid
             inContactGeo = OrbGeometry.Crescent(ix, iy, orbR - 0.35, ox, oy, cutR + 0.35);
             inContactPath!.Data = inContactGeo;
 
-            // Tapered convex glints (never entering the concave cutout!)
+            // Tapered convex glints (never entering the concave cutout; dedicated instances per Path!)
             inGlintGeo = OrbGeometry.Glint(inPt, orbR - 0.58, 1.25, 48.0);
+            inGlintPulseGeo = OrbGeometry.Glint(inPt, orbR - 0.58, 1.25, 48.0);
             outSolidGlintGeo = OrbGeometry.Glint(outPt, orbR - 0.58, 1.25, 48.0);
             outDirectGlintGeo = OrbGeometry.Glint(outPt, orbR - 0.55, 0.95, 44.0);
+            outSolidPulseGlintGeo = OrbGeometry.Glint(outPt, orbR - 0.58, 1.25, 48.0);
+            outDirectPulseGlintGeo = OrbGeometry.Glint(outPt, orbR - 0.55, 0.95, 44.0);
             inGlintPath!.Data = inGlintGeo;
-            inGlintPulsePath!.Data = inGlintGeo;
+            inGlintPulsePath!.Data = inGlintPulseGeo;
 
             // 236° Exposed-Sector Hero Telemetry (leaves ±62° wedge around I->O empty)
             double phiDeg = Math.Atan2(oy - iy, ox - ix) * 180.0 / Math.PI;
             batteryTrackGeo = OrbGeometry.OpenArc(inPt, 40.0, phiDeg + 62.0, 236.0);
+            batteryFullValueGeo = OrbGeometry.OpenArc(inPt, 40.0, phiDeg + 62.0, 236.0);
             batteryTrackPath!.Data = batteryTrackGeo;
 
             double opp = phiDeg + 180.0;
@@ -1060,7 +1064,7 @@ internal sealed class DualCircleOrb : Grid
                 if (outGlintPulsePath != null)
                 {
                     outGlintPulsePath.Visibility = Visibility.Visible;
-                    outGlintPulsePath.Data = outGlintPath.Data;
+                    outGlintPulsePath.Data = isDirect ? outDirectPulseGlintGeo : outSolidPulseGlintGeo;
                     outGlintPulsePath.Fill = ProtocolTheme.CreateGlintBrush(glintHi, tableAlpha);
                 }
             }
@@ -1150,8 +1154,8 @@ internal sealed class DualCircleOrb : Grid
         batteryValuePath.Visibility = Visibility.Visible;
         if (pct >= 100)
         {
-            // Reuse exact track geometry at 100% for zero seam mismatch
-            batteryValuePath.Data = batteryTrackGeo;
+            // Identical 236° math with its own dedicated PathGeometry instance
+            batteryValuePath.Data = batteryFullValueGeo;
         }
         else
         {
