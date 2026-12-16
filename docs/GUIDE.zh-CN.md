@@ -30,6 +30,14 @@
 - 首次使用读取 Windows 应用配色。单击太阳或月亮切换深浅色，偏好保存在 %LOCALAPPDATA%\ControllerHelper\appearance.txt，独立于游戏方案。
 - 两个窗口的关闭按钮都会收至托盘。两个窗口的右下角「…」菜单可重新连接或退出程序，快捷面板还可打开设备诊断。
 
+### 托盘图标
+
+托盘图标由左上后圆（实体手柄输入）和右下前圆（实际输出）组成。输入为蓝（DualSense）或电紫（DualSense Edge）；输出为绿（XInput）、粉珊瑚红（DS4）、蓝（DS5）、电紫（DSE）或橙（键盘）。原生直连为蓝色后圆配蓝色空心前圆，暂停为两个灰色实心圆，等待连接或未就绪为两个灰色空心圆。
+
+图标源文件位于 `src/controller.svg`（主程序）和 `src/tray/svg/circles/`（托盘），对应的多尺寸 ICO 位于 `src/controller.ico` 和 `src/tray/circles/`，均由 WinUI 项目随程序输出到 `tray/` 目录。
+
+<img src="docs/images/tray-icons.png" alt="托盘图标的输入输出配色" width="760">
+
 ## 外观与支持
 
 外观页可跟随 Windows 明暗模式、选择系统主题色、桌面壁纸取色、软件背景图取色或自选颜色。图片不可读时使用系统主题色。点击色块打开取色器。字体、透明度、磨砂和暗色压暗强度独立于游戏方案保存。
