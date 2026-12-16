@@ -211,7 +211,7 @@ public partial class App
                 if(Available==null){UpdateStatus="已是最新版本";return;}
                 pendingAuto=background && Automatic;
                 UpdateStatus="发现 "+Available.Version+(pendingAuto?"，等待空闲":"");
-                if(background)shell?.Notify(UpdateStatus+"。打开「调试与支持」查看。");
+                if(background)shell?.Notify(UpdateStatus+"。打开「关于」查看。");
                 return;
             }
             if(Available is not Release release || !Installed){UpdateStatus="请从发布页下载安装包";return;}
@@ -292,18 +292,14 @@ public sealed partial class Dashboard
             if(!App.Testing && Shell.MessageBox(App.Handle(window),"安装时会短暂断开手柄并重启到托盘。现在更新？","ControllerHelper",0x124)==6)
                 await app.RunUpdate(true);
         };
-        AddChannelSelector(group,6,88,false,RefreshUpdate);
         updateText=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=13,Opacity=.8};
         group.Children.Add(updateText);
         group.Children.Add(new StackPanel{Orientation=Orientation.Horizontal,Spacing=8,Children={
             CheckUpdate,InstallUpdate,ProjectLink("发布记录",Release.Latest)}});
+        GeneralSwitch("启动时检查更新",app.Updates.Startup,v=>app.SetUpdates(app.Updates with{Startup=v}),group,140);
+        AutoUpdate=GeneralSwitch("自动更新",app.Automatic,v=>app.SetUpdates(app.Updates with{Automatic=v}),group,140);
+        AddChannelSelector(group,6,140,true,RefreshUpdate);
+        Hint(group,"从 GitHub 获取安装包。自动更新每 12 小时检查一次，收起面板且处于直连或暂停、没有应用方案生效时安装。");
         RefreshUpdate();
-    }
-    void UpdatePreferences(){
-        Header(Page,"更新");
-        GeneralSwitch("启动时检查更新",app.Updates.Startup,v=>app.SetUpdates(app.Updates with{Startup=v}));
-        AutoUpdate=GeneralSwitch("自动更新",app.Automatic,v=>app.SetUpdates(app.Updates with{Automatic=v}));
-        AddChannelSelector(Page,7,100,true);
-        Hint(Page,"从 GitHub 获取安装包。自动更新每 12 小时检查一次，收起面板且处于直连或暂停、没有应用方案生效时安装。");
     }
 }
