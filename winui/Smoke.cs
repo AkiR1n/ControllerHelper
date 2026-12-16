@@ -53,13 +53,13 @@ public partial class App
         Check(full.EditorPending && full.MappingTiles==null,"defer hidden editor");
         ShowQuick();Tick();
         await Task.Delay(400);
-        Check(compact.IsLoaded && quickWindow.AppWindow.IsVisible,"quick panel");
+        Check(compact.IsLoaded && quickWindow.AppWindow.IsVisible && !logging,"quick panel without input recording");
         Check(shell?.HasTray==true,"tray icon");
         TrayAction(0);Check(!quickWindow.AppWindow.IsVisible,"tray hide");
         TrayAction(0);Check(quickWindow.AppWindow.IsVisible,"tray restore");
         ShowFull();Tick();
         await Task.Delay(300);
-        Check(full.IsLoaded && !quickWindow.AppWindow.IsVisible,"independent windows");
+        Check(full.IsLoaded && !quickWindow.AppWindow.IsVisible && logging,"full panel with input recording");
         Check(!full.EditorPending && full.MappingTiles!=null,"materialize visible editor");
         Check(!StartAtLogin && !General.Silent && !StartInTray("--login",false,false) &&
             StartInTray("--login",true,false) && StartInTray("",true,false) &&
@@ -76,6 +76,15 @@ public partial class App
         Check(ChangeShortcut(1,default)=="" && !Bound(1),"unbind shortcut");
         full.Navigate(2);Click(full.Preferences);await Task.Delay(220);
         Check(full.Tab==7 && full.BindingButtons.All(b=>b.ActualHeight>=32),"gear opens general");
+        Check(full.DeviceScroll.Visibility==Visibility.Collapsed && full.BackToProfile.Visibility==Visibility.Visible &&
+            full.Page.Children.OfType<Border>().Count()==3,"settings fill the panel in three groups");
+        var backKey=full.BackToProfile.KeyboardAccelerators.Single();
+        Check(backKey.IsEnabled && backKey.Key==Windows.System.VirtualKey.Left &&
+            backKey.Modifiers==Windows.System.VirtualKeyModifiers.Menu,"Alt+Left on settings back button");
+        Click(full.BackToProfile);await Task.Delay(150);
+        Check(!backKey.IsEnabled,"back accelerator disabled on profile page");
+        Check(full.Tab==2 && full.DeviceScroll.Visibility==Visibility.Visible,"back restores the selected profile tab");
+        Click(full.Preferences);await Task.Delay(150);
         full.LoginToggle!.IsOn=true;Check(StartAtLogin && !General.Silent,"login toggle independent");
         full.SilentToggle!.IsOn=true;full.LoginToggle.IsOn=false;
         Check(!StartAtLogin && General.Silent,"silent toggle independent");
@@ -101,11 +110,11 @@ public partial class App
         Check(ParsePermission("ask-admin")==true && ParsePermission("standard")==false && ParsePermission("unexpected")==null,"startup preference validation");
         Check(!AutoRequest(null,false,false) && AutoRequest(true,false,false) && !AutoRequest(true,true,false) && !AutoRequest(true,false,true),"admin startup and setup guard");
         Check(ResumeFlags(false,true,true)==" --permissions --paused" && ResumeFlags(true,false,false)==" --tray","preserve pause and destination");
-        var prompt=PermissionDialog(compact);
-        var offered=prompt.ShowAsync();await Task.Delay(310);
-        Check(prompt.IsLoaded && prompt.DefaultButton==ContentDialogButton.Close,"first launch standard default");
-        await Capture(prompt,"first-launch");
-        prompt.Hide();await offered;
+        Check(!permissionPending && AlwaysAdmin!=true,"no permission prompt on first use");
+        Check(compact.MoreModes.Visibility==Visibility.Collapsed && full.MoreModes.Visibility==Visibility.Visible &&
+            compact.Journal.ActualHeight==0 && compact.Xbox.ActualWidth>compact.Direct.ActualWidth,"simple quick panel");
+        Click(compact.Xbox);await Task.Delay(110);
+        Check(Edited.Xbox,"one click Xbox");
         foreach(bool dark in new[]{false,true}){
             SetTheme(dark,false);Tick();
             full.Navigate(0);
@@ -194,6 +203,28 @@ public partial class App
             compact.Render(demoInput,"");full.Render(demoInput,"");
             await Capture(compact,"compact"+(dark?"-dark":""));
             await Capture(full,"advanced"+(dark?"-dark":""));
+            Check(VisualStateManager.GoToState(full.Art,"PointerOver",false),"journal hover state");
+            await Capture(full,"journal-hover"+(dark?"-dark":""));
+            var inset=full.Journal.TransformToVisual(full.Art).TransformPoint(default);
+            Check(inset.X>=8 && inset.Y>=6 && full.Art.ActualWidth-full.Journal.ActualWidth-inset.X>=8 &&
+                full.Art.ActualHeight-full.Journal.ActualHeight-inset.Y>=5 && full.Art.CornerRadius.TopLeft>=6 &&
+                full.Journal.Aligned,$"rounded journal inset {inset.X:F1}, {inset.Y:F1}");
+            VisualStateManager.GoToState(full.Art,"Normal",false);
+            for(int step=0;step<512;step++){
+                full.ShowLight(new((step*19)%full.ActualWidth,(step*31)%full.ActualHeight));
+                if(step%64==63)await Task.Yield();
+            }
+            full.HideLight();
+            Check(full.IsLoaded,"pointer sweep across cards and rounded controls");
+            if(!dark){
+                Shell.Place(fullWindow,890,600,false,true);
+                await Capture(full,"narrow");
+                Check(!full.Model.IsTextTrimmed && !full.State.IsTextTrimmed && full.Journal.Aligned,"narrow dashboard");
+                Check(full.DeviceScroll.ScrollableHeight<1 && full.Journal.RowLimit<6 &&
+                    full.Journal.Latest(true)=="A 按下",$"narrow profile fits with latest output {full.Journal.RowLimit}, overflow {full.DeviceScroll.ScrollableHeight}");
+                Shell.Place(fullWindow,1110,792,false,true);
+                await Task.Delay(160);
+            }
             foreach(var surface in new[]{compact,full}){
                 var status=surface.StatusGroup;
                 double center=status.TransformToVisual(surface).TransformPoint(default).X+status.ActualWidth/2;
@@ -202,7 +233,35 @@ public partial class App
                     surface.Preferences.TransformToVisual(surface).TransformPoint(default).Y>surface.ActualHeight-54 &&
                     center+status.ActualWidth/2<surface.FooterActions.TransformToVisual(surface).TransformPoint(default).X,"footer clearance "+surface.ActualWidth);
             }
+            var guideChoice=full.Page.Children.OfType<Grid>().SelectMany(row=>row.Children.OfType<PageComboBox>())
+                .Single(c=>Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(c)=="PS / Guide 键");
+            Check(guideChoice.SelectedIndex==0 && Edited.Guide==GuideMethod.Disabled && guideChoice.SelectedItem?.ToString()=="不呼出任何功能（默认）","Guide disabled by default");
+            foreach(var choice in new[]{GuideMethod.Auto,GuideMethod.Native,GuideMethod.GameBar,GuideMethod.Disabled}){
+                guideChoice.SelectedIndex=((int)choice+1)%4;
+                Check(Edited.Guide==choice,"UI Guide "+choice);
+            }
+            Check(full.Journal.RowLimit==6 && full.Journal.Latest(true)=="A 按下",$"restore all six rows {full.Journal.RowLimit} at {full.DeviceScroll.ActualHeight}");
             Check(!compact.Active.IsTextTrimmed && compact.Active.Text=="XInput · 全局默认","compact status fits");
+            Check(compact.OutputReady && !compact.State.IsTextTrimmed && !full.Model.IsTextTrimmed &&
+                !compact.Model.IsTextTrimmed && compact.DeviceScroll.ScrollableHeight<1,"connected without clipping "+dark);
+            Check(Microsoft.UI.Xaml.Automation.AutomationProperties.GetItemStatus(compact.Xbox)=="已选中" &&
+                Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(compact.Rumble)=="震动强度","mode and slider accessible");
+            compact.Render(demoInput with{Mode=OutputMode.Direct,Xbox=false,Note="转换未就绪"},"");
+            Check(!compact.OutputReady && compact.State.Text=="转换未就绪" && compact.Model.Text=="DualSense Edge","connected input with no output");
+            compact.Render(new Status(Note:"等待 DualSense 接入"),"");
+            Check(!compact.OutputReady && compact.State.Text=="未连接" && !compact.Notice.IsOpen,"waiting without warning");
+            if(!dark)await Capture(compact,"waiting");
+            compact.Render(demoInput with{Mode=OutputMode.Direct,Xbox=false},"驱动未就绪，请检查虚拟手柄。");
+            if(!dark)await Capture(compact,"warning");else await Task.Delay(150);
+            var bottom=compact.Notice.TransformToVisual(compact.DeviceScroll).TransformPoint(default).Y+compact.Notice.ActualHeight;
+            Check(compact.Notice.ActualHeight>0 && bottom<=compact.DeviceScroll.ActualHeight+1,"warning above fold");
+            Check(compact.DeviceScroll.ScrollableHeight<1,$"warning and profile fit {compact.DeviceScroll.ScrollableHeight}");
+            Check(compact.Notice.IsOpen && compact.Notice.Severity==InfoBarSeverity.Warning,"visible device warning");
+            compact.Render(demoInput,"");
+            await Task.Delay(100);
+            Check(!compact.Notice.IsOpen && compact.OutputReady && compact.DeviceScroll.ScrollableHeight<1,"clear warning on recovery");
+            Check(Dashboard.AccentInk(Microsoft.UI.Colors.Red)==Microsoft.UI.Colors.Black &&
+                Dashboard.AccentInk(Microsoft.UI.Colors.Blue)==Microsoft.UI.Colors.White,"contrast on saturated accents");
             Check(full.LightDemo()>=2 && compact.LightDemo()>=2,"adjacent glow "+dark);
             await Capture(compact,"light"+(dark?"-dark":""));
             Look.PointerLight=false;ApplyAppearance(false);
@@ -214,8 +273,7 @@ public partial class App
             Check(Profile.Sources.Concat(Profile.Targets).All(key=>new KeyVisual(key).Icon().Children.Count>0),"every controller key has content");
             Check(full.QuickButton.TransformToVisual(full).TransformPoint(default).Y>full.ActualHeight-60 &&
                 full.QuickButton.TransformToVisual(full).TransformPoint(default).X>full.ActualWidth-125,"bottom right quick action");
-            foreach(var panel in new[]{compact,full})
-                Check(panel.Journal.Aligned && panel.Journal.LatestTime=="00:00:02" && panel.Journal.Latest(false)=="× 叉 按下" && panel.Journal.Latest(true)=="A 按下","paired panel rows "+dark);
+            Check(full.Journal.Aligned && full.Journal.LatestTime=="00:00:02" && full.Journal.Latest(false)=="× 叉 按下" && full.Journal.Latest(true)=="A 按下","paired full panel rows "+dark);
             var sim=new Operation(f,OutputMode.XInput,new Output(0x2101,35,100,-32767,32767,0,0),true);
             Check(InputEvents.Project(f,sim) is {Bits:50196,LX:0,LY:0,LT:35,RT:100,Contacts:0},"XInput actual mapped report");
             foreach(var mode in new[]{OutputMode.DS4,OutputMode.DS5,OutputMode.DSE}){
@@ -248,6 +306,7 @@ public partial class App
             Check(compact.Profiles is PageComboBox && compact.Rumble is PageSlider,"page wheel controls");
             for(int i=0;i<9;i++){
                 full.Navigate(i);Tick();await Task.Delay(70);
+                if(Edited.Mode==OutputMode.Direct)full.Render(new Status(Note:"直连"){Released=true},"");
                 Check(full.Tab==i && full.Page.Children.Count>0,"page "+i);
                 if(i==2){
                     var inertia=full.Page.Children.OfType<Grid>().SelectMany(row=>row.Children.OfType<PageSlider>()).Single(s=>Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(s)=="滑动惯性");
@@ -332,7 +391,7 @@ public partial class App
                     var toggle=full.AdminToggle!;
                     toggle.IsOn=true;Check(AlwaysAdmin==true,"admin opt in");
                     toggle.IsOn=false;Check(AlwaysAdmin==false,"admin opt out");
-                    Check(full.Page.Children.OfType<Button>().Single().IsEnabled!=VirtualSense.Elevated,"current access reflects token");
+                    Check(full.Page.Children.OfType<Border>().SelectMany(card=>((StackPanel)card.Child).Children.OfType<Button>()).Single().IsEnabled!=VirtualSense.Elevated,"current access reflects token");
                     await Capture(full,"general"+(dark?"-dark":""));
                 }
                 if(i==4){
@@ -373,8 +432,12 @@ public partial class App
         Check(showing && !full.Revealing && !compact.Revealing && full.ActualTheme==ElementTheme.Light,"circle reveal and cleanup");
         await SwitchTheme(true);
         const string path=@"D:\Games\Aurora\Game.exe";
+        RenameProfile("常用方案");
+        Check(Edited.Title=="常用方案" && compact.Profiles.SelectedItem as string==Edited.Title,"rename global");
         Reload(Config.Bind(path));
-        full.Navigate(6);await Capture(full,"support-dark");
+        Check(Edited.Name=="" && Edited.Title=="Game.exe","new binding starts with executable name");
+        full.Navigate(6);
+        Check(full.Rename.Visibility==Visibility.Collapsed,"hide rename in settings");await Capture(full,"support-dark");
         var links=full.Page.Children.OfType<Border>().Select(b=>(StackPanel)b.Child)
             .SelectMany(g=>g.Children.OfType<StackPanel>()).SelectMany(panel=>panel.Children.OfType<HyperlinkButton>()).ToArray();
         Check(links.All(link=>!Dashboard.LightSurface(link) && link.Padding.Left>=8 && link.ActualHeight>=31),"padded links without reveal outlines");
@@ -386,7 +449,6 @@ public partial class App
             NextCheck(100,new(false),true)==long.MaxValue && NextCheck(100,new(false,true),true)==100+Interval,"independent startup preference");
         var prefs=new UpdateOptions(false,true,true);
         Check(UpdateOptions.Parse(System.Text.Json.JsonSerializer.Serialize(prefs))==prefs,"persist preview channel and switches");
-        full.Navigate(7);
         full.AutoUpdate!.IsOn=true;
         Check(Automatic,"opt into updates");full.AutoUpdate.IsOn=false;
         Check(!Automatic && !SafeToRestart(true,false,false,false,false,true)
@@ -492,6 +554,27 @@ public partial class App
         Events.Clear(true);
         full.Navigate(0);
         Check(Edited.Xbox && compact.Profiles.SelectedIndex==1 && full.Profiles.SelectedIndex==1,"profile sync");
+        var renameDialog=full.RenameDialog(out var nameInput);
+        var renameShown=renameDialog.ShowAsync();
+        nameInput.Text="极光远征";
+        await Capture(renameDialog,"rename");
+        renameDialog.Hide();await renameShown;
+        Check(Edited.Name=="" && nameInput.MaxLength==Profile.MaxNameLength && full.Rename.Visibility==Visibility.Visible,"cancel rename");
+        var beforeRename=full.MappingTiles;
+        RenameProfile("  极光远征  ");
+        Check(Edited.Title=="极光远征" && full.ProfileTitle.Text==Edited.Title && compact.Profiles.SelectedItem as string==Edited.Title &&
+            full.Profiles.SelectedItem as string==Edited.Title && ReferenceEquals(beforeRename,full.MappingTiles),"sync edited name without rebuilding controls");
+        Check(Edited.Exe==path && ReferenceEquals(Config.Match(path),Edited) && Edited.Xbox,"renaming preserves game binding and mode");
+        var namedFile=Path.Combine(fixture,"named-profiles.json");
+        Config.Save(namedFile);
+        var namedProfiles=Settings.Load(namedFile);
+        Check(namedProfiles.Match(path).Title==Edited.Title && namedProfiles.Profiles[0].Title=="常用方案","named profile round trip");
+        var maskedSettings=DebugReport.SettingsSnapshot(this);
+        Check(!maskedSettings.Contains("极光远征") && !maskedSettings.Contains("常用方案"),"no custom names in support settings");
+        await Capture(full,"named-profile");
+        RenameProfile("   ");
+        Check(Edited.Title=="Game.exe" && Edited.Exe==path,"empty name restores file name");
+        Config.Profiles[0].Name="";Reload(index);
         full.Tabs.SelectedItem=full.Tabs.Items[3];
         await Task.Delay(80);
         compact.Rumble.Value=57;
@@ -531,8 +614,12 @@ public partial class App
             var peer=new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button);
             ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)peer).Invoke();
         }
-        Click(compact.KeysMode);await Task.Delay(180);
-        Check(Edited.Mode==OutputMode.Keyboard && full.Tab==0 && full.MappingTiles?.Children.Count==25 && full.MappingLayer==null,"keyboard mapping from quick panel");
+        Click(full.MoreModes);await Task.Delay(220);
+        Check(full.KeysMode.IsLoaded && full.KeysMode.ActualHeight>0,"other modes menu");
+        var keyboardPeer=new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer(full.KeysMode);
+        ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)keyboardPeer).Invoke();
+        await Task.Delay(180);
+        Check(Edited.Mode==OutputMode.Keyboard && full.Tab==0 && full.MappingTiles?.Children.Count==25 && full.MappingLayer==null,"keyboard mapping from full panel menu");
         var source=(Grid)full.MappingTiles!.Children[1];
         var keyButton=(Button)source.Children[2];
         var pick=(Flyout)keyButton.Flyout;
@@ -544,6 +631,7 @@ public partial class App
         Check(Edited.KeyboardKeys[1]==32 && Edited.Keys[1]==1 && Config.Profiles[0].KeyboardKeys[1]==0,"assign one keyboard key independently");
         active=Edited;
         full.Render(Demo with{Mode=OutputMode.Keyboard,Note="键盘 · 等待前台"},"");
+        Check(!full.OutputReady,"keyboard waiting for focus");
         full.Saved.Text="已保存";
         await Capture(full,"keyboard-dark");
         full.Navigate(1);
@@ -557,6 +645,7 @@ public partial class App
         Click(full.Pause);await Task.Delay(90);
         full.Render(checkKeys,"");
         Check(!full.AxisView!.Live,"pause ignores stale frames");
+        Check(!full.OutputReady && full.State.Text=="已暂停","stale frame cannot override pause");
         full.Navigate(0);
         Check(Paused && Edited.Mode==OutputMode.Keyboard && (string)compact.Pause.Content=="恢复","pause preserves keyboard mode");
         Click(full.Direct);await Task.Delay(110);

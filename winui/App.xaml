@@ -7,10 +7,10 @@
    <ResourceDictionary.MergedDictionaries>
     <controls:XamlControlsResources/>
    </ResourceDictionary.MergedDictionaries>
-   <CornerRadius x:Key="ControlCornerRadius">8</CornerRadius>
+   <CornerRadius x:Key="ControlCornerRadius">4</CornerRadius>
    <CornerRadius x:Key="OverlayCornerRadius">8</CornerRadius>
-   <CornerRadius x:Key="ComboBoxDropDownCornerRadius">8</CornerRadius>
-   <CornerRadius x:Key="ComboBoxCornerRadius">8</CornerRadius>
+   <CornerRadius x:Key="ComboBoxDropDownCornerRadius">4</CornerRadius>
+   <CornerRadius x:Key="ComboBoxCornerRadius">4</CornerRadius>
   </ResourceDictionary>
  </Application.Resources>
 </Application>

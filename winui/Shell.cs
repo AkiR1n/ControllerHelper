@@ -81,6 +81,29 @@ internal sealed class Shell : IDisposable
         notice.flags=0x10;notice.title="ControllerHelper · 更新";notice.info=text;notice.infoFlags=1;
         Shell_NotifyIcon(1,ref notice);
     }
+    string? trayState;
+    int trayPixels;
+    public void SetTrayIcon(string state){
+        if(!HasTray || App.Testing)return;
+        int pixels=Math.Max(16,(int)Math.Round(16*GetDpiForWindow(data.hwnd)/96d));
+        if(trayState==state && trayPixels==pixels)return;
+        string path=Path.Combine(AppContext.BaseDirectory,"tray",state+".ico");
+        nint icon=LoadImage(0,path,1,pixels,pixels,0x10);
+        if(icon==0)icon=LoadImage(0,Icon,1,pixels,pixels,0x10);
+        if(icon==0)return;
+        var update=data;
+        update.flags=2; // NIF_ICON
+        update.icon=icon;
+        if(!Shell_NotifyIcon(1,ref update)){
+            DestroyIcon(icon);
+            return;
+        }
+        nint previous=data.icon;
+        data.icon=icon;
+        trayState=state;
+        trayPixels=pixels;
+        if(previous!=0)DestroyIcon(previous);
+    }
     public void Tip(string text){
         if(text.Length>120)text=text[..120];
         if(data.tip==text)return;

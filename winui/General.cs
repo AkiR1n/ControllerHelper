@@ -110,10 +110,10 @@ public sealed partial class Dashboard
 {
     internal ToggleSwitch? LoginToggle,SilentToggle,AdminToggle;
     internal Button[] BindingButtons=new Button[Shortcut.Count];
-    ToggleSwitch GeneralSwitch(string label,bool enabled,Action<bool> apply){
+    ToggleSwitch GeneralSwitch(string label,bool enabled,Action<bool> apply,Panel? host=null,int labelWidth=180){
         var toggle=new ToggleSwitch{IsOn=enabled,OnContent="",OffContent="",MinWidth=0,Width=40,HorizontalAlignment=HorizontalAlignment.Right};
         Describe(toggle,label);
-        Row(Page,label,180,toggle);
+        Row(host??Page,label,labelWidth,toggle);
         bool rollback=false;
         toggle.Toggled+=(_,_)=>{
             if(rollback)return;
@@ -150,7 +150,6 @@ public sealed partial class Dashboard
             Row(Page,Shortcut.Labels[i],122,button);
         }
         PermissionPage();
-        UpdatePreferences();
     }
     internal ContentDialog ShortcutDialog(int slot){
         var current=app.General.Bindings[slot];

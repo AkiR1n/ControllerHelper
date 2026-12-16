@@ -241,6 +241,27 @@ static class Tests
             var chord=nav with{Buttons=(ushort)(nav.Buttons|0x400)};
             Check(GuideSwitch.Report(chord,GuideMethod.Auto)==chord && GuideSwitch.Report(chord,GuideMethod.Native)==chord &&
                 GuideSwitch.Report(chord,GuideMethod.GameBar)==nav,"Guide chord routed without duplicate system calls");
+            var disabled=new GuideSwitch();
+            Check(new Profile().Guide==GuideMethod.Disabled && !disabled.Pressed(chord,GuideMethod.Disabled) &&
+                !GuideSwitch.NeedsShortcut(GuideMethod.Disabled,false) && !GuideSwitch.NeedsShortcut(GuideMethod.Disabled,true) &&
+                GuideSwitch.Report(ps,GuideMethod.Disabled)==default,"default Guide never opens Game Bar");
+            Check(GuideSwitch.Report(chord,GuideMethod.Disabled)==nav && !disabled.Pressed(chord,GuideMethod.GameBar) &&
+                !disabled.Pressed(default,GuideMethod.GameBar) && disabled.Pressed(chord,GuideMethod.GameBar),"disabled preserves chords and requires a new press to open");
+            var mappedPS=new Profile{Xbox=true};
+            mappedPS.Keys[16]=1;
+            Check(GuideSwitch.Report(new Mapper().Apply(cross with{Bits=1<<16},mappedPS,.004),mappedPS.Guide).Buttons==0x1000,
+                "PS remapped to A remains usable");
+            var bindDefault=new Settings();
+            bindDefault.Profiles[0].Guide=GuideMethod.Native;
+            Check(bindDefault.Profiles[bindDefault.Bind(@"C:\Test\Guide.exe")].Guide==GuideMethod.Disabled,"new bindings default to no Guide");
+            byte[] packet=new byte[8+2*64],copy=new byte[64];
+            packet[0]=64;packet[4]=2;packet[8]=packet[72]=1;packet[80]=0x22;
+            Check(GameBarInput.CopyReport(packet,copy)==64 && Frame.Parse(copy,out var barFrame) &&
+                new Mapper().Apply(barFrame,navigation,.004).Buttons==0x1008,"Game Bar USB report forwards right and A");
+            Check(GameBarInput.CopyReport(packet.AsSpan(0,packet.Length-1),copy)==0 &&
+                GameBarInput.CopyReport(packet,new byte[10])==0 && GameBarInput.CopyReport(packet.AsSpan(0,7),copy)==0,"reject truncated Raw Input");
+            packet[72]=0;
+            Check(GameBarInput.CopyReport(packet,copy)==0,"reject unexpected Raw Input ID");
             var heldGuide=new GuideSwitch();
             Check(Enumerable.Range(0,1500).Count(_=>heldGuide.Rising(chord))==1 && !heldGuide.Rising(nav) && heldGuide.Rising(chord),"Guide hold and release");
             var analog=new Mapper().Apply(firstContact with{Bits=(1<<14)|(1<<15),LT=6,RT=255,LX=190,RY=80},navigation,.004);
@@ -266,6 +287,12 @@ static class Tests
             }
             var legacy=System.Text.Json.JsonSerializer.Deserialize<Profile>("{\"Xbox\":true}")!;
             Check(legacy.Mode==OutputMode.XInput && !new Profile().Virtual,"migrate 2.2 Xbox flag");
+            Check(legacy.Guide==GuideMethod.Disabled,"old profile without Guide uses disabled");
+            foreach(var method in new[]{GuideMethod.Auto,GuideMethod.Native,GuideMethod.GameBar,GuideMethod.Disabled}){
+                var choice=System.Text.Json.JsonSerializer.Deserialize<Profile>("{\"Guide\":"+(int)method+"}")!;
+                choice.Validate();
+                Check(choice.Guide==method,"saved Guide mode "+method);
+            }
             Check(legacy.TouchInertia==35 && !legacy.TouchMouse && legacy.KeyboardKeys.All(k=>k==0),"legacy defaults without keyboard output");
             first.TouchInertia=71;
             Check(second.TouchInertia==35,"independent inertia");
@@ -281,8 +308,56 @@ static class Tests
                 Check(saved.Mode==modeValue && saved.TouchInertia==71 && saved.Left==32 && saved.WhileRunning==true && !json.Contains("\"Xbox\""),"round trip "+modeValue);
             }
             string temp=Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".json");
-            try{s.Save(temp);Check(Settings.Load(temp).Profiles[1].Xbox,"settings roundtrip");}finally{File.Delete(temp);}
+            try{
+                var fresh=Settings.Load(temp).Profiles[0];
+                Check(fresh.Xbox && fresh.Guide==GuideMethod.Disabled && !fresh.Managed && !fresh.Exclusive,"first run Xbox without takeover or Guide");
+                s.Save(temp);
+                var loaded=Settings.Load(temp);
+                Check(!loaded.Profiles[0].Virtual && loaded.Profiles[1].Xbox,"settings roundtrip preserves direct and Xbox");
+            }finally{File.Delete(temp);}
             p.Keys[0]=19;try{p.Validate();throw new Exception("bad map accepted");}catch(InvalidDataException){output.Add("PASS invalid map rejected");}
+            if(mode=="--gamebar-test"){
+                // Interactive hardware regression. The operator opens and closes
+                // the overlay. Do not read profiles or synthesize any button presses.
+                using var engine=new Engine();
+                int frames=0,losses=0;
+                engine.ObserveInput=op=>{
+                    if(op.Raw==null)Interlocked.Increment(ref losses);
+                    else Interlocked.Increment(ref frames);
+                };
+                engine.Desired=new Profile{Xbox=true,Rumble=0};
+                Check(SpinWait.SpinUntil(()=>engine.Current.Xbox,5000),"live game bar target connected");
+                var timer=Stopwatch.StartNew();
+                int begin=-1,end=-1;
+                long started=0;
+                bool viaRaw=false;
+                string last="";
+                while(timer.ElapsedMilliseconds<20000){
+                    bool focus=Windows.Gaming.UI.GameBar.IsInputRedirected || Settings.IsOverlay(Native.Foreground());
+                    engine.GameBarFocused=focus;
+                    var state=engine.Current;
+                    int count=Volatile.Read(ref frames);
+                    string stage=$"redirected={focus} Xbox={state.Xbox} rawInput={state.OverlayInput}";
+                    if(stage!=last){
+                        output.Add($"{timer.ElapsedMilliseconds}ms {stage} frames={count}");
+                        last=stage;
+                        File.WriteAllLines(Path.Combine(AppContext.BaseDirectory,"test-results.txt"),output);
+                    }
+                    if(focus){
+                        if(begin<0){begin=count;started=timer.ElapsedMilliseconds;}
+                        viaRaw|=state.OverlayInput;
+                    }else if(begin>=0){
+                        end=count;
+                        break;
+                    }
+                    Thread.Sleep(15);
+                }
+                long duration=timer.ElapsedMilliseconds-started;
+                Check(begin>=0 && duration>=1000 && end-begin>duration/20,$"live Game Bar reports={end-begin} in {duration}ms fallback={viaRaw}");
+                Check(SpinWait.SpinUntil(()=>engine.Current.Xbox && !engine.Current.OverlayInput &&
+                    Volatile.Read(ref frames)>end+40,2000),"HID resumed after overlay");
+                Check(Volatile.Read(ref losses)==0,"same XInput session throughout");
+            }
             if(mode=="--device" || mode=="--loopback"){
                 var d=Reports.Find();using var stream=Reports.Open(d);
                 var raw=new byte[d.GetMaxInputReportLength()];

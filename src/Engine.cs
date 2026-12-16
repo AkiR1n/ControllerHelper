@@ -11,6 +11,7 @@ sealed record Status(string Model="",string Note="正在扫描 USB 与蓝牙…"
 {
     public bool Virtual=>Mode is not (OutputMode.Direct or OutputMode.Keyboard);
     public bool Released {get;init;}
+    public bool OverlayInput {get;init;}
 }
 
 // Captured after submission. A missing target must never look like a successful remap.
@@ -142,7 +143,9 @@ sealed class Engine : IDisposable
         var guide=new GuideSwitch();
         var navigation=GuideSwitch.Navigation();
         var barMapper=new Mapper();
-        bool previousBar=false;
+        using var overlayInput=new GameBarInput(d.DevicePath);
+        bool previousBar=false,rawInput=false;
+        long quietSince=-1;
         int seq=0,motors=0,rate=0,count=0,calN=0,invalid=0;
         double pitch=0,yaw=0;
         var clock=Stopwatch.StartNew();
@@ -170,9 +173,40 @@ sealed class Engine : IDisposable
         }
         try{
             while(!Restart && !stop.WaitOne(0)){
-                int len=stream.Read(raw);
+                // A foreground change can interrupt a pending HID read before the UI
+                // receives IsInputRedirectedChanged. Keep the virtual slot across it.
+                if(!Desired.Virtual)break;
+                bool xbox=target is Xbox || Desired.Xbox;
+                if(rawInput && (!xbox || !GameBarFocused)){
+                    overlayInput.Dispose();
+                    rawInput=false;
+                    Log.Write("Game Bar · 恢复 HID 输入");
+                }
+                int len=0;
+                bool fromOverlay=rawInput;
+                if(fromOverlay)len=overlayInput.Read(raw);
+                if(len==0){
+                    if(fromOverlay && !GameBarFocused)continue;
+                    try{len=stream.Read(raw,xbox?48:450);}
+                    catch(TimeoutException) when(xbox){
+                        long tick=Environment.TickCount64;
+                        if(quietSince<0){
+                            quietSince=tick;
+                            target?.Submit(default);
+                        }
+                        if(GameBarFocused && !rawInput && overlayInput.Start()){
+                            rawInput=true;
+                            Log.Write("Game Bar · 切换至 Raw Input");
+                        }
+                        if(tick-quietSince>=450)throw;
+                        continue;
+                    }
+                    fromOverlay=false;
+                }
+                quietSince=-1;
                 var received=ObserveInput==null?default:DateTimeOffset.UtcNow;
                 if(!Desired.Virtual || Restart || stop.WaitOne(0))break;
+                if(fromOverlay && !GameBarFocused)continue;
                 if(len==0)throw new IOException("连接已断开");
                 if(!Frame.Parse(raw.AsSpan(0,len),out var f)){
                     if(++invalid>=3)target?.Submit(default);
@@ -237,9 +271,10 @@ sealed class Engine : IDisposable
                     }
                 }
                 var ticks=clock.ElapsedTicks;
-                bool bar=p.Xbox && GameBarFocused;
+                bool bar=p.Xbox && (fromOverlay || GameBarFocused);
                 if(previousBar!=bar){
                     mapper=new Mapper{PitchBias=mapper.PitchBias,YawBias=mapper.YawBias};
+                    barMapper=new Mapper();
                     previousBar=bar;
                 }
                 double elapsed=(ticks-prev)/(double)Stopwatch.Frequency;
@@ -247,7 +282,7 @@ sealed class Engine : IDisposable
                 prev=ticks;
                 bool touch=false;
                 if(target!=null){
-                    bool pressed=guide.Rising(p.Xbox?mapped:default);
+                    bool pressed=guide.Pressed(p.Xbox?mapped:default,p.Guide);
                     if(pressed)Interlocked.Exchange(ref GuideUntil,Environment.TickCount64+1100);
                     bool open=pressed && GuideSwitch.NeedsShortcut(p.Guide,!UseGameBarShortcut);
                     touch=!p.Xbox && f.Held(17) && p.Keys[17]==9 && p.Hold[17]<0 &&
@@ -290,7 +325,7 @@ sealed class Engine : IDisposable
                 if(now-ui>=32){
                     string note=target==null?"转换未就绪":
                         calEnd>0?"正在校准，请保持静止":p.ModeName+(bar?" · Game Bar":filter.Active?" · 全局接管":!f.Full?" · 基础报告":stream.Locked?" · 独占":" · 已连接");
-                    Current=new(model,note,f,mapped,rate,target!=null && p.Xbox,p.Title,filterWarning!=""?filterWarning:warning,target==null?OutputMode.Direct:p.Mode,filter.Active,touch);
+                    Current=new(model,note,f,mapped,rate,target!=null && p.Xbox,p.Title,filterWarning!=""?filterWarning:warning,target==null?OutputMode.Direct:p.Mode,filter.Active,touch){OverlayInput=fromOverlay};
                     ui=now;
                 }
             }

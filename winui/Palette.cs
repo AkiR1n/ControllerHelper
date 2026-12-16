@@ -82,18 +82,23 @@ public sealed partial class Dashboard
         "AccentButtonForegroundPointerOver",
         "AccentButtonForegroundPressed"];
     Border? swatch;
+    internal static Color AccentInk(Color color){
+        static double Linear(byte channel){
+            double c=channel/255d;
+            return c<=.04045?c/12.92:Math.Pow((c+.055)/1.055,2.4);
+        }
+        double l=.2126*Linear(color.R)+.7152*Linear(color.G)+.0722*Linear(color.B);
+        return (l+.05)*(l+.05)>.0525?Microsoft.UI.Colors.Black:Microsoft.UI.Colors.White;
+    }
     internal void ApplyAccent(){
         var color=app.Accent;
         var accent=new SolidColorBrush(color);
-        var ink=new SolidColorBrush(color.R*299+color.G*587+color.B*114>145000?Microsoft.UI.Colors.Black:Microsoft.UI.Colors.White);
+        var ink=new SolidColorBrush(AccentInk(color));
         if(appliedColor!=color){
             foreach(string key in PaletteKeys)
                 ((SolidColorBrush)Resources[key]).Color=key.StartsWith("ToggleSwitchKnob") || key.StartsWith("AccentButtonForeground")?ink.Color:color;
             appliedColor=color;
         }
-        DeviceCard.Background=new SolidColorBrush(color){Opacity=app.BackgroundPhoto==null?1:1-app.Look.Transparency*.002};
-        Model.Foreground=Connection.Foreground=ExpandGlyph.Foreground=ink;
-        Activity.SetInk(ink);
         if(swatch!=null)swatch.Background=accent;
         Button[] buttons=OutputButtons;
         for(int i=0;i<buttons.Length;i++){

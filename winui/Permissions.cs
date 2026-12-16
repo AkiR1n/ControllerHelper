@@ -77,12 +77,6 @@ public partial class App
         return false;
     }
 
-    internal ContentDialog PermissionDialog(Dashboard panel)=>new(){
-        XamlRoot=panel.XamlRoot,RequestedTheme=panel.RequestedTheme,
-        Title="启动权限",
-        Content="虚拟 DSE / DS5 需要管理员权限。直连、XInput 和 DS4 通常使用标准权限即可。\n\n选择每次申请后，Windows 可能在启动时要求确认。可在软件设置 → 通用中更改。",
-        PrimaryButtonText="每次申请",CloseButtonText="标准启动",DefaultButton=ContentDialogButton.Close
-    };
     void OfferPermission(Dashboard panel){
         if(Testing || !permissionPending || Busy)return;
         if(!panel.IsLoaded){
@@ -96,12 +90,8 @@ public partial class App
         permissionPending=false;
         var other=panel==full?compact:full;
         Busy=true;other.IsEnabled=false;
-        panel.DispatcherQueue.TryEnqueue(async ()=>{
+        panel.DispatcherQueue.TryEnqueue(()=>{
             try{
-                if(AlwaysAdmin==null){
-                    var choice=await PermissionDialog(panel).ShowAsync();
-                    SetPermission(choice==ContentDialogResult.Primary);
-                }
                 if(AlwaysAdmin==true && !VirtualSense.Elevated)RequestAdmin(settings:panel==full);
             }catch(Exception e){
                 Log.Write("启动权限："+e.Message);

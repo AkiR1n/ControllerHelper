@@ -1,7 +1,6 @@
 using System;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 
 namespace ControllerHelper;
 
@@ -15,20 +14,34 @@ public sealed partial class OperationLog : UserControl
     internal string LatestArrow=>((TextBlock)Arrows.Children[newest]).Text;
     internal string Latest(bool output)=>((TextBlock)(output?RightRows:LeftRows).Children[newest]).Text;
     public OperationLog(){InitializeComponent();}
-    internal void SetInk(Brush ink){Foreground=ink;}
-    internal void Setup(bool large){
+    internal void Setup(){
         foreach(var panel in new[]{LeftRows,Arrows,RightRows,Times})
-            for(int i=0;i<(large?6:3);i++)
-                panel.Children.Add(new TextBlock{FontSize=panel==Times?12:13,Height=21,TextTrimming=TextTrimming.CharacterEllipsis});
+            for(int i=0;i<6;i++)
+                panel.Children.Add(new TextBlock{FontSize=panel==Times?12:13,Height=RowHeight,TextTrimming=TextTrimming.CharacterEllipsis});
+    }
+    internal const int RowHeight=21;
+    internal double RowsHeight=>LeftRows.ActualHeight;
+    internal int RowLimit {get;private set;}=6;
+    internal void Fit(int limit,InputEvents events){
+        if(limit==RowLimit)return;
+        RowLimit=limit;
+        foreach(var panel in new[]{LeftRows,Arrows,RightRows,Times})
+            for(int i=0;i<panel.Children.Count;i++)
+                panel.Children[i].Visibility=i<limit?Visibility.Visible:Visibility.Collapsed;
+        revision=-1;
+        Refresh(events);
     }
     internal void Render(InputEvents events,Status status){
+        if(events.Entries.Count==0)Empty.Text=status.Released?"已停止采集":status.Raw==null?"等待连接手柄":"等待手柄输入";
+        Refresh(events);
+    }
+    void Refresh(InputEvents events){
         var entries=events.Entries;
-        if(entries.Count==0)Empty.Text=status.Released?"已停止采集":status.Raw==null?"等待连接手柄":"等待手柄输入";
         if(revision==events.Revision)return;
         revision=events.Revision;
         bool empty=entries.Count==0;
         Empty.Visibility=empty?Visibility.Visible:Visibility.Collapsed;
-        int n=LeftRows.Children.Count;
+        int n=RowLimit;
         int start=Math.Max(0,entries.Count-n);
         newest=Math.Max(0,entries.Count-start-1);
         for(int i=0;i<n;i++){
@@ -36,7 +49,9 @@ public sealed partial class OperationLog : UserControl
             var entry=index<entries.Count?entries[index]:null;
             void Set(StackPanel panel,string? value){
                 var cell=(TextBlock)panel.Children[i];
-                cell.Text=value??"";
+                // Keep the full key labels in the detailed log and exported data.
+                cell.Text=value?.Contains(" 松开 ")==true?value.Replace("× 叉","×").Replace("○ 圆圈","○")
+                    .Replace("□ 方块","□").Replace("△ 三角","△").Replace("触控板","触板").Replace(" ms","ms"):value??"";
                 cell.Opacity=value=="—"?.46:index==entries.Count-1?1:.81;
             }
             Set(LeftRows,entry?.Raw);Set(Arrows,entry==null?"":"→");Set(RightRows,entry?.Mapped);Set(Times,entry?.Time);

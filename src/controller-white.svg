@@ -1,0 +1,218 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1568" height="1568" viewBox="0 0 1568 1568" role="img" aria-labelledby="title">
+  <title id="title">ControllerHelper</title>
+  <defs>
+    <ellipse id="blue" cx="600.79" cy="622.11" rx="307.19" ry="309.02"/>
+    <ellipse id="green" cx="967.13" cy="945.85" rx="307.33" ry="309.21"/>
+    <clipPath id="in-blue"><use xlink:href="#blue"/></clipPath>
+    <clipPath id="in-green"><use xlink:href="#green"/></clipPath>
+
+    <linearGradient id="azure" x1="14.645%" y1="14.645%" x2="85.355%" y2="85.355%">
+      <stop offset="0%" stop-color="#186ce3"/>
+      <stop offset="12%" stop-color="#1c74e4"/>
+      <stop offset="21%" stop-color="#207ce4"/>
+      <stop offset="33%" stop-color="#278be6"/>
+      <stop offset="44%" stop-color="#2d9be7"/>
+      <stop offset="50%" stop-color="#31a4e9"/>
+      <stop offset="61%" stop-color="#39b6ec"/>
+      <stop offset="70%" stop-color="#41c4ef"/>
+      <stop offset="79%" stop-color="#45d0f2"/>
+      <stop offset="87%" stop-color="#48d5f1"/>
+      <stop offset="100%" stop-color="#50ddf6"/>
+    </linearGradient>
+    <linearGradient id="jade" x1="14.645%" y1="14.645%" x2="85.355%" y2="85.355%">
+      <stop offset="0%" stop-color="#13964e"/>
+      <stop offset="13%" stop-color="#209d51"/>
+      <stop offset="24%" stop-color="#29a758"/>
+      <stop offset="33%" stop-color="#34ad62"/>
+      <stop offset="44%" stop-color="#44b86f"/>
+      <stop offset="50%" stop-color="#4cbe77"/>
+      <stop offset="61%" stop-color="#5eca85"/>
+      <stop offset="72%" stop-color="#6ed493"/>
+      <stop offset="84%" stop-color="#7de0a0"/>
+      <stop offset="91%" stop-color="#85e7a8"/>
+      <stop offset="100%" stop-color="#8aedac"/>
+    </linearGradient>
+    <linearGradient id="blue-border" x1="14.645%" y1="14.645%" x2="85.355%" y2="85.355%">
+      <stop offset="0%" stop-color="#2674d4"/>
+      <stop offset="15%" stop-color="#2d83dc"/>
+      <stop offset="50%" stop-color="#41a6e3"/>
+      <stop offset="85%" stop-color="#55cbeb"/>
+      <stop offset="100%" stop-color="#63d7ed"/>
+    </linearGradient>
+    <linearGradient id="green-border" x1="14.645%" y1="14.645%" x2="85.355%" y2="85.355%">
+      <stop offset="0%" stop-color="#239756"/>
+      <stop offset="15%" stop-color="#37a65f"/>
+      <stop offset="50%" stop-color="#5cbb7c"/>
+      <stop offset="85%" stop-color="#85d8a5"/>
+      <stop offset="100%" stop-color="#99e8b6"/>
+    </linearGradient>
+    <radialGradient id="gloss">
+      <stop offset="73%" stop-color="#d8f2fa" stop-opacity="0"/>
+      <stop offset="78%" stop-color="#d8f2fa" stop-opacity=".003"/>
+      <stop offset="82%" stop-color="#d8f2fa" stop-opacity=".012"/>
+      <stop offset="85%" stop-color="#d8f2fa" stop-opacity=".027"/>
+      <stop offset="88%" stop-color="#d8f2fa" stop-opacity=".066"/>
+      <stop offset="91%" stop-color="#d8f2fa" stop-opacity=".119"/>
+      <stop offset="94%" stop-color="#d8f2fa" stop-opacity=".164"/>
+      <stop offset="96%" stop-color="#d8f2fa" stop-opacity=".197"/>
+      <stop offset="98%" stop-color="#d8f2fa" stop-opacity=".226"/>
+      <stop offset="100%" stop-color="#d8f2fa" stop-opacity=".254"/>
+    </radialGradient>
+    <radialGradient id="specular">
+      <stop offset="95%" stop-color="#e0f6ff" stop-opacity="0"/>
+      <stop offset="96%" stop-color="#e0f6ff" stop-opacity=".03"/>
+      <stop offset="97%" stop-color="#e0f6ff" stop-opacity=".145"/>
+      <stop offset="98%" stop-color="#e0f6ff" stop-opacity=".344"/>
+      <stop offset="98.35%" stop-color="#e0f6ff" stop-opacity=".315"/>
+      <stop offset="98.65%" stop-color="#e0f6ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="light-angle" x1="14.645%" y1="14.645%" x2="85.355%" y2="85.355%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="14%" stop-color="#cccccc"/>
+      <stop offset="45%" stop-color="#333333"/>
+      <stop offset="54%" stop-color="#333333"/>
+      <stop offset="85%" stop-color="#999999"/>
+      <stop offset="100%" stop-color="#bbbbbb"/>
+    </linearGradient>
+    <mask id="edge-light" maskUnits="userSpaceOnUse" x="0" y="0" width="1568" height="1568">
+      <use xlink:href="#green" fill="url(#light-angle)"/>
+      <use xlink:href="#blue" fill="url(#light-angle)"/>
+    </mask>
+    <radialGradient id="blue-shadow">
+      <stop offset="56%" stop-color="#3079b5" stop-opacity=".411"/>
+      <stop offset="62%" stop-color="#3079b5" stop-opacity=".371"/>
+      <stop offset="66%" stop-color="#3079b5" stop-opacity=".305"/>
+      <stop offset="70%" stop-color="#3079b5" stop-opacity=".224"/>
+      <stop offset="74%" stop-color="#3079b5" stop-opacity=".146"/>
+      <stop offset="78%" stop-color="#3079b5" stop-opacity=".086"/>
+      <stop offset="82%" stop-color="#3079b5" stop-opacity=".046"/>
+      <stop offset="86%" stop-color="#3079b5" stop-opacity=".02"/>
+      <stop offset="90%" stop-color="#3079b5" stop-opacity=".006"/>
+      <stop offset="95%" stop-color="#3079b5" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#3079b5" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="green-shadow">
+      <stop offset="56%" stop-color="#378e58" stop-opacity=".394"/>
+      <stop offset="62%" stop-color="#378e58" stop-opacity=".361"/>
+      <stop offset="66%" stop-color="#378e58" stop-opacity=".306"/>
+      <stop offset="70%" stop-color="#378e58" stop-opacity=".236"/>
+      <stop offset="74%" stop-color="#378e58" stop-opacity=".151"/>
+      <stop offset="78%" stop-color="#378e58" stop-opacity=".087"/>
+      <stop offset="82%" stop-color="#378e58" stop-opacity=".046"/>
+      <stop offset="86%" stop-color="#378e58" stop-opacity=".021"/>
+      <stop offset="90%" stop-color="#378e58" stop-opacity=".006"/>
+      <stop offset="95%" stop-color="#378e58" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#378e58" stop-opacity="0"/>
+    </radialGradient>
+    <ellipse id="shadow-blue" cx="600.79" cy="658.1" rx="436" ry="438" fill="url(#blue-shadow)"/>
+    <ellipse id="shadow-green" cx="967.13" cy="981.85" rx="436" ry="438" fill="url(#green-shadow)"/>
+
+    <!-- Refraction inside the lens shared by the two discs. -->
+    <radialGradient id="blue-lens">
+      <stop offset="78%" stop-color="#b7effb" stop-opacity="0"/>
+      <stop offset="84%" stop-color="#b7effb" stop-opacity=".025"/>
+      <stop offset="89%" stop-color="#b7effb" stop-opacity=".083"/>
+      <stop offset="93%" stop-color="#b7effb" stop-opacity=".17"/>
+      <stop offset="96%" stop-color="#b7effb" stop-opacity=".31"/>
+      <stop offset="98%" stop-color="#b7effb" stop-opacity=".67"/>
+      <stop offset="98.45%" stop-color="#b7effb" stop-opacity=".59"/>
+      <stop offset="99%" stop-color="#b7effb" stop-opacity=".45"/>
+      <stop offset="100%" stop-color="#b7effb" stop-opacity=".47"/>
+    </radialGradient>
+    <radialGradient id="green-lens">
+      <stop offset="76%" stop-color="#b0def1" stop-opacity="0"/>
+      <stop offset="81%" stop-color="#b0def1" stop-opacity=".02"/>
+      <stop offset="88%" stop-color="#b0def1" stop-opacity=".136"/>
+      <stop offset="94%" stop-color="#b0def1" stop-opacity=".255"/>
+      <stop offset="96%" stop-color="#b0def1" stop-opacity=".348"/>
+      <stop offset="98%" stop-color="#b0def1" stop-opacity=".849"/>
+      <stop offset="98.46%" stop-color="#b0def1" stop-opacity=".782"/>
+      <stop offset="99%" stop-color="#b0def1" stop-opacity=".31"/>
+      <stop offset="100%" stop-color="#b0def1" stop-opacity=".16"/>
+    </radialGradient>
+    <radialGradient id="contact">
+      <stop offset="96%" stop-color="#48766b" stop-opacity="0"/>
+      <stop offset="97.4%" stop-color="#48766b" stop-opacity=".012"/>
+      <stop offset="98.7%" stop-color="#48766b" stop-opacity=".085"/>
+      <stop offset="99.5%" stop-color="#48766b" stop-opacity=".16"/>
+      <stop offset="100%" stop-color="#48766b" stop-opacity=".12"/>
+    </radialGradient>
+    <radialGradient id="cast">
+      <stop offset="56%" stop-color="#23726d" stop-opacity=".4"/>
+      <stop offset="62%" stop-color="#23726d" stop-opacity=".39"/>
+      <stop offset="66%" stop-color="#23726d" stop-opacity=".36"/>
+      <stop offset="70%" stop-color="#23726d" stop-opacity=".31"/>
+      <stop offset="74%" stop-color="#23726d" stop-opacity=".22"/>
+      <stop offset="78%" stop-color="#23726d" stop-opacity=".118"/>
+      <stop offset="82%" stop-color="#23726d" stop-opacity=".057"/>
+      <stop offset="86%" stop-color="#23726d" stop-opacity=".02"/>
+      <stop offset="90%" stop-color="#23726d" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#23726d" stop-opacity="0"/>
+    </radialGradient>
+    <path id="cross" d="M475.77 535.26 503.22 507.9 592.69 597.28 682.24 507.95 709.5 535.26 619.96 624.86 709.56 714.15 682.03 741.76 592.67 652.25 503.14 741.69 475.78 714.16 565.48 624.91Z"/>
+    <path id="letter" fill-rule="evenodd" d="M858 1068.2 948.55 827.98H995.27L1085.5 1068.23H1039.49L1018.58 1008.89H923.89L903.33 1068.18Z M935.19 975.31H1007.2L977.01 888.6Q973.58 878.6 971.48 866.89H970.85Q968.7 878.18 965.36 888.1Z"/>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="170%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="10.5"/>
+    </filter>
+    <filter id="fine" x="-10%" y="-10%" width="120%" height="120%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="2.4"/>
+    </filter>
+    <linearGradient id="toA" x1="0" y1="0" x2="1" y2=".84">
+      <stop stop-color="#2077e4"/><stop offset=".55" stop-color="#299fe9"/><stop offset="1" stop-color="#3bc8ec"/>
+    </linearGradient>
+    <linearGradient id="toX" x1="0" y1="0" x2="1" y2=".84">
+      <stop stop-color="#2ca75e"/><stop offset=".55" stop-color="#45bc79"/><stop offset="1" stop-color="#69d998"/>
+    </linearGradient>
+    <filter id="arrowShade" x="-40%" y="-40%" width="180%" height="185%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+    <path id="turn" d="M943 419H1066A111 111 0 0 1 1177 530V621 M1103 547 1177 621 1251 547" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  </defs>
+
+  <rect id="background" width="1568" height="1568" fill="#fefefe"/>
+  <use xlink:href="#shadow-green"/>
+  <use xlink:href="#shadow-blue"/>
+  <g id="green-disc">
+    <use xlink:href="#green" fill="url(#green-border)"/>
+    <ellipse cx="967.13" cy="945.85" rx="302.38" ry="304.27" fill="url(#jade)"/>
+    <ellipse cx="967.13" cy="945.85" rx="302.38" ry="304.27" fill="url(#gloss)"/>
+    <use xlink:href="#green" fill="url(#specular)" mask="url(#edge-light)"/>
+    <ellipse cx="600.79" cy="658.1" rx="436" ry="438" fill="url(#cast)" clip-path="url(#in-green)"/>
+  </g>
+  <g id="blue-disc">
+    <use xlink:href="#blue" fill="url(#blue-border)"/>
+    <ellipse cx="600.79" cy="622.11" rx="302.24" ry="304.07" fill="url(#azure)"/>
+    <ellipse cx="600.79" cy="622.11" rx="302.24" ry="304.07" fill="url(#gloss)"/>
+    <use xlink:href="#blue" fill="url(#specular)" mask="url(#edge-light)"/>
+    <use xlink:href="#shadow-green" opacity=".33" clip-path="url(#in-blue)"/>
+    <use xlink:href="#green" fill="none" stroke="#699083" stroke-width="12" opacity=".19" filter="url(#fine)" clip-path="url(#in-blue)"/>
+  </g>
+  <g id="overlap" clip-path="url(#in-blue)">
+    <use xlink:href="#green" fill="#6ec3c1"/>
+    <use xlink:href="#green" fill="url(#green-lens)"/>
+    <use xlink:href="#green" fill="url(#contact)"/>
+    <use xlink:href="#blue" fill="url(#blue-lens)" clip-path="url(#in-green)"/>
+  </g>
+  <g id="symbols" fill="#fefefe">
+    <g fill="#15171b" opacity=".24" transform="translate(0 11)">
+      <use xlink:href="#cross" filter="url(#soft)"/>
+      <use xlink:href="#letter" filter="url(#soft)"/>
+    </g>
+    <g fill="#0b2429" opacity=".145">
+      <use xlink:href="#cross" filter="url(#fine)"/>
+      <use xlink:href="#letter" filter="url(#fine)"/>
+    </g>
+    <use xlink:href="#cross"/>
+    <use xlink:href="#letter"/>
+  </g>
+  <g id="arrows" stroke-width="50">
+    <g transform="translate(0 12)" opacity=".22">
+      <use xlink:href="#turn" stroke="#125da7" filter="url(#arrowShade)"/>
+      <use xlink:href="#turn" stroke="#157141" transform="rotate(180 784 784)" filter="url(#arrowShade)"/>
+    </g>
+    <use xlink:href="#turn" stroke="#217fd1" stroke-width="53"/>
+    <use xlink:href="#turn" stroke="url(#toA)"/>
+    <use xlink:href="#turn" transform="rotate(180 784 784)" stroke="#32a065" stroke-width="53"/>
+    <use xlink:href="#turn" transform="rotate(180 784 784)" stroke="url(#toX)"/>
+  </g>
+</svg>

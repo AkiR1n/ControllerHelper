@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 16 16">
+  <title>ControllerHelper · DSE → DSE</title>
+  <defs>
+    <clipPath id="cut"><path clip-rule="evenodd" fill-rule="evenodd" d="M0 0H16V16H0Z M4.75 10.6a6 6 0 1 0 12 0a6 6 0 1 0 -12 0Z"/></clipPath>
+  </defs>
+  <g id="input" clip-path="url(#cut)"><circle cx="5.25" cy="5.4" r="4.95" fill="#9750ED"/></g>
+  <circle id="output" cx="10.75" cy="10.6" r="4.95" fill="#9750ED"/>
+</svg>
