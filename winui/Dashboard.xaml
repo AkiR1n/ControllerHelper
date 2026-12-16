@@ -144,7 +144,7 @@
       <SelectorBarItem Text="反馈与音频"/>
      </SelectorBar>
       <SelectorBar Grid.Row="1" x:Name="SettingsTabs" Visibility="Collapsed">
-       <SelectorBarItem Text="通用"/><SelectorBarItem Text="外观"/><SelectorBarItem Text="手柄测试"/><SelectorBarItem Text="设备诊断"/><SelectorBarItem Text="调试与支持"/>
+       <SelectorBarItem Text="通用"/><SelectorBarItem Text="外观"/><SelectorBarItem Text="手柄测试"/><SelectorBarItem Text="设备诊断"/><SelectorBarItem Text="关于"/>
       </SelectorBar>
      <ScrollViewer Grid.Row="2" x:Name="Scroll" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto">
       <StackPanel x:Name="Page" x:FieldModifier="public" Spacing="10" Margin="0,0,16,0"/>

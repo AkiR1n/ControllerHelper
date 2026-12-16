@@ -386,7 +386,6 @@ public partial class App
             NextCheck(100,new(false),true)==long.MaxValue && NextCheck(100,new(false,true),true)==100+Interval,"independent startup preference");
         var prefs=new UpdateOptions(false,true,true);
         Check(UpdateOptions.Parse(System.Text.Json.JsonSerializer.Serialize(prefs))==prefs,"persist preview channel and switches");
-        full.Navigate(7);
         full.AutoUpdate!.IsOn=true;
         Check(Automatic,"opt into updates");full.AutoUpdate.IsOn=false;
         Check(!Automatic && !SafeToRestart(true,false,false,false,false,true)
