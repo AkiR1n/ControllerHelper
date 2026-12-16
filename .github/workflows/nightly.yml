@@ -1,0 +1,169 @@
+name: Nightly Preview Build
+
+on:
+  push:
+    branches:
+      - preview
+    paths:
+      - 'src/**'
+      - 'winui/**'
+      - 'installer/**'
+      - 'vendor/**'
+  schedule:
+    # Daily at 02:00 UTC+8 (18:00 UTC)
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Force publish even if preview has no new commits since last nightly'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nightly-preview-build
+  cancel-in-progress: false
+
+jobs:
+  nightly:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout preview branch
+        uses: actions/checkout@v4
+        with:
+          ref: preview
+          fetch-depth: 0
+
+      - name: Check whether new commits exist on preview
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $head = (git rev-parse HEAD).Trim()
+          $force = '${{ inputs.force }}' -eq 'true'
+          $eventName = '${{ github.event_name }}'
+
+          # Skip scheduled runs if HEAD already has a release tag
+          $tagsAtHead = @(git tag --points-at HEAD | Where-Object { $_ -match '^v\d+\.\d+\.\d+(?:-preview\.\d+)?$' })
+          if (-not $force -and $eventName -eq 'schedule' -and $tagsAtHead.Count -gt 0) {
+            Write-Output "should_build=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Output "No new commits on preview since $($tagsAtHead -join ', '); skipping scheduled nightly."
+            exit 0
+          }
+
+          # Also skip push to preview if it only synced workflow files without code changes and already tagged
+          if (-not $force -and $tagsAtHead.Count -gt 0) {
+            Write-Output "should_build=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Output "HEAD already tagged ($($tagsAtHead -join ', ')); skipping duplicate nightly."
+            exit 0
+          }
+
+          $projectPath = 'winui\ControllerHelper.csproj'
+          $xml = [xml](Get-Content -LiteralPath $projectPath -Raw)
+          $baseVersion = $xml.Project.PropertyGroup.Version
+          if ($baseVersion -match '^(\d+)\.(\d+)\.(\d+)-preview\.\d+$') {
+            $nextCore = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
+          } elseif ($baseVersion -match '^(\d+)\.(\d+)\.(\d+)$') {
+            $nextPatch = [int]$Matches[3] + 1
+            $nextCore = "$($Matches[1]).$($Matches[2]).$nextPatch"
+          } else {
+            throw "Unsupported version format in csproj: $baseVersion"
+          }
+
+          $runNumber = [int]'${{ github.run_number }}'
+          if ($runNumber -lt 1 -or $runNumber -gt 65534) { $runNumber = (($runNumber - 1) % 65534) + 1 }
+          $previewVersion = "$nextCore-preview.$runNumber"
+          $tag = "v$previewVersion"
+
+          Write-Output "should_build=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Output "version=$previewVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Output "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Output "head=$head" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Output "Planned Nightly version: $previewVersion ($tag) @ $head"
+
+      - name: Setup .NET 10 SDK
+        if: steps.check.outputs.should_build == 'true'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Patch csproj version for nightly build
+        if: steps.check.outputs.should_build == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = 'winui\ControllerHelper.csproj'
+          $content = Get-Content -LiteralPath $path -Raw
+          $ver = '${{ steps.check.outputs.version }}'
+          $updated = [regex]::Replace($content, '<Version>[^<]+</Version>', "<Version>$ver</Version>", 1)
+          Set-Content -LiteralPath $path -Value $updated -NoNewline -Encoding UTF8
+
+      - name: Restore NuGet packages
+        if: steps.check.outputs.should_build == 'true'
+        shell: pwsh
+        run: dotnet restore winui --locked-mode
+
+      - name: Download NSIS 3.13 and official signed drivers
+        if: steps.check.outputs.should_build == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path work -Force | Out-Null
+
+          curl.exe -fL --retry 3 -o work\nsis-tool.3.13.0.zip https://api.nuget.org/v3-flatcontainer/nsis-tool/3.13.0/nsis-tool.3.13.0.nupkg
+          Expand-Archive -LiteralPath work\nsis-tool.3.13.0.zip -DestinationPath work\nsis-3.13 -Force
+          Remove-Item work\nsis-tool.3.13.0.zip -Force
+
+          curl.exe -fL --retry 3 -o work\ViGEmBus_1.22.0_x64_x86_arm64.exe https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe
+          curl.exe -fL --retry 3 -o work\HidHide_1.5.230_x64.exe https://github.com/nefarius/HidHide/releases/download/v1.5.230.0/HidHide_1.5.230_x64.exe
+
+      - name: Build Nightly Setup.exe
+        if: steps.check.outputs.should_build == 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\installer\Build.ps1
+
+      - name: Publish Nightly Pre-release and prune old nightlies
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '${{ steps.check.outputs.version }}'
+          $tag = '${{ steps.check.outputs.tag }}'
+          $head = '${{ steps.check.outputs.head }}'
+          $setup = "ControllerHelper-$version-Setup.exe"
+          if (!(Test-Path -LiteralPath $setup)) { throw "Missing $setup" }
+
+          $prevTag = (git tag --sort=-creatordate | Where-Object { $_ -match '^v\d+\.\d+\.\d+(?:-preview\.\d+)?$' } | Select-Object -First 1)
+          $range = if ($prevTag) { "$prevTag..HEAD" } else { "-n 10 HEAD" }
+          $commits = git log $range --no-merges --pretty=format:"- %s (%h)"
+          if (-not $commits) { $commits = git log -n 5 --pretty=format:"- %s (%h)" }
+          $notes = @(
+            "### Nightly Preview Build ($version)"
+            ""
+            "基于 ``preview`` 分支（手动合入的 PR 集合）自动构建。可在软件「调试与支持 → 更新渠道」切换至「预览版（含正式版）」自动接收。"
+            ""
+            "#### 包含提交"
+            $commits
+          ) -join "`n"
+
+          gh release create $tag $setup --target $head --title "ControllerHelper $version (Nightly)" --prerelease --notes $notes
+
+          # Keep only the 5 most recent preview releases
+          $preReleases = gh release list --limit 50 --json tagName,isPrerelease,createdAt | ConvertFrom-Json |
+            Where-Object { $_.isPrerelease -and $_.tagName -match '^v\d+\.\d+\.\d+-preview\.\d+$' } |
+            Sort-Object createdAt -Descending
+          if ($preReleases.Count -gt 5) {
+            foreach ($old in ($preReleases | Select-Object -Skip 5)) {
+              Write-Output "Pruning old nightly release: $($old.tagName)"
+              gh release delete $old.tagName --yes --cleanup-tag
+            }
+          }
