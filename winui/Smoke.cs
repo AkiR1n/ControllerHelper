@@ -160,6 +160,16 @@ public partial class App
             quickView.Render(demoInput, "");
             await Capture(quickView, "quick-flyout" + (isDark ? "-dark" : ""));
 
+            // Scheme B: Radial Wheel Overlay capture (dark & light)
+            radial!.Open(demoInput.Model, OutputMode.XInput, "艾尔登法环", false, false, false, true, 80);
+            await Capture(radial.VisualRoot, "radial-wheel" + (isDark ? "-dark" : ""));
+            radial.Close();
+
+            // Surface 2: Non-intrusive HUD Toast capture
+            hud!.Show("艾尔登法环 · Xbox 360", "DualSense Edge · HidHide 已接管", demoInput, false, durationMs: 4000);
+            await Capture(hud.VisualRoot, "overlay-hud" + (isDark ? "-dark" : ""));
+            hud.Hide();
+
             ShowFull();
             full.Navigate(0);
             full.Render(demoInput, "");

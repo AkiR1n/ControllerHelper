@@ -67,6 +67,7 @@ internal sealed class OverlayHud : IDisposable
     bool disposed;
 
     internal bool IsVisible { get; private set; }
+    internal FrameworkElement VisualRoot => shellBorder;
 
     internal OverlayHud(bool dark = true, GlassLevel level = GlassLevel.Ultra)
     {

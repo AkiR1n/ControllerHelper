@@ -46,6 +46,37 @@ jobs:
             throw "--test failed with exit code $($p.ExitCode)"
           }
 
+      - name: Run WinUI smoke & capture screenshots (--smoke)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $p = Start-Process -FilePath ".\ci-release\ControllerHelper.exe" -ArgumentList "--smoke" -WorkingDirectory ".\ci-release" -PassThru
+          if (-not $p.WaitForExit(150000)) {
+            $p.Kill($true)
+            Write-Warning "--smoke timed out after 150s"
+          }
+          if (Test-Path ".\ci-release\smoke-results.txt") {
+            Write-Host "=== smoke-results.txt ==="
+            Get-Content ".\ci-release\smoke-results.txt"
+          }
+          if (Test-Path ".\ci-release\smoke-error.txt") {
+            Write-Host "=== smoke-error.txt ==="
+            Get-Content ".\ci-release\smoke-error.txt"
+          }
+          Get-ChildItem ".\ci-release\*.png" -ErrorAction SilentlyContinue | Select-Object Name, Length
+
+      - name: Upload smoke screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ControllerHelper-smoke-screenshots
+          path: |
+            ci-release/*.png
+            ci-release/smoke-results.txt
+            ci-release/smoke-error.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Upload CI release build
         uses: actions/upload-artifact@v4
         with:

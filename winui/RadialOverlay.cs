@@ -113,6 +113,7 @@ internal sealed class RadialOverlay : IDisposable
 
     internal bool IsOpen { get; private set; }
     internal OutputMode PreviewMode => previewMode;
+    internal FrameworkElement VisualRoot => shellBorder;
 
     internal event Action<OutputMode>? ModeChosen;
     internal event Action<int>? IntensityChanged;
