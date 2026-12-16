@@ -450,6 +450,15 @@ public partial class App : Application
                 Log.Write($"设备={s.Model} 连接={(s.Raw==null?"无":s.Raw.Value.BT?"蓝牙":"USB")} 方案={active?.Mode} 输出={(s.Released?"直连":s.Mode==OutputMode.Direct?"未就绪":s.Mode.ToString())} 接管={s.Managed} 暂停={Paused} {s.Warning}");
             }
         }
+        string trayState=Paused?"Paused":s.Released?"Direct":
+            s.Raw==null || s.Mode==OutputMode.Direct?"Waiting":s.Mode switch{
+                OutputMode.XInput=>"XInput",OutputMode.DS4=>"DS4",OutputMode.DS5=>"DS5",
+                OutputMode.DSE=>"DSE",OutputMode.Keyboard=>"Keyboard",_=>"Waiting"
+            };
+        if(trayState is not ("Paused" or "Direct" or "Waiting")){
+            trayState=(s.Model=="DualSense Edge"?"DSE-":"DS5-")+trayState;
+        }
+        shell?.SetTrayIcon(trayState);
         shell?.Tip("ControllerHelper · "+(Paused?"已暂停":s.Note));
         UpdateLog(visible);
         if(!Testing)ScheduleUpdates(now);
