@@ -256,8 +256,8 @@ internal sealed class GlassBackdrop : IDisposable
     {
         var brush = new LinearGradientBrush
         {
-            StartPoint = new Point(0.12, 0.10),
-            EndPoint = new Point(0.88, 0.90)
+            StartPoint = new Point(0.0, 0.0),
+            EndPoint = new Point(1.0, 1.0)
         };
 
         if (muted)
@@ -269,9 +269,9 @@ internal sealed class GlassBackdrop : IDisposable
             return brush;
         }
 
-        byte edgeIn = dark ? (byte)44 : (byte)28;
-        byte center = dark ? (byte)18 : (byte)12;
-        byte edgeOut = dark ? (byte)46 : (byte)30;
+        byte edgeIn = dark ? (byte)42 : (byte)26;
+        byte center = dark ? (byte)14 : (byte)10;
+        byte edgeOut = dark ? (byte)44 : (byte)28;
         Color mid = ProtocolTheme.Mix(inColor, outColor, 0.5);
 
         brush.GradientStops.Add(new GradientStop { Color = ProtocolTheme.WithAlpha(inColor, edgeIn), Offset = 0.0 });

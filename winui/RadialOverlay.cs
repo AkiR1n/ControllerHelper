@@ -49,8 +49,7 @@ internal sealed class RadialOverlay : IDisposable
         internal required OutputMode Mode { get; init; }
         internal required double AngleDeg { get; init; }
         internal required Button Button { get; init; }
-        internal required Ellipse SolidOrb { get; init; }
-        internal required Ellipse HollowOrb { get; init; }
+        internal required ProtocolSwatch Swatch { get; init; }
         internal required TextBlock Label { get; init; }
         internal required SolidColorBrush HoverBg { get; init; }
         internal required SolidColorBrush HoverBorder { get; init; }
@@ -327,30 +326,9 @@ internal sealed class RadialOverlay : IDisposable
             double cx = WheelCenter + OrbitRadius * Math.Cos(rad);
             double cy = WheelCenter + OrbitRadius * Math.Sin(rad);
 
-            var solidOrb = new Ellipse
+            var swatch = new ProtocolSwatch(24, directBandWidth: 3.25, withGlint: true)
             {
-                Width = 24,
-                Height = 24,
-                StrokeThickness = 1,
-                IsHitTestVisible = false
-            };
-            var hollowOrb = new Ellipse
-            {
-                Width = 24,
-                Height = 24,
-                Fill = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-                StrokeThickness = 3.2,
-                Visibility = m == OutputMode.Direct ? Visibility.Visible : Visibility.Collapsed,
-                IsHitTestVisible = false
-            };
-            if (m == OutputMode.Direct) solidOrb.Visibility = Visibility.Collapsed;
-
-            var orbHost = new Grid
-            {
-                Width = 24,
-                Height = 24,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Children = { solidOrb, hollowOrb }
+                HorizontalAlignment = HorizontalAlignment.Center
             };
 
             var label = new TextBlock
@@ -377,7 +355,7 @@ internal sealed class RadialOverlay : IDisposable
                     Spacing = 3,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Children = { orbHost, label }
+                    Children = { swatch, label }
                 }
             };
             AutomationProperties.SetName(btn, ProtocolTheme.OutputFullName(m));
@@ -404,8 +382,7 @@ internal sealed class RadialOverlay : IDisposable
                 Mode = m,
                 AngleDeg = angle,
                 Button = btn,
-                SolidOrb = solidOrb,
-                HollowOrb = hollowOrb,
+                Swatch = swatch,
                 Label = label,
                 HoverBg = hoverBg,
                 HoverBorder = hoverBorder,
@@ -465,7 +442,7 @@ internal sealed class RadialOverlay : IDisposable
 
         bloomLayer = new Border
         {
-            CornerRadius = new CornerRadius(16),
+            CornerRadius = new CornerRadius(15),
             IsHitTestVisible = false
         };
 
@@ -868,15 +845,7 @@ internal sealed class RadialOverlay : IDisposable
             bool isPreview = node.Mode == previewMode;
             bool isCurrent = node.Mode == currentMode;
 
-            if (node.Mode == OutputMode.Direct)
-            {
-                node.HollowOrb.Stroke = new SolidColorBrush(inColor);
-            }
-            else
-            {
-                node.SolidOrb.Fill = ProtocolTheme.OrbGradient(nodeColor, false);
-                node.SolidOrb.Stroke = ProtocolTheme.OrbRimGradient(nodeColor, false);
-            }
+            node.Swatch.Update(node.Mode, model, dark);
 
             node.HoverBg.Color = ProtocolTheme.WithAlpha(nodeColor, dark ? (byte)64 : (byte)42);
             node.HoverBorder.Color = ProtocolTheme.WithAlpha(nodeColor, dark ? (byte)228 : (byte)204);

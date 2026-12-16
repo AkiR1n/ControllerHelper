@@ -50,7 +50,7 @@ internal sealed class QuickFlyout : UserControl
 
     // 6-Orb Protocol Dock
     readonly Button[] modeButtons = new Button[ProtocolTheme.AllModes.Length];
-    readonly Border[] modeDots = new Border[ProtocolTheme.AllModes.Length];
+    readonly ProtocolSwatch[] modeDots = new ProtocolSwatch[ProtocolTheme.AllModes.Length];
     readonly TextBlock[] modeLabels = new TextBlock[ProtocolTheme.AllModes.Length];
 
     // Context Banner + Warning
@@ -108,7 +108,7 @@ internal sealed class QuickFlyout : UserControl
 
         bloomLayer = new Border
         {
-            CornerRadius = new CornerRadius(18),
+            CornerRadius = new CornerRadius(17),
             IsHitTestVisible = false
         };
 
@@ -291,11 +291,8 @@ internal sealed class QuickFlyout : UserControl
         {
             dockGrid.ColumnDefinitions.Add(new ColumnDefinition());
             var mode = ProtocolTheme.AllModes[i];
-            var dot = modeDots[i] = new Border
+            var dot = modeDots[i] = new ProtocolSwatch(18, directBandWidth: 2.75, withGlint: false)
             {
-                Width = 18,
-                Height = 18,
-                CornerRadius = new CornerRadius(9),
                 HorizontalAlignment = HorizontalAlignment.Center
             };
             var lbl = modeLabels[i] = new TextBlock
@@ -879,7 +876,7 @@ internal sealed class QuickFlyout : UserControl
         // Update Hero Dual-Orb reflecting Edited mode paired with real hardware model/battery/HidHide
         int bat = !paused && s.Raw is Frame rf ? rf.Battery : -1;
         bool chg = !paused && s.Raw is Frame rf2 && rf2.Charging;
-        Orb.Update(model, p.Mode, paused, waiting && !isDirect, isDirect, bat, chg, !paused && p.Virtual && (s.Managed || app.Manage), dark);
+        Orb.Update(model, p.Mode, paused, waiting && !isDirect, isDirect, bat, chg, !paused && p.Virtual && s.Managed, dark);
 
         var visualKey = (model, p.Mode, paused, waiting && !isDirect, isDirect, dark, glassLevel);
         if (lastVisualKey != visualKey)
@@ -895,18 +892,7 @@ internal sealed class QuickFlyout : UserControl
                 var m = ProtocolTheme.AllModes[i];
                 bool selected = !paused && p.Mode == m;
                 var c = m == OutputMode.Direct ? ProtocolTheme.InputColor(model, false, false) : ProtocolTheme.OutputColor(m, model, false, false);
-                var dot = modeDots[i];
-                if (m == OutputMode.Direct)
-                {
-                    dot.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-                    dot.BorderBrush = new SolidColorBrush(c);
-                    dot.BorderThickness = new Thickness(3);
-                }
-                else
-                {
-                    dot.Background = new SolidColorBrush(c);
-                    dot.BorderThickness = new Thickness(0);
-                }
+                modeDots[i].Update(m, model, dark);
                 modeButtons[i].Background = selected
                     ? new SolidColorBrush(ProtocolTheme.WithAlpha(c, dark ? (byte)54 : (byte)42))
                     : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
@@ -934,8 +920,8 @@ internal sealed class QuickFlyout : UserControl
             hwText.Text = paused ? "已暂停转换" : s.Released ? "原生直连" : "扫描 USB / 蓝牙…";
         }
 
-        bool shieldActive = !paused && p.Virtual && app.Manage;
-        shieldText.Text = !p.Virtual ? (p.Mode == OutputMode.Direct ? "已释放" : "不隐藏") : (app.Manage ? "已隐藏" : "未隐藏");
+        bool shieldActive = !paused && p.Virtual && s.Managed;
+        shieldText.Text = !p.Virtual ? (p.Mode == OutputMode.Direct ? "已释放" : "不隐藏") : s.Managed ? "已隐藏" : app.Manage ? "等待接管" : "未隐藏";
         shieldPill.Opacity = p.Virtual ? 1.0 : 0.55;
         shieldPill.BorderBrush = shieldActive
             ? new SolidColorBrush(ProtocolTheme.WithAlpha(ProtocolTheme.DS5, 165))

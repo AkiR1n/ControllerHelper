@@ -119,7 +119,7 @@ public sealed partial class Dashboard
     ToggleSwitch GeneralSwitch(string label,bool enabled,Action<bool> apply,Panel? host=null,int labelWidth=200){
         var toggle=new ToggleSwitch{IsOn=enabled,OnContent="",OffContent="",MinWidth=0,Width=40,HorizontalAlignment=HorizontalAlignment.Right};
         Describe(toggle,label);
-        Row(host??Page,label,labelWidth,toggle);
+        SwitchRow(host??Page,label,toggle);
         bool rollback=false;
         toggle.Toggled+=async (_,_)=>{
             if(rollback)return;

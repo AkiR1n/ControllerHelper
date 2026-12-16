@@ -155,8 +155,9 @@ public partial class App
             {
                 Mode = OutputMode.XInput,
                 Xbox = true,
+                Managed = true,
                 Note = "XInput · 已连接",
-                Raw = Demo.Raw!.Value with { LX = 39, LY = 60, RX = 222, RY = 158, LT = 87, RT = 198, Bits = (1 << 1) | (1 << 7) | (1 << 10) | (1 << 14) | (1 << 15) | (1 << 21) }
+                Raw = Demo.Raw!.Value with { LX = 39, LY = 60, RX = 222, RY = 158, LT = 87, RT = 198, Battery = 78, Bits = (1 << 1) | (1 << 7) | (1 << 10) | (1 << 14) | (1 << 15) | (1 << 21) }
             };
 
             ShowQuick();
@@ -197,6 +198,17 @@ public partial class App
             ShowQuick();
             quickView.Render(new Status("DualSense Edge", "直连") { Released = true, ProbedConnected = true }, "");
             await Capture(quickView, "quick-direct" + (isDark ? "-dark" : ""));
+
+            if (isDark)
+            {
+                Mode(OutputMode.DS4); Save();
+                quickView.Render(demoInput with { Mode = OutputMode.DS4, Xbox = false, Note = "DS4 · 已连接" }, "");
+                await Capture(quickView, "quick-ds4-dark");
+
+                Mode(OutputMode.XInput); Save();
+                quickView.Render(new Status("", "等待 DualSense 接入"), "");
+                await Capture(quickView, "quick-waiting-dark");
+            }
 
             // Settings tabs
             ShowFull();
@@ -252,7 +264,8 @@ public partial class App
         var rel = Release.Parse(Remote(digest, Dashboard.Repository), new BuildId(new Version(0, 0, 9)))!;
         Check(rel.Version == new BuildId(new Version(0, 0, 10)), "update release parser");
         var fixture = Directory.CreateDirectory(FileInApp("support-" + Guid.NewGuid().ToString("N"))).FullName;
-        string bundle = await Task.Run(() => full.Snapshot(true, false).Export(fixture, fixture, false));
+        var reportSnap = full.Snapshot(true, false);
+        string bundle = await Task.Run(() => reportSnap.Export(fixture, fixture, false));
         Check(File.Exists(bundle), "debug report export");
 
         log.WriteLine("PASS smoke complete");

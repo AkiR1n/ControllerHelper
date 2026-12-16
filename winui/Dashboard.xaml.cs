@@ -22,7 +22,7 @@ public sealed partial class Dashboard : UserControl
     internal readonly DualCircleOrb LiveOrb;
     internal readonly DualCircleOrb FooterOrb;
     readonly Button[] modeOrbButtons = new Button[ProtocolTheme.AllModes.Length];
-    readonly Border[] modeOrbDots = new Border[ProtocolTheme.AllModes.Length];
+    readonly ProtocolSwatch[] modeOrbDots = new ProtocolSwatch[ProtocolTheme.AllModes.Length];
     readonly TextBlock[] modeOrbLabels = new TextBlock[ProtocolTheme.AllModes.Length];
     readonly bool editor = true;
 
@@ -30,6 +30,7 @@ public sealed partial class Dashboard : UserControl
     bool preferences;
     bool navigating;
     OutputMode lastVirtualMode = OutputMode.XInput;
+    string lastModel = "";
 
     internal bool EditorPending { get; private set; }
     internal void PrepareEditor()
@@ -152,16 +153,13 @@ public sealed partial class Dashboard : UserControl
         {
             ProtocolOrbGrid.ColumnDefinitions.Add(new ColumnDefinition());
             var mode = ProtocolTheme.AllModes[i];
-            var dot = modeOrbDots[i] = new Border
+            var dot = modeOrbDots[i] = new ProtocolSwatch(14, directBandWidth: 2.25, withGlint: false)
             {
-                Width = 14,
-                Height = 14,
-                CornerRadius = new CornerRadius(7),
                 VerticalAlignment = VerticalAlignment.Center
             };
             var lbl = modeOrbLabels[i] = new TextBlock
             {
-                Text = ProtocolTheme.OutputFullName(mode),
+                Text = ProtocolTheme.OutputShortName(mode),
                 FontSize = 12,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis
@@ -170,7 +168,7 @@ public sealed partial class Dashboard : UserControl
             {
                 Height = 34,
                 MinWidth = 0,
-                Padding = new Thickness(8, 0, 8, 0),
+                Padding = new Thickness(6, 0, 6, 0),
                 CornerRadius = new CornerRadius(10),
                 BorderThickness = new Thickness(1),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -178,7 +176,7 @@ public sealed partial class Dashboard : UserControl
                 Content = new StackPanel
                 {
                     Orientation = Orientation.Horizontal,
-                    Spacing = 7,
+                    Spacing = 6,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     Children = { dot, lbl }
                 }
@@ -462,17 +460,20 @@ public sealed partial class Dashboard : UserControl
 
     internal void LoadProfiles(string[] titles) => RebuildProfileSidebar();
 
+    string CurrentModelName => !string.IsNullOrEmpty(app.engine?.Current.Model) ? app.engine.Current.Model : lastModel;
+
     void RebuildProfileSidebar()
     {
         ProfileList.Children.Clear();
         bool isDark = ActualTheme == ElementTheme.Dark;
+        string model = CurrentModelName;
         for (int i = 0; i < app.Config.Profiles.Count; i++)
         {
             int idx = i;
             var p = app.Config.Profiles[i];
             bool selected = idx == app.index;
             bool isLive = p == app.active;
-            var modeColor = ProtocolTheme.OutputColor(p.Mode, app.engine?.Current.Model, false, false);
+            var modeColor = ProtocolTheme.OutputColor(p.Mode, model, false, false);
 
             var row = new Grid { ColumnSpacing = 8 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3) });
@@ -506,18 +507,11 @@ public sealed partial class Dashboard : UserControl
             };
 
             // Right protocol orb dot + short label
-            var dot = new Border
+            var dot = new ProtocolSwatch(11, directBandWidth: 2.0, withGlint: false)
             {
-                Width = 10,
-                Height = 10,
-                CornerRadius = new CornerRadius(5),
-                VerticalAlignment = VerticalAlignment.Center,
-                Background = p.Mode == OutputMode.Direct
-                    ? new SolidColorBrush(Microsoft.UI.Colors.Transparent)
-                    : new SolidColorBrush(modeColor),
-                BorderBrush = new SolidColorBrush(modeColor),
-                BorderThickness = new Thickness(p.Mode == OutputMode.Direct ? 2 : 0)
+                VerticalAlignment = VerticalAlignment.Center
             };
+            dot.Update(p.Mode, model, isDark);
             var tag = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -554,6 +548,28 @@ public sealed partial class Dashboard : UserControl
         }
     }
 
+    void UpdateProtocolBarVisuals()
+    {
+        bool isDark = ActualTheme == ElementTheme.Dark;
+        var p = Edited;
+        string model = CurrentModelName;
+        for (int i = 0; i < ProtocolTheme.AllModes.Length; i++)
+        {
+            var m = ProtocolTheme.AllModes[i];
+            bool selected = p.Mode == m;
+            var c = m == OutputMode.Direct ? ProtocolTheme.InputColor(model, false, false) : ProtocolTheme.OutputColor(m, model, false, false);
+            modeOrbDots[i].Update(m, model, isDark);
+            modeOrbButtons[i].Background = selected
+                ? new SolidColorBrush(ProtocolTheme.WithAlpha(c, isDark ? (byte)56 : (byte)42))
+                : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            modeOrbButtons[i].BorderBrush = selected
+                ? new SolidColorBrush(ProtocolTheme.WithAlpha(c, 180))
+                : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            modeOrbLabels[i].FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
+            modeOrbLabels[i].Opacity = selected ? 1.0 : 0.78;
+        }
+    }
+
     internal void Sync()
     {
         syncing = true;
@@ -569,33 +585,7 @@ public sealed partial class Dashboard : UserControl
 
         // Update 6-orb protocol bar for Edited profile
         bool isDark = ActualTheme == ElementTheme.Dark;
-        string model = app.engine?.Current.Model ?? "";
-        for (int i = 0; i < ProtocolTheme.AllModes.Length; i++)
-        {
-            var m = ProtocolTheme.AllModes[i];
-            bool selected = p.Mode == m;
-            var c = m == OutputMode.Direct ? ProtocolTheme.InputColor(model, false, false) : ProtocolTheme.OutputColor(m, model, false, false);
-            var dot = modeOrbDots[i];
-            if (m == OutputMode.Direct)
-            {
-                dot.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-                dot.BorderBrush = new SolidColorBrush(c);
-                dot.BorderThickness = new Thickness(2.5);
-            }
-            else
-            {
-                dot.Background = new SolidColorBrush(c);
-                dot.BorderThickness = new Thickness(0);
-            }
-            modeOrbButtons[i].Background = selected
-                ? new SolidColorBrush(ProtocolTheme.WithAlpha(c, isDark ? (byte)56 : (byte)42))
-                : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-            modeOrbButtons[i].BorderBrush = selected
-                ? new SolidColorBrush(ProtocolTheme.WithAlpha(c, 180))
-                : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-            modeOrbLabels[i].FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
-            modeOrbLabels[i].Opacity = selected ? 1.0 : 0.78;
-        }
+        UpdateProtocolBarVisuals();
         ProtocolDock.Background = GlassBackdrop.CardFill(isDark, app.Look.Glass);
         ProtocolDock.BorderBrush = GlassBackdrop.SpecularBorder(isDark);
 
@@ -672,6 +662,14 @@ public sealed partial class Dashboard : UserControl
         }
 
         // Update Live Dual-Orb & Ambient Chromatic Bloom
+        string modelNow = s.Model ?? "";
+        bool modelChanged = modelNow != lastModel;
+        if (modelChanged)
+        {
+            lastModel = modelNow;
+            UpdateProtocolBarVisuals();
+            RebuildProfileSidebar();
+        }
         LiveOrb.Update(s, app.Paused, isDark);
         FooterOrb.Update(s, app.Paused, isDark);
 
@@ -705,8 +703,7 @@ public sealed partial class Dashboard : UserControl
             ? new SolidColorBrush(ProtocolTheme.WithAlpha(ProtocolTheme.DS5, 165))
             : GlassBackdrop.SpecularBorder(isDark);
 
-        if (managedState != null) managedState.Text = !app.Manage ? "已关闭" : s.Released ? "已释放   ·   " + current :
-            s.Mode == OutputMode.Keyboard ? "键盘模式   ·   不隐藏实体手柄" : s.Managed ? "已接管   ·   " + s.Mode : s.Raw == null ? s.Note : s.Warning == "" ? "等待接管" : "未接管   ·   " + s.Warning;
+        if (managedState != null) managedState.Text = FormatManagedState(s, current);
 
         string profile = app.active?.Title ?? "全局默认";
         if (current != footerState || profile != footerProfile)

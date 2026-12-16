@@ -191,13 +191,27 @@ public sealed partial class Dashboard
         Row(page, label, width, box);
     }
 
+    Grid SwitchRow(Panel page, string text, ToggleSwitch control)
+    {
+        var row = new Grid { ColumnSpacing = 12 };
+        row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var label = new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+        row.Children.Add(label);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetLabeledBy(control, label);
+        Grid.SetColumn(control, 1);
+        row.Children.Add(control);
+        page.Children.Add(row);
+        return row;
+    }
+
     // Unified right-aligned Settings Card ToggleSwitch across the entire application.
     ToggleSwitch Toggle(Panel page, string label, bool value, Action<bool> update, int width = 220)
     {
         var box = new ToggleSwitch { OffContent = "", OnContent = "", MinWidth = 0, Width = 40, IsOn = value, HorizontalAlignment = HorizontalAlignment.Right };
         Describe(box, label);
         box.Toggled += (_, _) => { if (!syncing) { update(box.IsOn); app.Change(); } };
-        Row(page, label, width, box);
+        SwitchRow(page, label, box);
         return box;
     }
 
@@ -237,7 +251,8 @@ public sealed partial class Dashboard
         var bannerCard = SupportGroup("原生直连已启用", "\uE703");
         Hint(bannerCard, "ControllerHelper 已完全释放实体手柄 HID 接口，零转换延迟，保留游戏原生自适应扳机、光条与声学触觉。下方音频与麦克风护航不占用 HID，直连期间可持续生效。");
 
-        var audioCard = SupportGroup("DualSense 四声道触觉与音频护航（USB）", "\uE767");
+        var refreshBtn = new Button { Content = "刷新", Height = 28, Padding = new(10, 0, 10, 0), FontSize = 12, HorizontalAlignment = HorizontalAlignment.Right };
+        var audioCard = SupportGroup("DualSense 四声道触觉与音频护航（USB）", "\uE767", refreshBtn);
         var statusLine = new TextBlock { Text = "正在检测 Windows 音频端点…", FontSize = 13.5, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
         var detailLine = new TextBlock { Text = "", FontSize = 12, Opacity = .76, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
         var hijackBar = new InfoBar { Severity = InfoBarSeverity.Warning, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
@@ -249,7 +264,6 @@ public sealed partial class Dashboard
         var testQuadBtn = new Button { Content = "测试 4ch 左右触觉", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
         var testChimeBtn = new Button { Content = "试听扬声器双音" };
         var openSoundBtn = new Button { Content = "打开 Windows 扬声器配置" };
-        var refreshBtn = new Button { Content = "刷新检测" };
 
         async Task RefreshHealth()
         {
@@ -330,7 +344,7 @@ public sealed partial class Dashboard
         {
             Orientation = Orientation.Horizontal,
             Spacing = 8,
-            Children = { testQuadBtn, testChimeBtn, openSoundBtn, refreshBtn }
+            Children = { testQuadBtn, testChimeBtn, openSoundBtn }
         };
         audioCard.Children.Add(actionRow);
         audioCard.Children.Add(testFeedback);
@@ -789,13 +803,27 @@ public sealed partial class Dashboard
         Rise(Page);
     }
 
+    string FormatManagedState(Status s, string? currentLabel = null)
+    {
+        if (!app.Manage) return "当前状态：已关闭（虚拟手柄生效时不会自动隐藏实体手柄）";
+        string cur = currentLabel ?? (app.Paused ? "已暂停" : s.Released ? "原生直连" : s.Raw == null ? "未连接" :
+            s.Mode == OutputMode.Direct ? "转换未就绪" : s.Note);
+        return s.Released ? "已释放 · " + cur
+            : s.Mode == OutputMode.Keyboard ? "键盘模式 · 不隐藏实体手柄"
+            : s.Managed ? "已接管 · " + s.Mode
+            : s.Raw == null ? s.Note
+            : s.Warning == "" ? "等待接管"
+            : "未接管 · " + s.Warning;
+    }
+
     void DiagnosticsPage(Profile p)
     {
-        diag = new() { TextWrapping = TextWrapping.Wrap };
-        readings = new() { TextWrapping = TextWrapping.Wrap };
+        var cur = app.engine?.Current ?? new Status();
+        diag = new() { TextWrapping = TextWrapping.Wrap, Text = $"{app.Audio}\n实体手柄    {cur.Note}\n当前方案    {cur.Name}\n{cur.Warning}".Trim() };
+        readings = new() { TextWrapping = TextWrapping.Wrap, Text = cur.Released ? "已停止采集" : "等待输入" };
         ComponentPanel();
         Header(Page, "全局接管（HidHide 防双输入）");
-        managedState = new() { TextWrapping = TextWrapping.Wrap };
+        managedState = new() { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, Text = FormatManagedState(cur) };
         Page.Children.Add(managedState);
         Hint(Page, "虚拟手柄连接后隐藏实体手柄。连接失败时尝试 XInput。直连、键盘、暂停或退出时自动恢复。");
         ButtonRow(Page, app.Manage ? "关闭全局接管" : "开启全局接管", ToggleHidHideAsync);

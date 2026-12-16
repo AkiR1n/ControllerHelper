@@ -37,11 +37,22 @@ public sealed partial class Dashboard
         ToolTipService.SetToolTip(link,address);
         return link;
     }
-    StackPanel SupportGroup(string title,string glyph){
+    StackPanel SupportGroup(string title,string glyph,FrameworkElement? trailing=null){
         var group=new StackPanel{Spacing=7};
-        group.Children.Add(new StackPanel{Orientation=Orientation.Horizontal,Spacing=9,Children={
+        var titleLeft=new StackPanel{Orientation=Orientation.Horizontal,Spacing=9,Children={
             new FontIcon{Glyph=glyph,FontSize=16,VerticalAlignment=VerticalAlignment.Center},
-            new TextBlock{Text=title,FontSize=16,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold}}});
+            new TextBlock{Text=title,FontSize=16,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center}}};
+        if(trailing==null){
+            group.Children.Add(titleLeft);
+        }else{
+            var head=new Grid{ColumnSpacing=8};
+            head.ColumnDefinitions.Add(new());
+            head.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+            head.Children.Add(titleLeft);
+            Grid.SetColumn(trailing,1);
+            head.Children.Add(trailing);
+            group.Children.Add(head);
+        }
         Page.Children.Add(new Border{Style=(Style)Resources["Card"],Child=group});
         return group;
     }

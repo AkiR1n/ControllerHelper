@@ -177,6 +177,8 @@ public sealed partial class Dashboard
         var spec=GlassBackdrop.SpecularBorder(dark);
         DeviceCard.Background=ProfileCard.Background=Editor.Background=Footer.Background=brush;
         DeviceCard.BorderBrush=ProfileCard.BorderBrush=Editor.BorderBrush=spec;
+        if(componentRows!=null && lastComponents!=null)ApplyComponents(componentRows,lastComponents);
+        UpdateProtocolBarVisuals();
         ApplyAccent();
     }
     static readonly Lazy<string[]> Fonts=new(()=>new[]{"系统默认"}.Concat(
@@ -223,7 +225,7 @@ public sealed partial class Dashboard
         var light=new ToggleSwitch{IsOn=look.PointerLight,OnContent="",OffContent="",MinWidth=0,Width=40,HorizontalAlignment=HorizontalAlignment.Right};
         Describe(light,"光标跟随高光");
         light.Toggled+=(_,_)=>{look.PointerLight=light.IsOn;app.ApplyAppearance();};
-        Row(advancedContent,"光标跟随高光",128,light);
+        SwitchRow(advancedContent,"光标跟随高光",light);
 
         var buttons=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};
         var choose=new Button{Content="选择背景图…"};
@@ -248,7 +250,7 @@ public sealed partial class Dashboard
             Range("界面透明度",look.Transparency,n=>look.Transparency=n);
             Range("磨砂强度",look.Frost,n=>{look.Frost=n;_=app.BlurPicture(true);});
             var dim=new ToggleSwitch{OnContent="",OffContent="",MinWidth=0,Width=40,IsOn=look.AutoDim,HorizontalAlignment=HorizontalAlignment.Right};
-            Row(advancedContent,"深色模式自动压暗背景",180,dim);
+            SwitchRow(advancedContent,"深色模式自动压暗背景",dim);
             var amount=Range("压暗强度",look.Dim,n=>look.Dim=n);
             amount.IsEnabled=look.AutoDim;
             dim.Toggled+=(_,_)=>{amount.IsEnabled=look.AutoDim=dim.IsOn;app.ApplyAppearance();};

@@ -66,12 +66,16 @@ public sealed partial class Dashboard
     bool querying,componentPending;
     internal string ComponentStatus=>string.Join(" | ",componentRows?.Select((r,i)=>Components.Names[i].Name+" "+r.Text)??[]);
     void ApplyComponents(TextBlock[] rows,string[] result){
+        bool isDark=ActualTheme==ElementTheme.Dark;
         for(int i=0;i<result.Length && i<rows.Length;i++){
             var row=rows[i];
             row.Text=result[i];
-            string key=result[i]=="运行中"?"SystemFillColorSuccessBrush":
-                result[i].Contains("未") || result[i].Contains("无法") || result[i]=="缺失"?"SystemFillColorCautionBrush":"TextFillColorPrimaryBrush";
-            row.Foreground=(Brush)Application.Current.Resources[key];
+            if(result[i]=="运行中")
+                row.Foreground=new SolidColorBrush(isDark?ProtocolTheme.XInputHi:ProtocolTheme.XInputDarkText);
+            else if(result[i].Contains("未") || result[i].Contains("无法") || result[i]=="缺失")
+                row.Foreground=new SolidColorBrush(isDark?ProtocolTheme.KeyboardHi:ProtocolTheme.KeyboardDarkText);
+            else
+                row.ClearValue(TextBlock.ForegroundProperty);
         }
     }
     void ComponentPanel(){

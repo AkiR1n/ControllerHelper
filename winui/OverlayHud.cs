@@ -26,8 +26,8 @@ internal sealed class OverlayHud : IDisposable
     const uint SwpNoMove = 0x0002;
     const uint SwpNoActivate = 0x0010;
     const uint SwpFrameChanged = 0x0020;
-    const int HudWidthDip = 290;
-    const int HudHeightDip = 54;
+    const int HudWidthDip = 304;
+    const int HudHeightDip = 62;
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     static extern nint GetWindowLongPtrW(nint hwnd, int index);
@@ -106,12 +106,15 @@ internal sealed class OverlayHud : IDisposable
         {
             FontSize = 13,
             FontWeight = FontWeights.SemiBold,
+            LineHeight = 18,
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 1
         };
         subtitleText = new TextBlock
         {
-            FontSize = 11,
+            FontSize = 11.5,
+            LineHeight = 16,
+            Padding = new Thickness(0, 0, 0, 1),
             Opacity = 0.78,
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 1
@@ -119,15 +122,15 @@ internal sealed class OverlayHud : IDisposable
 
         var labels = new StackPanel
         {
-            Spacing = 1,
+            Spacing = 2,
             VerticalAlignment = VerticalAlignment.Center,
             Children = { titleText, subtitleText }
         };
 
         var contentGrid = new Grid
         {
-            ColumnSpacing = 10,
-            Padding = new Thickness(12, 8, 14, 8),
+            ColumnSpacing = 11,
+            Padding = new Thickness(14, 9, 16, 9),
             VerticalAlignment = VerticalAlignment.Center
         };
         contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -139,7 +142,7 @@ internal sealed class OverlayHud : IDisposable
 
         bloomLayer = new Border
         {
-            CornerRadius = new CornerRadius(12),
+            CornerRadius = new CornerRadius(11),
             IsHitTestVisible = false
         };
 
