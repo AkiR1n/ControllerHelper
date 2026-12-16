@@ -199,7 +199,7 @@ public sealed partial class Dashboard
         HideLight();
         var p=Edited;
         motor=null;componentRows=null;diag=null;readings=null;managedState=null;
-        CheckUpdate=null;InstallUpdate=null;updateText=null;AutoUpdate=null;DebugExport=null;
+        CheckUpdate=null;InstallUpdate=null;updateText=null;AutoUpdate=null;UpdateChannel=null;DebugExport=null;
         LoginToggle=null;SilentToggle=null;AdminToggle=null;swatch=null;
         Array.Clear(BindingButtons);
         MappingTiles=null;MappingLayer=null;AxisView=null;
