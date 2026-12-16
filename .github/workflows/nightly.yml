@@ -2,13 +2,9 @@ name: Nightly Preview Build
 
 on:
   push:
-    branches:
-      - preview
-    paths:
-      - 'src/**'
-      - 'winui/**'
-      - 'installer/**'
-      - 'vendor/**'
+    branches: [main, preview]
+  release:
+    types: [published]
   schedule:
     # Daily at 02:00 UTC+8 (18:00 UTC)
     - cron: '0 18 * * *'
@@ -28,13 +24,80 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  sync:
+    if: github.event_name != 'release' || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    outputs:
+      head: ${{ steps.merge.outputs.head }}
+      build: ${{ steps.merge.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Merge main into preview without rewriting history
+        id: merge
+        shell: bash
+        env:
+          FORCE_BUILD: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin main preview --tags
+          main=$(git rev-parse origin/main)
+          preview=$(git rev-parse origin/preview)
+          git switch --detach "$preview"
+
+          # The web upload of 0.0.5 included all changes through PR #5.
+          # Record both parents only for that reviewed pair of histories.
+          if [[ "$preview" == 3413acbe6d7d44b48f028d44ccb277eedbf536ac ]] &&
+             git merge-base --is-ancestor 07337a3e4cec63e6049bc9a35220e5cc95cf990b "$main"; then
+            tree=$(git rev-parse '07337a3e4cec63e6049bc9a35220e5cc95cf990b^{tree}')
+            bridge=$(git commit-tree "$tree" -p "$preview" -p 07337a3e4cec63e6049bc9a35220e5cc95cf990b -m "Record preview changes already shipped in 0.0.5")
+            git switch --detach "$bridge"
+          fi
+          if ! git merge --no-edit "$main"; then
+            echo "::error::Resolve the main to preview merge before publishing."
+            git diff --name-only --diff-filter=U
+            exit 1
+          fi
+          head=$(git rev-parse HEAD)
+          git merge-base --is-ancestor "$main" "$head"
+          git merge-base --is-ancestor "$preview" "$head"
+          if [[ "$head" != "$preview" ]]; then
+            git push origin HEAD:refs/heads/preview
+          fi
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          echo "Synced preview $head with main $main" >> "$GITHUB_STEP_SUMMARY"
+
+          # A sync push made by GITHUB_TOKEN does not trigger another workflow.
+          # Compare the files packaged by Build.ps1, ignoring docs-only commits.
+          build=true
+          if [[ "$FORCE_BUILD" != true ]]; then
+            tags=$(git tag --merged HEAD --sort=-version:refname)
+            stable=$(grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' <<< "$tags" | head -1 || true)
+            last=$(grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+' <<< "$tags" | head -1 || true)
+            for tag in "$stable" "$last"; do
+              [[ -n "$tag" ]] || continue
+              if git diff --quiet "$tag" HEAD -- src winui installer vendor docs/GUIDE.zh-CN.md THIRD-PARTY.txt; then
+                echo "No build changes since $tag" >> "$GITHUB_STEP_SUMMARY"
+                build=false
+                break
+              fi
+            done
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
   nightly:
+    needs: sync
+    if: needs.sync.outputs.build == 'true'
     runs-on: windows-latest
     steps:
       - name: Checkout preview branch
         uses: actions/checkout@v4
         with:
-          ref: preview
+          ref: ${{ needs.sync.outputs.head }}
           fetch-depth: 0
 
       - name: Check whether new commits exist on preview
@@ -46,20 +109,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $head = (git rev-parse HEAD).Trim()
           $force = '${{ inputs.force }}' -eq 'true'
-          $eventName = '${{ github.event_name }}'
-
-          # Skip scheduled runs if HEAD already has a release tag
           $tagsAtHead = @(git tag --points-at HEAD | Where-Object { $_ -match '^v\d+\.\d+\.\d+(?:-preview\.\d+)?$' })
-          if (-not $force -and $eventName -eq 'schedule' -and $tagsAtHead.Count -gt 0) {
-            Write-Output "should_build=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            Write-Output "No new commits on preview since $($tagsAtHead -join ', '); skipping scheduled nightly."
-            exit 0
-          }
-
-          # Also skip push to preview if it only synced workflow files without code changes and already tagged
           if (-not $force -and $tagsAtHead.Count -gt 0) {
-            Write-Output "should_build=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            Write-Output "HEAD already tagged ($($tagsAtHead -join ', ')); skipping duplicate nightly."
+            "should_build=false" >> $env:GITHUB_OUTPUT
             exit 0
           }
 
@@ -149,17 +201,24 @@ jobs:
           $notes = @(
             "### Nightly Preview Build ($version)"
             ""
-            "基于 ``preview`` 分支（手动合入的 PR 集合）自动构建。可在软件「调试与支持 → 更新渠道」切换至「预览版（含正式版）」自动接收。"
+            "基于同步后的 ``preview`` 分支构建。在「软件设置 → 关于 → 更新渠道」选择「预览版（含正式版）」即可收到更新。"
             ""
             "#### 包含提交"
             $commits
           ) -join "`n"
 
+          git fetch origin main preview
+          if ($LASTEXITCODE -ne 0) { throw "Failed to refresh branch heads" }
+          git merge-base --is-ancestor origin/main $head
+          if ($LASTEXITCODE -ne 0 -or (git rev-parse origin/preview) -ne $head) {
+            throw "Branches changed during build. Skipping stale preview."
+          }
           gh release create $tag $setup --target $head --title "ControllerHelper $version (Nightly)" --prerelease --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw "Preview publication failed" }
 
           # Keep only the 5 most recent preview releases
-          $preReleases = gh release list --limit 50 --json tagName,isPrerelease,createdAt | ConvertFrom-Json |
-            Where-Object { $_.isPrerelease -and $_.tagName -match '^v\d+\.\d+\.\d+-preview\.\d+$' } |
+          $preReleases = gh release list --limit 50 --json tagName,isPrerelease,createdAt,name | ConvertFrom-Json |
+            Where-Object { $_.isPrerelease -and $_.name -like '* (Nightly)' -and $_.tagName -match '^v\d+\.\d+\.\d+-preview\.\d+$' } |
             Sort-Object createdAt -Descending
           if ($preReleases.Count -gt 5) {
             foreach ($old in ($preReleases | Select-Object -Skip 5)) {
