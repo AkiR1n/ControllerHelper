@@ -1,0 +1,45 @@
+name: CI Build & Test
+
+on:
+  pull_request:
+    branches:
+      - main
+      - preview
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore NuGet packages
+        shell: pwsh
+        run: dotnet restore winui --locked-mode
+
+      - name: Publish Release build
+        shell: pwsh
+        run: dotnet publish winui -c Release -o ci-release --no-restore
+
+      - name: Run synthetic core tests (--test)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $p = Start-Process -FilePath ".\ci-release\ControllerHelper.exe" -ArgumentList "--test" -WorkingDirectory ".\ci-release" -Wait -PassThru
+          if (Test-Path ".\ci-release\test-results.txt") {
+            Get-Content ".\ci-release\test-results.txt"
+          }
+          if ($p.ExitCode -ne 0) {
+            throw "--test failed with exit code $($p.ExitCode)"
+          }
