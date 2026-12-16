@@ -41,6 +41,15 @@ public sealed partial class Dashboard
     internal PageComboBox? TriggerScope;
     internal PageComboBox[] EffectMode=new PageComboBox[2];
     DispatcherQueueTimer? triggerDebounce;
+    Action? pendingTriggerCommit;
+    internal void FlushPendingTriggerCommit()
+    {
+        if (pendingTriggerCommit == null) return;
+        triggerDebounce?.Stop();
+        var commit = pendingTriggerCommit;
+        pendingTriggerCommit = null;
+        commit();
+    }
 
     // Inline controller rumble & speaker test bar embedded inside Feedback & Audio (replaces standalone empty tab).
     void AddInlineTestBar(Panel host){
@@ -124,7 +133,7 @@ public sealed partial class Dashboard
             var pair=new TriggerPair(global?enableFlag:anyStyle,values[0],right){Synchronized=sync.IsOn};
             try{
                 if(global)app.SetTriggers(pair);
-                else{profile.TriggerEffects=pair;app.Change();}
+                else{profile.Resistance=0;profile.TriggerEffects=pair;app.Change();}
                 initial=pair;
                 AxisView?.Refresh();
                 state.Text=pair.Enabled?(!global && app.Triggers.Enabled?"已保存（全局覆盖中）":"已实时写入手柄"):"已关闭";
@@ -136,11 +145,12 @@ public sealed partial class Dashboard
 
         void ScheduleCommit(){
             state.Text="正在写入手柄…";
+            pendingTriggerCommit=()=>Commit(enabled?.IsOn??true);
             triggerDebounce?.Stop();
             triggerDebounce=DispatcherQueue.CreateTimer();
             triggerDebounce.Interval=TimeSpan.FromMilliseconds(220);
             triggerDebounce.IsRepeating=false;
-            triggerDebounce.Tick+=(_,_)=>Commit(enabled?.IsOn??true);
+            triggerDebounce.Tick+=(_,_)=>FlushPendingTriggerCommit();
             triggerDebounce.Start();
         }
 
@@ -148,6 +158,8 @@ public sealed partial class Dashboard
         if(enabled!=null)enabled.Toggled+=(_,_)=>{
             Visible();
             if(restoring)return;
+            pendingTriggerCommit=null;
+            triggerDebounce?.Stop();
             Commit(enabled.IsOn);
         };
         Visible();

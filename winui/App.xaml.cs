@@ -50,13 +50,14 @@ public partial class App : Application
     internal Profile? active;
     internal bool Paused, Busy, Manage;
     internal bool PreviewingProfile { get; private set; }
+    Profile? radialTarget;
 
     internal void TogglePreviewProfile()
     {
         PreviewingProfile = !PreviewingProfile;
         Apply(true);
         RefreshViews();
-        if (PreviewingProfile) NotifyHud($"正在试玩「{Edited.Title}」", $"{ProtocolTheme.OutputFullName(Edited.Mode)} · 收起面板自动恢复");
+        if (PreviewingProfile) NotifyHud($"正在试玩「{Edited.Title}」", $"{ProtocolTheme.OutputFullName(Edited.Mode)} · 收起面板或切游戏自动恢复");
     }
 
     internal void SetManage(bool value)
@@ -335,7 +336,7 @@ public partial class App : Application
         var r = new RadialOverlay(dark, Look.Glass);
         r.ModeChosen += mode =>
         {
-            var target = active ?? Edited;
+            var target = radialTarget ?? active ?? Edited;
             if (Paused) Paused = false;
             target.Mode = mode;
             Change();
@@ -345,7 +346,7 @@ public partial class App : Application
         };
         r.IntensityChanged += val =>
         {
-            var target = active ?? Edited;
+            var target = radialTarget ?? active ?? Edited;
             if (target.Mode == OutputMode.Direct) target.Speaker = val;
             else target.Rumble = val;
             Change();
@@ -353,38 +354,43 @@ public partial class App : Application
         r.PauseToggled += () => TogglePause();
         r.MicToggled += () =>
         {
-            var target = active ?? Edited;
+            var target = radialTarget ?? active ?? Edited;
             target.MuteMic = !target.MuteMic;
             Change();
             NotifyHud(target.MuteMic ? "手柄麦克风已静音" : "手柄麦克风已开启", target.Title);
         };
         r.HidHideToggled += () =>
         {
-            if (!Manage && !Testing && !Takeover.Available())
+            if (Manage)
             {
-                NotifyHud("未检测到 HidHide", "请先在驱动与接管中安装 HidHide");
+                SetManage(false);
+                NotifyHud("HidHide 全局接管已关闭", "已撤销实体手柄隐藏规则");
                 return;
             }
-            SetManage(!Manage);
-            NotifyHud(Manage ? "HidHide 全局接管已开启" : "HidHide 全局接管已关闭", "");
+            // Opening global HidHide takeover modifies system driver rules; require explicit confirmation in Diagnostics.
+            r.Close();
+            ShowFull(diag: true);
+            NotifyHud("请在「驱动与接管」中确认开启", "开启 HidHide 全局接管需要一次确认");
         };
         r.HapticTestRequested += async () =>
         {
-            var target = active ?? Edited;
+            var target = radialTarget ?? active ?? Edited;
             if (target.Mode == OutputMode.Direct)
             {
                 string msg = await Task.Run(AudioGuard.PlayQuadHapticsTest);
                 NotifyHud("4 声道触觉测试", msg);
             }
-            else if (engine?.Current is { Virtual: true, Raw: not null } && !Paused)
+            else if (engine is { Current: { Virtual: true, Raw: not null } } eng && !Paused)
             {
-                engine.TestRumble(0x6565);
+                eng.TestRumble(0x6565);
                 NotifyHud($"震动测试 · {target.Rumble}%", "双侧马达 0.35 秒");
             }
         };
         r.Closed += () =>
         {
+            radialTarget = null;
             if (engine != null) engine.RadialOpen = false;
+            Apply();
         };
         return r;
     }
@@ -395,11 +401,13 @@ public partial class App : Application
         if (radial.IsOpen)
         {
             radial.Close();
+            radialTarget = null;
             if (engine != null) engine.RadialOpen = false;
             return;
         }
         var s = engine?.Current ?? (Testing ? Demo : new Status());
-        var target = active ?? Edited;
+        // Lock the target profile BEFORE taking foreground focus so foreground-only game profiles do not fall back to global!
+        var target = radialTarget = active ?? Edited;
         bool waiting = !Paused && !s.Released && (s.Raw == null || s.Mode == OutputMode.Direct);
         int intensity = target.Mode == OutputMode.Direct ? (target.Speaker < 0 ? 100 : target.Speaker) : target.Rumble;
         if (engine != null) engine.RadialOpen = true;
@@ -427,7 +435,7 @@ public partial class App : Application
     internal void ShowQuick()
     {
         if (Busy) return;
-        if (!quickWindow.AppWindow.IsVisible) Shell.Place(quickWindow, 372, 488, true, Testing);
+        if (!quickWindow.AppWindow.IsVisible) Shell.Place(quickWindow, 374, 520, true, Testing);
         nextInfo = 0;
         Reveal(quickWindow, quickView);
         OfferPermission(quickView, quickWindow);
@@ -624,6 +632,20 @@ public partial class App : Application
 
     void Apply(bool force = false)
     {
+        // Keep the locked game profile active while our radial wheel temporarily owns focus.
+        if (radial?.IsOpen == true && radialTarget != null && Config.Profiles.Contains(radialTarget))
+        {
+            if (force && engine != null) engine.Desired = radialTarget.Effective(Manage, Paused, Triggers);
+            active = radialTarget;
+            return;
+        }
+        // Automatically end preview override if the user switches to a different bound game.
+        if (PreviewingProfile && !string.IsNullOrEmpty(focused))
+        {
+            var fgMatch = Config.Match(focused);
+            if (fgMatch != Config.Profiles[0] && fgMatch != Edited)
+                PreviewingProfile = false;
+        }
         var p = PreviewingProfile && fullWindow.AppWindow.IsVisible
             ? Edited
             : Config.Resolve(focused, active, RunningPath);
@@ -793,7 +815,7 @@ public partial class App : Application
         if (history) preview?.Drain();
         if (wheelOpen && radial != null)
         {
-            var target = active ?? Edited;
+            var target = radialTarget ?? active ?? Edited;
             bool waiting = !Paused && !s.Released && (s.Raw == null || s.Mode == OutputMode.Direct);
             int intensity = target.Mode == OutputMode.Direct ? (target.Speaker < 0 ? 100 : target.Speaker) : target.Rumble;
             radial.SyncState(s.Model, target.Mode, target.Title, Paused, waiting, target.MuteMic, Manage, intensity);

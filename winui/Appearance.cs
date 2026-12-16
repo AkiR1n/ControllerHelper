@@ -125,7 +125,7 @@ public partial class App
             PictureError="背景图无法读取，请重新选择";
             if(!Testing)Log.Write(e.Message);
         }
-        if(full!=null && full.Tab==5)full.BuildEditor();
+        if(full!=null && full.Tab==6)full.BuildEditor();
     }
     internal async Task BlurPicture(bool delay){
         int ticket=++generation;

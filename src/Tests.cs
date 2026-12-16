@@ -334,11 +334,11 @@ static class Tests
                 bool frontSilent=true;
                 int peakL1=0,peakR1=0,peakL2=0,peakR2=0;
                 for(int i=0;i<quadFrames;i++){
-                    int off=i*8;
-                    short fl=System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(quadPcm.AsSpan(off,2));
-                    short fr=System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(quadPcm.AsSpan(off+2,2));
-                    short bl=System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(quadPcm.AsSpan(off+4,2));
-                    short br=System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(quadPcm.AsSpan(off+6,2));
+                    int pcmOff=i*8;
+                    short fl=System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(quadPcm.AsSpan(pcmOff,2));
+                    short fr=System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(quadPcm.AsSpan(pcmOff+2,2));
+                    short bl=System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(quadPcm.AsSpan(pcmOff+4,2));
+                    short br=System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(quadPcm.AsSpan(pcmOff+6,2));
                     if(fl!=0 || fr!=0)frontSilent=false;
                     int al=Math.Abs((int)bl),ar=Math.Abs((int)br);
                     if(i<halfFrames){if(al>peakL1)peakL1=al;if(ar>peakR1)peakR1=ar;}

@@ -60,6 +60,7 @@ internal sealed class QuickFlyout : UserControl
     internal readonly InfoBar Notice;
 
     // Mode-Adaptive Bottom Cards
+    readonly Border dockBorder;
     readonly Border virtualCard;
     internal readonly PageSlider RumbleSlider;
     readonly TextBlock rumbleVal;
@@ -209,7 +210,7 @@ internal sealed class QuickFlyout : UserControl
         dragHeader.Children.Add(topRight);
         dragHeader.PointerPressed += (_, e) =>
         {
-            if (e.OriginalSource == dragHeader && e.GetCurrentPoint(dragHeader).Properties.IsLeftButtonPressed)
+            if (ReferenceEquals(e.OriginalSource, dragHeader) && e.GetCurrentPoint(dragHeader).Properties.IsLeftButtonPressed)
             {
                 Shell.ReleaseCapture();
                 Shell.SendMessage(App.Handle(window), 0xA1, 2, 0);
@@ -321,12 +322,11 @@ internal sealed class QuickFlyout : UserControl
             Grid.SetColumn(btn, i);
             dockGrid.Children.Add(btn);
         }
-        var dockBorder = new Border
+        dockBorder = new Border
         {
             Padding = new Thickness(6, 4, 6, 4),
             CornerRadius = new CornerRadius(18),
             BorderThickness = new Thickness(1),
-            Tag = "glass-card",
             Child = dockGrid
         };
 
@@ -571,14 +571,25 @@ internal sealed class QuickFlyout : UserControl
             Children = { radialBtn, logBtn, settingsBtn, moreBtn }
         });
 
-        var bodyStack = new StackPanel
+        var scrollBody = new StackPanel
         {
             Spacing = 10,
-            Padding = new Thickness(16, 14, 16, 12),
-            Children = { dragHeader, orbStage, dockBorder, bindBanner, Notice, virtualCard, directCard, keyboardCard, footer }
+            Children = { dragHeader, orbStage, dockBorder, bindBanner, Notice, virtualCard, directCard, keyboardCard }
         };
+        var scroller = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            Content = scrollBody
+        };
+        var frameLayout = new Grid { RowSpacing = 8, Padding = new Thickness(16, 14, 16, 12) };
+        frameLayout.RowDefinitions.Add(new RowDefinition());
+        frameLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        frameLayout.Children.Add(scroller);
+        Grid.SetRow(footer, 1);
+        frameLayout.Children.Add(footer);
 
-        rootGrid = new Grid { Children = { bloomLayer, bodyStack } };
+        rootGrid = new Grid { Children = { bloomLayer, frameLayout } };
         shellBorder = new Border
         {
             CornerRadius = new CornerRadius(18),
@@ -683,9 +694,9 @@ internal sealed class QuickFlyout : UserControl
         {
             await RunQuadHapticTestAsync();
         }
-        else if (app.engine?.Current is { Virtual: true, Raw: not null } && !app.Paused)
+        else if (app.engine is { Current: { Virtual: true, Raw: not null } } eng && !app.Paused)
         {
-            app.engine.TestRumble(0x6565);
+            eng.TestRumble(0x6565);
             Orb.TriggerRumbleShake(260);
         }
     }
@@ -798,15 +809,9 @@ internal sealed class QuickFlyout : UserControl
         virtualCard.Background = directCard.Background = keyboardCard.Background = cardFill;
         virtualCard.BorderBrush = directCard.BorderBrush = keyboardCard.BorderBrush = spec;
 
-        if (Content is Border b && b.Child is Grid g && g.Children.Count > 1 && g.Children[1] is StackPanel sp)
-        {
-            foreach (var child in sp.Children)
-                if (child is Border { Tag: "glass-card" } card)
-                {
-                    card.Background = cardFill;
-                    card.BorderBrush = spec;
-                }
-        }
+        dockBorder.Background = cardFill;
+        dockBorder.BorderBrush = spec;
+        lastVisualKey = default;
 
         bindBanner.Background = new SolidColorBrush(dark
             ? Color.FromArgb(62, 40, 130, 237)
@@ -859,6 +864,8 @@ internal sealed class QuickFlyout : UserControl
         syncing = false;
     }
 
+    (string Model, OutputMode Mode, bool Paused, bool Waiting, bool Direct, bool Dark, GlassLevel Glass)? lastVisualKey;
+
     internal void Render(Status s, string warning)
     {
         var p = Edited;
@@ -874,37 +881,41 @@ internal sealed class QuickFlyout : UserControl
         bool chg = !paused && s.Raw is Frame rf2 && rf2.Charging;
         Orb.Update(model, p.Mode, paused, waiting && !isDirect, isDirect, bat, chg, !paused && p.Virtual && (s.Managed || app.Manage), dark);
 
-        var inColor = ProtocolTheme.InputColor(model, paused, waiting && !isDirect);
-        var outColor = ProtocolTheme.OutputColor(p.Mode, model, paused, waiting && !isDirect);
-        bloomLayer.Background = GlassBackdrop.AmbientBloom(inColor, outColor, dark, paused || (waiting && !isDirect));
-        profileDot.Background = new SolidColorBrush(outColor);
-
-        // Update 6-orb dock colors & selection
-        for (int i = 0; i < ProtocolTheme.AllModes.Length; i++)
+        var visualKey = (model, p.Mode, paused, waiting && !isDirect, isDirect, dark, glassLevel);
+        if (lastVisualKey != visualKey)
         {
-            var m = ProtocolTheme.AllModes[i];
-            bool selected = !paused && p.Mode == m;
-            var c = m == OutputMode.Direct ? ProtocolTheme.InputColor(model, false, false) : ProtocolTheme.OutputColor(m, model, false, false);
-            var dot = modeDots[i];
-            if (m == OutputMode.Direct)
+            lastVisualKey = visualKey;
+            var inColor = ProtocolTheme.InputColor(model, paused, waiting && !isDirect);
+            var outColor = ProtocolTheme.OutputColor(p.Mode, model, paused, waiting && !isDirect);
+            bloomLayer.Background = GlassBackdrop.AmbientBloom(inColor, outColor, dark, paused || (waiting && !isDirect));
+            profileDot.Background = new SolidColorBrush(outColor);
+
+            for (int i = 0; i < ProtocolTheme.AllModes.Length; i++)
             {
-                dot.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-                dot.BorderBrush = new SolidColorBrush(c);
-                dot.BorderThickness = new Thickness(3);
+                var m = ProtocolTheme.AllModes[i];
+                bool selected = !paused && p.Mode == m;
+                var c = m == OutputMode.Direct ? ProtocolTheme.InputColor(model, false, false) : ProtocolTheme.OutputColor(m, model, false, false);
+                var dot = modeDots[i];
+                if (m == OutputMode.Direct)
+                {
+                    dot.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                    dot.BorderBrush = new SolidColorBrush(c);
+                    dot.BorderThickness = new Thickness(3);
+                }
+                else
+                {
+                    dot.Background = new SolidColorBrush(c);
+                    dot.BorderThickness = new Thickness(0);
+                }
+                modeButtons[i].Background = selected
+                    ? new SolidColorBrush(ProtocolTheme.WithAlpha(c, dark ? (byte)54 : (byte)42))
+                    : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                modeButtons[i].BorderBrush = selected
+                    ? new SolidColorBrush(ProtocolTheme.WithAlpha(c, 165))
+                    : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                modeLabels[i].Opacity = selected ? 1.0 : 0.72;
+                modeLabels[i].FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
             }
-            else
-            {
-                dot.Background = new SolidColorBrush(c);
-                dot.BorderThickness = new Thickness(0);
-            }
-            modeButtons[i].Background = selected
-                ? new SolidColorBrush(ProtocolTheme.WithAlpha(c, dark ? (byte)54 : (byte)42))
-                : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-            modeButtons[i].BorderBrush = selected
-                ? new SolidColorBrush(ProtocolTheme.WithAlpha(c, 165))
-                : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-            modeLabels[i].Opacity = selected ? 1.0 : 0.72;
-            modeLabels[i].FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
         }
 
         // Hardware & Shield Pills

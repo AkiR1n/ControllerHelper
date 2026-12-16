@@ -632,6 +632,7 @@ public sealed partial class Dashboard
     internal void BuildEditor()
     {
         if (!editor) return;
+        FlushPendingTriggerCommit();
         if (!window.AppWindow.IsVisible)
         {
             EditorPending = true;

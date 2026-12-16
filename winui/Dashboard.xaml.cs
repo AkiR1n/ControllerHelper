@@ -131,9 +131,9 @@ public sealed partial class Dashboard : UserControl
                 string msg = await Task.Run(AudioGuard.PlayQuadHapticsTest);
                 app.NotifyHud("4 声道触觉测试", msg);
             }
-            else if (app.engine?.Current is { Virtual: true, Raw: not null } && !app.Paused)
+            else if (app.engine is { Current: { Virtual: true, Raw: not null } } eng && !app.Paused)
             {
-                app.engine.TestRumble(0x6565);
+                eng.TestRumble(0x6565);
                 LiveOrb.TriggerRumbleShake(240);
             }
         };
@@ -492,7 +492,7 @@ public sealed partial class Dashboard : UserControl
 
             // App Icon
             var iconImg = idx > 0 ? ExeIcon.Get(p.Exe, large: false) : null;
-            UIElement iconEl = iconImg != null
+            FrameworkElement iconEl = iconImg != null
                 ? new Image { Source = iconImg, Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Center }
                 : new FontIcon { Glyph = idx == 0 ? "\uE774" : "\uE7FC", FontSize = 14, Opacity = 0.82, VerticalAlignment = VerticalAlignment.Center };
 
@@ -654,6 +654,7 @@ public sealed partial class Dashboard : UserControl
     string? lastFocus, lastState;
     string footerState = "", footerProfile = "";
     int lastPressedBits;
+    (Color In, Color Out, bool Dark, bool Muted, bool HasPhoto)? lastBloomKey;
 
     internal void Render(Status s, string warning)
     {
@@ -677,9 +678,14 @@ public sealed partial class Dashboard : UserControl
         bool waiting = !app.Paused && !s.Released && (s.Raw == null || s.Mode == OutputMode.Direct);
         var inColor = ProtocolTheme.InputColor(s.Model, app.Paused, waiting);
         var outColor = ProtocolTheme.OutputColor(s.Released ? OutputMode.Direct : s.Mode, s.Model, app.Paused, waiting);
-        BloomLayer.Background = app.BackgroundPhoto == null
-            ? GlassBackdrop.AmbientBloom(inColor, outColor, isDark, app.Paused || waiting)
-            : null;
+        var bloomKey = (inColor, outColor, isDark, app.Paused || waiting, app.BackgroundPhoto != null);
+        if (lastBloomKey != bloomKey)
+        {
+            lastBloomKey = bloomKey;
+            BloomLayer.Background = app.BackgroundPhoto == null
+                ? GlassBackdrop.AmbientBloom(inColor, outColor, isDark, app.Paused || waiting)
+                : null;
+        }
 
         Model.Text = app.Paused ? "已暂停" : s.Released ? (string.IsNullOrEmpty(s.Model) ? "原生直连" : s.Model) : s.Model == "" ? "等待手柄" : s.Model;
         string current = app.Paused ? "已暂停" : s.Released ? "原生直连" : s.Raw == null ? "未连接" :
