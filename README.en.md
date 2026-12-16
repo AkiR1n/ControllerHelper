@@ -4,7 +4,7 @@
 
 # ControllerHelper
 
-**Play Xbox-only PC games with your DualSense or DualSense Edge.**
+I only had a PS5 controller, and a few PC games I wanted to play only recognized Xbox controllers. I wrote ControllerHelper so I could use my DualSense in those games. It also works with the DualSense Edge.
 
 Windows 11 x64　·　USB / Bluetooth　·　WinUI 3
 
@@ -16,28 +16,29 @@ Windows 11 x64　·　USB / Bluetooth　·　WinUI 3
 
 </div>
 
-## Connect and play
+## Getting started
 
-<img src="docs/images/compact.png" align="right" width="34%" alt="Quick panel showing Xbox connected, Direct and Pause">
+<img src="docs/images/compact.png" align="right" width="34%" alt="Quick panel showing Xbox connected">
 
-1. Run the [Windows x64 installer](https://github.com/ExusiaiSkraCovenant/ControllerHelper/releases/latest). Open the quick panel from the system tray.
-2. Connect your DualSense or DualSense Edge via USB or Bluetooth. New installations default to Xbox 360 emulation (XInput). No game binding is required.
-3. When you see **Xbox 已连接** (Xbox connected), launch the game. For A, B, X and Y prompts, press **×, ○, □ and △** respectively.
+Open the quick panel from the system tray and connect your controller over USB or Bluetooth. Once you see **Xbox 已连接** (Xbox connected), start the game. A fresh install emulates an Xbox 360 controller through XInput. You can leave the default profile alone.
 
-Select **直连** for games with native support. If inputs register twice, check Steam Input and other mappers. Upgrades keep existing profiles. The app UI is in Simplified Chinese.
+| In-game prompt | A | B | X | Y |
+| --- | --- | --- | --- | --- |
+| PS5 button | × | ○ | □ | △ |
+
+For games with native DualSense support, choose **直连** (Direct). If one press moves the cursor twice, check whether Steam Input or another mapper is also active. The app UI is in Simplified Chinese.
 
 <br clear="right">
 
-## One profile per game
+## Switching profiles when a game starts
 
-Click **绑定游戏** and choose the game executable. Switch profiles automatically on launch or only while the game has focus. Use the pencil beside the profile title in the full panel to rename it. Clear the name to restore the default.
+Say most of your games need XInput, but one supports adaptive triggers natively. Keep Xbox as your default, click **绑定游戏** (Bind game), select that game's `.exe` and choose **直连**. ControllerHelper switches to Direct when the game starts and back to Xbox when it closes.
 
-| Goal | Control |
-| :--- | :--- |
-| Let a game use the physical controller | **直连 / Direct** releases the controller and stops mapping. Use `Ctrl + Alt + F12` (customizable) to pause or resume all profiles. |
-| Remap buttons | **按键映射 / Mapping** supports single presses, holds and chords. Find DS4, DS5, DSE and keyboard output under **其他** in the full panel. |
-| Tune sticks and triggers | **摇杆与扳机 / Sticks & triggers** adjusts dead zones, response curves and trigger travel. Link L2 and R2 or set constant, progressive or pulsing resistance independently. |
-| Move the pointer | **体感与触控 / Motion & touch** adjusts glide after lifting a finger. Touch again to stop. Route motion to the mouse or right stick. |
+If several entries look like `Game.exe`, use the pencil beside the profile title in the full panel to give each one a name.
+
+## Remapping and tuning
+
+In **按键映射** (Mapping), click the output icon to remap a button, hold or chord. Under **体感与触控** (Motion & touch), you can use the touchpad as a mouse or map the gyro to the right stick. DS4, DS5, DSE and keyboard output are under **其他** (Other) in the full panel.
 
 <table>
 <tr><td width="50%"><img src="docs/images/log.png" alt="Input, output and submission time"></td><td width="50%"><img src="docs/images/triggers.png" alt="Linked adaptive triggers"></td></tr>
@@ -61,13 +62,13 @@ Runtimes are bundled. If you see the controller model but output is unavailable,
 
 <img align="right" width="40%" src="docs/images/updates.png" alt="Startup options and global shortcuts in General">
 
-Select the gear at the bottom left to open **通用 / General**. Select it again to return to your profile. Customize global shortcuts, launch at sign-in, start silently in the tray, and manage permissions here.
+Click the gear in the lower left and open **通用** (General) to change shortcuts or start the app at sign-in. The default shortcut to pause and resume is `Ctrl + Alt + F12`.
 
-Open **关于** (About) for update checks, update channel and automatic update settings, release notes, and support. Startup checks are on by default. Automatic installation is opt-in. Preview includes both prereleases and stable builds. Each round allows at most three requests and stops on timeout.
+In **关于** (About), you can check for updates or join the preview channel. The app checks at startup by default and asks before installing unless you enable automatic updates.
 
-Click **复制环境信息** to copy an environment summary for a [new issue](https://github.com/ExusiaiSkraCovenant/ControllerHelper/issues/new). Include steps and expected results. Review any locally exported debug ZIP before sharing: it may include logs and key events.
+When [reporting a bug](https://github.com/ExusiaiSkraCovenant/ControllerHelper/issues/new), use **复制环境信息** to copy your system details. Include the game title and steps to reproduce the issue. Check any diagnostic ZIP before posting it publicly. It may contain logs and button presses.
 
-Screenshots use simulated data. No personal profiles or logs are bundled.
+Screenshots use simulated input. No personal profiles or logs are bundled.
 
 <br clear="right">
 

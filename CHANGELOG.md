@@ -2,32 +2,32 @@
 
 ## 0.0.5
 
-### 接上 PS 手柄就能玩
+第一次装，连上 PS5 手柄后，等快捷面板显示「Xbox 已连接」就能进游戏了。默认模拟 Xbox 360 手柄，不用先绑定游戏。游戏本身支持 DualSense 的话，点「直连」就行。
 
-- 首次使用默认输出 Xbox 360 手柄（XInput）。快捷面板可切换 Xbox 和直连、暂停转换、调节震动和绑定游戏。其他输出模式保留在完整面板的「其他」菜单。
-- 实体手柄连接与虚拟输出分开显示。看到「Xbox 已连接」后再启动游戏。转换未就绪时，驱动提示就在输出选项旁边。
-- 新方案的 PS / Guide 键默认不呼出任何功能。普通转换默认使用标准权限，安装驱动时 Windows 仍可能请求管理员确认。
+从旧版升级，原来的方案、游戏绑定和 PS 键设置都会保留。0.0.4 的更新入口还在「调试与支持」，升到这版后移到了「关于」。
 
-### 方案和界面
+### 这次改了什么
 
-- 点完整面板标题旁的铅笔可重命名全局或游戏方案。留空保存可恢复默认名称，绑定和按键映射保持不变。
-- 新的应用和托盘图标可以区分输入设备、输出模式、暂停和等待状态。感谢 [@AkiR1n 的图标贡献](https://github.com/ExusiaiSkraCovenant/ControllerHelper/pull/5)。
-- 设置页独占内容区，按 Alt + ← 或再次点齿轮返回。更新渠道、自动更新和反馈入口集中在「关于」。
-- 仅显示快捷面板时停止记录按键。完整面板的日志随窗口高度调整行数，悬停高亮改为带留白的圆角背景。
+- 方案能改名了。点完整面板标题旁的铅笔就能改，留空保存会恢复原名。
+- 快捷面板只留了 Xbox 和直连两种输出。DS4、DS5、DSE 和键盘移到了完整面板的「其他」里。
+- 新方案按 PS 键默认不会弹出任何窗口。需要呼出 Game Bar 的话，可以在「按键映射」里改。
+- 现在能分清「手柄已连上电脑」和「Xbox 转换已就绪」了。托盘图标也会跟着手柄和输出模式变化。感谢 [@AkiR1n](https://github.com/ExusiaiSkraCovenant/ControllerHelper/pull/5) 画的新图标。
+- 只开快捷面板时不记录按键。完整面板的日志会随窗口高度调整行数，鼠标移上去时，底色和文字之间也留了些空隙。
 
-### 连接与稳定性
+### 修复
 
-- 修复部分 Windows 11 系统打开 Xbox Game Bar 后 XInput 断开的问题。覆盖层接管输入期间，可从同一只实体手柄继续读取报告。
-- 调整鼠标跟随光效的控件定位方式，移除一次崩溃涉及的 WinUI 查询路径。安装器会通知 Windows 刷新程序和快捷方式图标。
-
-**升级**　0.0.4 用户可在「软件设置 → 调试与支持」检查更新，也可以直接运行下方安装包。已有方案、绑定和 PS 键选择会保留。0.0.5 预览版用户也可以升级到本次正式版。
+- 部分 Windows 11 电脑打开 Game Bar 后，虚拟 Xbox 手柄会断开。现在这段时间会继续从同一只手柄读取输入。
+- 调整了鼠标跟随光效的计算方式，移除了上次崩溃时调用的 WinUI 查询。安装后也会通知 Windows 刷新图标。
 
 ### English
 
-- New installations default to Xbox 360 emulation. Connect a DualSense or DualSense Edge and wait for **Xbox 已连接** before starting the game. Standard use no longer prompts for elevation. New profiles leave PS / Guide unassigned.
-- Switch between Xbox and Direct in the quick panel. The full panel keeps the other output modes and lets you rename profiles without changing bindings. Clear a name to reset it.
-- Physical input and virtual output now have separate indicators. Updated tray icons show the current device and mode. Settings have a dedicated view, with updates and support under About.
-- The quick panel alone no longer records button events. The full panel log adapts to the available height and has a padded, rounded hover highlight.
-- Fixed XInput disconnects when Xbox Game Bar takes over input on affected Windows 11 systems. Reworked pointer highlighting after a WinUI crash and added icon refresh notifications during setup.
+On a fresh install, connect your PS5 controller and wait for **Xbox 已连接** in the tray panel. You're ready to play. For games with native DualSense support, choose **直连** (Direct).
 
-**Upgrading**　Use Check for updates or run the installer. Existing profiles, bindings and PS button preferences are preserved. This stable build supersedes the 0.0.5 previews.
+Upgrading keeps your profiles, game bindings and PS button settings. In 0.0.4, check for updates under **调试与支持**. In 0.0.5, updates have moved to **关于** (About).
+
+- Click the pencil next to a profile name to rename it. Clear the field and save to restore the original name.
+- The quick panel now offers Xbox and Direct. You'll find DS4, DS5, DSE and keyboard output under **其他** in the full panel.
+- The PS button no longer opens anything by default in new profiles. You can still assign it to Game Bar.
+- The panel shows when Windows sees the controller and when Xbox output is ready. Thanks to [@AkiR1n](https://github.com/ExusiaiSkraCovenant/ControllerHelper/pull/5) for the new tray icons.
+- The quick panel alone no longer logs button presses. The full panel log fits the available space.
+- Fixed a disconnect when opening Game Bar on some Windows 11 systems. Also changed how the hover effect works after a WinUI crash and added an icon refresh during setup.
