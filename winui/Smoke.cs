@@ -97,7 +97,10 @@ public partial class App
         ShowFull(); Tick();
         await Task.Delay(300);
         Check(full.IsLoaded && !quickWindow.AppWindow.IsVisible && logging, "full workbench with input recording");
-        Check(!full.EditorPending && full.MappingTiles != null, "materialize visible editor");
+        Check(!full.EditorPending && full.Page.Children.Count > 0, "materialize visible direct editor");
+        Mode(OutputMode.XInput);
+        await Task.Delay(120);
+        Check(full.MappingTiles != null, "materialize mapping tiles in XInput mode");
 
         // ---- General Options, 5-Slot Shortcuts & Press-to-Record Dialog ----
         Check(!StartAtLogin && !General.Silent && !StartInTray("--login", false, false) &&
@@ -189,12 +192,14 @@ public partial class App
             // Direct mode -> Mode-Adaptive 4ch Guard page
             Mode(OutputMode.Direct); Save();
             full.Render(new Status("DualSense Edge", "直连") { Released = true, ProbedConnected = true }, "");
-            quickView.Render(new Status("DualSense Edge", "直连") { Released = true, ProbedConnected = true }, "");
             Check(full.Tabs.Visibility == Visibility.Collapsed && full.Page.Children.Count > 0, "direct mode collapses to 4ch guard page");
             await Capture(full, "workbench-direct" + (isDark ? "-dark" : ""));
+            ShowQuick();
+            quickView.Render(new Status("DualSense Edge", "直连") { Released = true, ProbedConnected = true }, "");
             await Capture(quickView, "quick-direct" + (isDark ? "-dark" : ""));
 
             // Settings tabs
+            ShowFull();
             full.Navigate(7); await Capture(full, "settings-general" + (isDark ? "-dark" : ""));
             full.Navigate(4); await Capture(full, "settings-drivers" + (isDark ? "-dark" : ""));
             full.Navigate(6); await Capture(full, "settings-about" + (isDark ? "-dark" : ""));
