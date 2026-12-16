@@ -1,0 +1,88 @@
+name: Build & Release Installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to attach installer (leave empty to use v<Version> from csproj)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-installer:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore NuGet packages
+        shell: pwsh
+        run: dotnet restore winui --locked-mode
+
+      - name: Download NSIS 3.13 and official signed drivers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path work -Force | Out-Null
+
+          curl.exe -fL --retry 3 -o work\nsis-tool.3.13.0.zip https://api.nuget.org/v3-flatcontainer/nsis-tool/3.13.0/nsis-tool.3.13.0.nupkg
+          Expand-Archive -LiteralPath work\nsis-tool.3.13.0.zip -DestinationPath work\nsis-3.13 -Force
+          Remove-Item work\nsis-tool.3.13.0.zip -Force
+
+          curl.exe -fL --retry 3 -o work\ViGEmBus_1.22.0_x64_x86_arm64.exe https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe
+          curl.exe -fL --retry 3 -o work\HidHide_1.5.230_x64.exe https://github.com/nefarius/HidHide/releases/download/v1.5.230.0/HidHide_1.5.230_x64.exe
+
+      - name: Build Setup.exe
+        id: build
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\installer\Build.ps1
+          $projectXml = [xml](Get-Content -LiteralPath winui\ControllerHelper.csproj -Raw)
+          $version = $projectXml.Project.PropertyGroup.Version
+          $setup = "ControllerHelper-$version-Setup.exe"
+          if (!(Test-Path -LiteralPath $setup)) { throw "Missing $setup" }
+          $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash
+          Write-Output "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Output "setup=$setup" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Output "sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ControllerHelper-${{ steps.build.outputs.version }}-Setup
+          path: ${{ steps.build.outputs.setup }}
+
+      - name: Attach installer to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '${{ steps.build.outputs.version }}'
+          $setup = '${{ steps.build.outputs.setup }}'
+          $inputTag = '${{ inputs.tag }}'
+          $tag = if ($inputTag) { $inputTag } elseif ('${{ github.ref_type }}' -eq 'tag') { '${{ github.ref_name }}' } else { "v$version" }
+          $prerelease = $version -match '-preview\.'
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            if ($prerelease) {
+              gh release create $tag $setup --title "ControllerHelper $version" --prerelease --generate-notes
+            } else {
+              gh release create $tag $setup --title "ControllerHelper $version" --latest --generate-notes
+            }
+          } else {
+            gh release upload $tag $setup --clobber
+          }
