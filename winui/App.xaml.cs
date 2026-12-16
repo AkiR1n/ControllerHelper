@@ -99,7 +99,7 @@ public partial class App : Application
                 }
                 Exit();return;
             }
-            if(mode is "--test" or "--device" or "--loopback"){
+            if(mode is "--test" or "--device" or "--loopback" or "--gamebar-test"){
                 Environment.ExitCode=Tests.Run(mode);Exit();return;
             }
             if(!Testing){
@@ -116,7 +116,7 @@ public partial class App : Application
                 catch(IOException e){Log.Write(e.Message);}
                 bool setup=trayLaunch && command.Contains("--setup-start");
                 bool elevated=VirtualSense.Elevated;
-                permissionPending=AlwaysAdmin==null || (setup && AlwaysAdmin==true && !elevated);
+                permissionPending=setup && AlwaysAdmin==true && !elevated;
                 if(AutoRequest(AlwaysAdmin,elevated,setup) && RequestAdmin(trayLaunch))return;
                 if(!Takeover.Recover())throw new IOException("无法恢复手柄，请关闭 HidHide 配置器后重试。");
                 Manage=File.Exists(Takeover.Preference);
@@ -216,7 +216,7 @@ public partial class App : Application
     }
     internal void ShowQuick(){
         if(Busy)return;
-        if(!quickWindow.AppWindow.IsVisible)Shell.Place(quickWindow,426,672,true,Testing);
+        if(!quickWindow.AppWindow.IsVisible)Shell.Place(quickWindow,426,466,true,Testing);
         nextInfo=0;
         Reveal(quickWindow,compact);
         OfferPermission(compact);
@@ -316,9 +316,22 @@ public partial class App : Application
     }
     internal void Reload(int i){
         index=i;
+        RefreshLabels();
+        Select(i);
+    }
+    void RefreshLabels(){
         var labels=Config.Profiles.Select(p=>p.Title).ToArray();
         compact.LoadProfiles(labels);full.LoadProfiles(labels);
-        Select(i);
+    }
+    internal void RenameProfile(string name){
+        name=name.Trim();
+        if(Edited.Name==name)return;
+        if(name.Length>Profile.MaxNameLength || name.Any(char.IsControl))throw new ArgumentException("方案名称无效");
+        Edited.Name=name;
+        RefreshLabels();
+        RefreshViews();
+        // A display-only edit must not restart the output or rebuild the editor.
+        QueueSave();
     }
     internal void Select(int i){
         if(i<0 || i>=Config.Profiles.Count)return;
@@ -334,9 +347,11 @@ public partial class App : Application
         else if(full.Tab<4)full.BuildEditor();
     }
     internal void RefreshViews(){compact.Sync();full.Sync();}
-    internal void Change(){
+    void QueueSave(){
         dirty=true;saveAt=Environment.TickCount64+350;full.Saved.Text="正在保存…";
-        Apply(true);RefreshViews();
+    }
+    internal void Change(){
+        QueueSave();Apply(true);RefreshViews();
     }
     void Save(){
         try{
@@ -460,11 +475,10 @@ public partial class App : Application
         }
         shell?.SetTrayIcon(trayState);
         shell?.Tip("ControllerHelper · "+(Paused?"已暂停":s.Note));
-        UpdateLog(visible);
+        UpdateLog(advanced || history);
         if(!Testing)ScheduleUpdates(now);
         if(!visible)return;
-        string alert=saveError!=""?saveError:s.Warning!=""?s.Warning:s.Released?"":conflict!=""?conflict:
-            s.Virtual && !s.Managed && !s.Note.Contains("独占")?"重复输入时，检查「设备诊断」中的全局接管。":"";
+        string alert=saveError!=""?saveError:s.Warning!=""?s.Warning:s.Released?"":conflict;
         if(quick)compact.Render(s,alert);
         if(advanced)full.Render(s,alert);
         if(history)preview?.Drain();

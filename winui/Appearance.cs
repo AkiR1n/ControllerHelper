@@ -167,7 +167,7 @@ public sealed partial class Dashboard
         FontFamily=family;
         Surface.Apply(a,dark,image);
         ConfigureLight(a.PointerLight,dark);
-        OutputCard.Background=ProfileCard.Background=Editor.Background=Footer.Background=brush;
+        DeviceCard.Background=OutputCard.Background=ProfileCard.Background=Editor.Background=Footer.Background=brush;
         ApplyAccent();
     }
     static readonly Lazy<string[]> Fonts=new(()=>new[]{"系统默认"}.Concat(

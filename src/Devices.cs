@@ -127,13 +127,22 @@ sealed class InputStream : IDisposable
         if(exclusive!=null)HidD_GetFeature(exclusive.SafeFileHandle,buf,buf.Length);
         else try{shared!.GetFeature(buf);}catch(IOException){}
     }
-    readonly System.Threading.CancellationTokenSource timeout=new();
-    public int Read(byte[] data){
-        if(shared!=null)return shared.Read(data,0,data.Length);
-        timeout.CancelAfter(450);
-        var n=exclusive!.ReadAsync(data.AsMemory(),timeout.Token).AsTask().GetAwaiter().GetResult();
-        timeout.CancelAfter(-1);
-        return n;
+    System.Threading.CancellationTokenSource timeout=new();
+    public int Read(byte[] data,int wait=450){
+        if(shared!=null){
+            if(shared.ReadTimeout!=wait)shared.ReadTimeout=wait;
+            return shared.Read(data,0,data.Length);
+        }
+        timeout.CancelAfter(wait);
+        try{return exclusive!.ReadAsync(data.AsMemory(),timeout.Token).AsTask().GetAwaiter().GetResult();}
+        catch(OperationCanceledException) when(timeout.IsCancellationRequested){
+            throw new TimeoutException("手柄读取超时");
+        }finally{
+            if(!timeout.TryReset()){
+                timeout.Dispose();
+                timeout=new();
+            }
+        }
     }
     public void Write(byte[] data){
         if(shared!=null){shared.Write(data,0,data.Length);return;}

@@ -132,10 +132,9 @@ sealed class GuideSwitch
     bool held;
     public static bool NeedsShortcut(GuideMethod method,bool? enabled)=>
         method==GuideMethod.GameBar || (method==GuideMethod.Auto && enabled==false);
-    // Forward the real duration and any simultaneous buttons. The explicit
-    // protocol-only mode must not also send a Guide press to Windows.
+    // Suppress only Guide. Keep simultaneous buttons, axes and triggers intact.
     public static Output Report(Output mapped,GuideMethod method)=>
-        method==GuideMethod.GameBar?mapped with{Buttons=(ushort)(mapped.Buttons&~0x400)}:mapped;
+        method is GuideMethod.Disabled or GuideMethod.GameBar?mapped with{Buttons=(ushort)(mapped.Buttons&~0x400)}:mapped;
     // The two center values of an 8-bit stick straddle 127.5. Keep both neutral.
     public static Profile Navigation()=>new(){Mode=OutputMode.XInput,Left=1,Right=1,Trigger=0};
     public static bool? SystemEnabled(){
@@ -143,6 +142,10 @@ sealed class GuideSwitch
             return Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\GameBar",
                 "UseNexusForGameBarEnabled",null) is int n?n!=0:null;
         }catch(Exception){return null;}
+    }
+    public bool Pressed(Output mapped,GuideMethod method){
+        bool rising=Rising(mapped);
+        return method!=GuideMethod.Disabled && rising;
     }
     public bool Rising(Output o){
         bool was=held;

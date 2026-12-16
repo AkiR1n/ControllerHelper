@@ -12,7 +12,7 @@ public sealed partial class Dashboard
     static void Hint(Panel page,string label)=>page.Children.Add(new TextBlock{
         Text=label,TextWrapping=TextWrapping.Wrap,FontSize=13,Opacity=.72,LineHeight=20});
     static void Header(Panel page,string label)=>page.Children.Add(new TextBlock{
-        Text=label,FontSize=17,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,Margin=new(0,6,0,0)});
+        Text=label,Tag="section",FontSize=16,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,Margin=new(0,4,0,0)});
     void ButtonRow(Panel page,string label,Action action){
         var button=new Button{Content=label,HorizontalAlignment=HorizontalAlignment.Stretch};
         button.Click+=(_,_)=>{try{action();}catch(Exception e){Shell.MessageBox(App.Handle(window),e.Message,"ControllerHelper",48);}};
@@ -22,7 +22,9 @@ public sealed partial class Dashboard
         var row=new Grid{ColumnSpacing=8};
         row.ColumnDefinitions.Add(new(){Width=new(width)});
         row.ColumnDefinitions.Add(new());
-        row.Children.Add(new TextBlock{Text=text,VerticalAlignment=VerticalAlignment.Center});
+        var label=new TextBlock{Text=text,VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap};
+        row.Children.Add(label);
+        if(control is Control)Microsoft.UI.Xaml.Automation.AutomationProperties.SetLabeledBy(control,label);
         Grid.SetColumn(control,1);
         row.Children.Add(control);page.Children.Add(row);return row;
     }
@@ -189,6 +191,25 @@ public sealed partial class Dashboard
         Hint(Page,p.Exe==""?"全局方案会向前台窗口发送按键。":"切出应用时自动松键。");
         Hint(Page,"游戏可能同时收到手柄和键盘输入。");
     }
+    // Keep each heading with its controls. The About page already supplies its own cards.
+    void GroupSettings(){
+        var items=Page.Children.ToArray();
+        Page.Children.Clear();
+        StackPanel? group=null;
+        foreach(var item in items){
+            if(item is TextBlock{Tag:"section"} heading){
+                Page.Children.Add(heading);
+                group=null;
+                continue;
+            }
+            if(group==null){
+                group=new StackPanel{Spacing=8};
+                Page.Children.Add(new Border{Style=(Style)Resources["Card"],Child=group});
+            }
+            group.Children.Add(item);
+        }
+    }
+
     internal void BuildEditor(){
         if(!editor)return;
         if(!window.AppWindow.IsVisible){
@@ -224,7 +245,9 @@ public sealed partial class Dashboard
         }
         if(Tab==0){
         if(p.Xbox){
-            Choice(Page,"PS / Guide 键",["自动 · 优先原生 Xbox Guide","原生 Xbox Guide","兼容方式呼出 Game Bar"],(int)p.Guide,v=>p.Guide=(GuideMethod)v);
+            GuideMethod[] methods=[GuideMethod.Disabled,GuideMethod.Auto,GuideMethod.Native,GuideMethod.GameBar];
+            Choice(Page,"PS / Guide 键",["不呼出任何功能（默认）","自动 · 优先原生 Xbox Guide","原生 Xbox Guide","兼容方式呼出 Game Bar"],
+                Array.IndexOf(methods,p.Guide),v=>p.Guide=methods[v]);
         }
         if(!p.Virtual)Hint(Page,"直连时不接管手柄，映射和日志已停用。");
         var targets=p.Mode is OutputMode.DSE or OutputMode.DS5 or OutputMode.DS4
@@ -232,7 +255,8 @@ public sealed partial class Dashboard
             : Profile.Targets;
 
         var mappingGrid=new StackPanel{Spacing=9};
-        var mappingMode=MappingLayer=new PageComboBox{ItemsSource=new[]{"普通映射","组合层映射","长按映射"},SelectedIndex=0,CornerRadius=new(8)};
+        var mappingMode=MappingLayer=new PageComboBox{ItemsSource=new[]{"普通映射","组合层映射","长按映射"},SelectedIndex=0};
+        Describe(mappingMode,"映射方式");
         var toolbar=new Grid{ColumnSpacing=8};
         toolbar.ColumnDefinitions.Add(new(){Width=GridLength.Auto});toolbar.ColumnDefinitions.Add(new());
         var instruction=new TextBlock{Text="点击右侧图标改键，悬停查看名称",Opacity=.68,FontSize=12,VerticalAlignment=VerticalAlignment.Center,TextTrimming=TextTrimming.CharacterEllipsis};
@@ -357,6 +381,7 @@ public sealed partial class Dashboard
             Process.Start(new ProcessStartInfo(File.Exists(path)?path:"https://docs.nefarius.at/projects/HidHide/Simple-Setup-Guide/"){UseShellExecute=true});
         });
         }
+        if(preferences && Tab!=6)GroupSettings();
         if(Tab==4)app.RefreshInfo();
         Scroll.ChangeView(null,0,null,true);
         Rise(Page);

@@ -72,6 +72,23 @@ public sealed partial class Dashboard
     // Only outline controls whose visible surface fills their hit rectangle.
     internal static bool LightSurface(DependencyObject item)=>
         item is Button or ComboBox || item is ToggleButton and not (CheckBox or RadioButton);
+    // Walk only application-owned layout containers. Native rectangle hit tests against
+    // rounded borders can crash inside WinUI. Never inspect templates, popups or Glow.
+    readonly List<FrameworkElement> nearby=new();
+    void CollectLightSurfaces(FrameworkElement element,Rect area){
+        if(element==Glow || element==Art || !element.IsLoaded || element.Visibility!=Visibility.Visible ||
+            !element.IsHitTestVisible || element.ActualWidth<1 || element.ActualHeight<1)return;
+        bool card=element==DeviceCard || element==ProfileCard || element==OutputCard || element==Editor;
+        if(!card && !LightSurface(element) && element is not (Panel or ScrollViewer or Border))return;
+        var rect=element.TransformToVisual(Root).TransformBounds(new(0,0,element.ActualWidth,element.ActualHeight));
+        if(rect.Right<area.Left || rect.Left>area.Right || rect.Bottom<area.Top || rect.Top>area.Bottom)return;
+        if(card || LightSurface(element))nearby.Add(element);
+        if(element is Panel panel){
+            foreach(var child in panel.Children)
+                if(child is FrameworkElement target)CollectLightSurfaces(target,area);
+        }else if(element is Border {Child:FrameworkElement inner})CollectLightSurfaces(inner,area);
+        else if(element is ScrollViewer {Content:FrameworkElement content})CollectLightSurfaces(content,area);
+    }
     internal int ShowLight(Point p){
         if(!allowLight || access.HighContrast || app.Busy){HideLight();return 0;}
         int count=0;
@@ -79,13 +96,11 @@ public sealed partial class Dashboard
         var left=Viewport(DeviceScroll);
         var right=editor?Viewport(Scroll):default;
         var near=new Rect(p.X-Reach,p.Y-Reach,Reach*2,Reach*2);
-        // Use the visible, clipped elements from this panel. No per-frame timer
-        // or layout-tree walk when the cursor is stationary.
-        foreach(var item in VisualTreeHelper.FindElementsInHostCoordinates(near,Root)){
-            bool card=item==DeviceCard || item==ProfileCard || item==OutputCard || item==Editor;
-            if(!card && !LightSurface(item))continue;
-            if(item is not FrameworkElement el || el==Art || el is Control {IsEnabled:false}
-                || el.ActualWidth<12 || el.ActualHeight<12)continue;
+        nearby.Clear();
+        CollectLightSurfaces(Root,near);
+        foreach(var el in nearby){
+            bool card=el is Border;
+            if(el is Control {IsEnabled:false} || el.ActualWidth<12 || el.ActualHeight<12)continue;
             var rect=el.TransformToVisual(Root).TransformBounds(new(0,0,el.ActualWidth,el.ActualHeight));
             if(rect.Width<1 || rect.Height<1 || rect.X>Root.ActualWidth || rect.Y>Root.ActualHeight)continue;
             if(!card && el!=Quick && rect.Y<CaptionRow.ActualHeight && rect.Bottom>CaptionRow.ActualHeight)continue;
@@ -101,12 +116,13 @@ public sealed partial class Dashboard
             var corner=el is Control c?c.CornerRadius:((Border)el).CornerRadius;
             lights[count++].Position(rect,p,corner,!card && rect.Contains(p));
         }
+        nearby.Clear();
         for(int i=count;i<lights.Count;i++)lights[i].Tile.Visibility=Visibility.Collapsed;
         Glow.Opacity=count>0?1:0;
         return count;
     }
     internal int LightDemo(){
-        var point=DS5.TransformToVisual(Root).TransformPoint(new(DS5.ActualWidth*.76,DS5.ActualHeight*.78));
+        var point=Xbox.TransformToVisual(Root).TransformPoint(new(Xbox.ActualWidth-3,Xbox.ActualHeight*.5));
         return ShowLight(point);
     }
 }

@@ -8,7 +8,7 @@ using System.Text.Encodings.Web;
 namespace ControllerHelper;
 
 enum OutputMode { Direct, XInput, DS4, DS5, DSE, Keyboard }
-enum GuideMethod { Auto, Native, GameBar }
+enum GuideMethod { Auto=0, Native=1, GameBar=2, Disabled=3 }
 
 enum TriggerStyle { Off, Constant, Progressive, Pulse }
 sealed record TriggerSetting(TriggerStyle Style=TriggerStyle.Off,int Start=20,int Strength=35,int Frequency=15)
@@ -70,7 +70,7 @@ sealed record Profile
     public string ModeName => Mode switch {OutputMode.Direct=>"直连",OutputMode.Keyboard=>"键盘",_=>Mode.ToString()};
     public int[] KeyboardKeys { get; set; } = new int[Sources.Length];
     public bool? WhileRunning { get; set; }
-    public GuideMethod Guide { get; set; }
+    public GuideMethod Guide { get; set; } = GuideMethod.Disabled;
     public int[] Keys { get; set; } = [3,1,2,4, 5,6,7,8, 9,10,11,12, 13,14,15,16, 17,9,0,0,0,0,0,0,0];
     public int Left { get; set; } = 8;
     public int Right { get; set; } = 8;
@@ -93,12 +93,17 @@ sealed record Profile
     public int Resistance { get; set; }
     public int Speaker { get; set; } = -1;
     public bool MuteMic { get; set; }
-    public string Title => Exe == "" ? "全局默认" : Path.GetFileName(Exe);
+    public const int MaxNameLength=32;
+    public string Name {get;set;}="";
+    public string DefaultTitle=>Exe==""?"全局默认":Path.GetFileName(Exe);
+    public string Title=>Name.Length==0?DefaultTitle:Name;
     public Profile Copy() => this with { KeyboardKeys=(int[])KeyboardKeys.Clone(), Keys = (int[])Keys.Clone(), Alternate=(int[])Alternate.Clone(), Hold=(int[])Hold.Clone() };
     public static readonly string[] Sources = ["□ 方块","× 叉","○ 圆圈","△ 三角","↑ 上","↓ 下","← 左","→ 右","创建","选项","L1","R1","L3","R3","L2","R2","PS","触板按下","静音键","Fn 左","Fn 右","左背键","右背键","触板左按","触板右按"];
     public static readonly string[] Targets = ["不输出","A","B","X","Y","↑","↓","←","→","Back","Start","LB","RB","LS","RS","LT","RT","Guide"];
     public void Validate()
     {
+        if (Name==null || Name.Length>MaxNameLength || Name.Any(char.IsControl))throw new InvalidDataException("方案名称无效");
+        Name=Name.Trim();
         if (!Enum.IsDefined(Mode) || !Enum.IsDefined(Guide) || Exe == null || (Exe != "" && (!Path.IsPathFullyQualified(Exe) || !Exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)))
             || KeyboardKeys==null || KeyboardKeys.Length!=Sources.Length || KeyboardKeys.Any(key=>!KeyboardOutput.Labels.ContainsKey(key))
             || Keys == null || Keys.Length != Sources.Length || Keys.Any(x => x < 0 || x >= Targets.Length)
@@ -121,7 +126,7 @@ sealed class Settings
     public int Bind(string path){
         int index=Profiles.FindIndex(p=>p.Exe.Equals(path,StringComparison.OrdinalIgnoreCase));
         if(index<0){
-            Profiles.Add(Profiles[0].Copy() with{Exe=path,Xbox=true,WhileRunning=true});
+            Profiles.Add(Profiles[0].Copy() with{Exe=path,Name="",Xbox=true,WhileRunning=true,Guide=GuideMethod.Disabled});
             index=Profiles.Count-1;
         }
         Auto=true;
@@ -154,7 +159,8 @@ sealed class Settings
     }
     public static Settings Load(string file)
     {
-        if (!File.Exists(file)) return new();
+        // Only a genuinely new installation starts in Xbox mode. Missing mode in legacy profiles still means direct.
+        if (!File.Exists(file)) return new(){Profiles=[new(){Mode=OutputMode.XInput}]};
         if (new FileInfo(file).Length > 4_000_000) throw new InvalidDataException("配置文件过大");
         var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(file)) ?? throw new InvalidDataException();
         if(s.Profiles is not { Count: >0 } || s.Profiles[0].Exe!="" ||

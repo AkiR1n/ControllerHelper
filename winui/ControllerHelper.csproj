@@ -10,7 +10,7 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <PlatformTarget>x64</PlatformTarget>
     <RootNamespace>ControllerHelper</RootNamespace>
-    <Version>0.0.4</Version>
+    <Version>0.0.5</Version>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <DisableWindowsAppSDKMLAutoInitialize>true</DisableWindowsAppSDKMLAutoInitialize>
     <ApplicationIcon>../src/controller.ico</ApplicationIcon>
@@ -22,7 +22,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="HIDMaestro.Core" HintPath="../vendor/HIDMaestro/HIDMaestro.Core.dll" Private="true"/>
-    <Compile Include="../src/KeyboardOutput.cs;../src/VirtualOutputs.cs;../src/Devices.cs;../src/Engine.cs;../src/HidHide.cs;../src/Profiles.cs;../src/Mapping.cs;../src/Tests.cs" LinkBase="Core" />
+    <Compile Include="../src/KeyboardOutput.cs;../src/VirtualOutputs.cs;../src/Devices.cs;../src/GameBarInput.cs;../src/Engine.cs;../src/HidHide.cs;../src/Profiles.cs;../src/Mapping.cs;../src/Tests.cs" LinkBase="Core" />
     <Content Include="../src/controller.png" Link="controller.png" CopyToOutputDirectory="PreserveNewest"/>
     <Content Include="../src/controller.ico" Link="controller.ico" CopyToOutputDirectory="PreserveNewest"/>
     <Content Include="../src/tray/circles/*.ico" Link="tray/%(Filename)%(Extension)"

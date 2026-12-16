@@ -58,7 +58,7 @@ internal sealed record DebugReport(Status Status,Profile Active,int ActiveIndex,
             app.Config.Auto,app.Config.KeepRunning,app.General,app.StartAtLogin,app.Updates,app.AlwaysAdmin,app.Manage,app.Triggers,
             Theme=new{look.Font,look.Palette,look.Custom,look.FollowSystem,look.Transparency,look.Frost,
                 look.PointerLight,look.AutoDim,look.Dim,HasPicture=look.Picture.Length!=0},
-            Profiles=app.Config.Profiles.Select((p,i)=>new{Index=i,Options=p with{Exe=""}}),
+            Profiles=app.Config.Profiles.Select((p,i)=>new{Index=i,Options=p with{Exe="",Name=""}}),
             Profile.Sources,Profile.Targets,Keyboard=KeyboardOutput.Labels
         },Json);
     }
@@ -149,7 +149,7 @@ internal sealed record DebugReport(Status Status,Profile Active,int ActiveIndex,
                 Data("manifest.json",new{Format=1,Version,Created=stamp,OriginalLogs=original,Logs=logs,
                     OperationCount=Operations?.Length,Discarded=Operations==null?(long?)null:Dropped});
                 Add("README.txt","请先检查内容再分享。environment.md 可直接粘贴到 GitHub Issue。\n"+
-                    "settings.json 按序号列出方案，0 为全局。已移除应用及背景路径。status.json 记录当前生效和编辑中的方案编号。\n"+
+                    "settings.json 按序号列出方案，0 为全局。已移除方案名称、应用及背景路径。status.json 记录当前生效和编辑中的方案编号。\n"+
                     "manifest.json 列出日志、缺失项和已淘汰条数。helper 为程序日志，setup 为安装日志，.old 为上一轮。\n"+
                     "operations.log 每行一条 JSON。At 为记录时间，Received 为读到报告的时间，Submitted 为输出提交时间，无输出时为空。ISO 8601 带时区。连续移动为采样记录。软件无法确认游戏何时收到输入。\n"+
                     (original?"含未遮盖的原始日志，可能泄露个人信息，请勿直接公开。":"日志已尝试遮盖常见路径、设备标识及用户名，上传前仍需人工检查。"));

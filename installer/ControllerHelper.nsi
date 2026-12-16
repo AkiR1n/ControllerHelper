@@ -182,7 +182,7 @@ Section "ControllerHelper"
     Rename "$Stage" "$INSTDIR"
     IfErrors restore
     SetOutPath "$INSTDIR"
-    CreateShortcut "$Shortcut" "$INSTDIR\ControllerHelper.exe" "" "$INSTDIR\ControllerHelper.exe" 0
+    CreateShortcut "$Shortcut" "$INSTDIR\ControllerHelper.exe" "" "$INSTDIR\controller.ico" 0
     IfErrors registrationFailed
     ${If} $Verify == 1
       Goto done
@@ -208,6 +208,10 @@ Section "ControllerHelper"
     StrCmp $0 1460 startupUnknown
     Goto registrationFailed
   launched:
+    ; Refresh only this app's Shell items after the new version starts successfully.
+    System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x0005, w "$INSTDIR\controller.ico", p 0)'
+    System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x0005, w "$INSTDIR\ControllerHelper.exe", p 0)'
+    System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x0005, w "$Shortcut", p 0)'
     IfFileExists "$RemoveRoot\Uninstall.exe" 0 done
     !insertmacro RemovePayload
     ; Previous self-contained Windows App SDK builds shipped these optional files.
