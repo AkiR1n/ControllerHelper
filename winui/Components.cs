@@ -29,11 +29,15 @@ internal static class Components
             finally{CloseServiceHandle(driver);}
         }finally{CloseServiceHandle(manager);}
     }
-    static string Sony(){
+    static volatile string? cachedSony;
+    static string Sony(bool force=false){
+        if(!force && cachedSony is {Length:>0} cached)return cached;
         try{
             using var ctx=new HIDMaestro.HMContext();
-            if(!ctx.IsDriverInstalled)return "未检测到驱动";
-            return VirtualSense.Elevated?"已安装":"已安装 · 需管理员权限";
+            string status=!ctx.IsDriverInstalled?"未检测到驱动":
+                VirtualSense.Elevated?"已安装":"已安装 · 需管理员权限";
+            cachedSony=status;
+            return status;
         }catch{return "无法查询";}
     }
     static string FileVersion(string name){
@@ -41,25 +45,40 @@ internal static class Components
         if(!File.Exists(path))return "缺失";
         try{return FileVersionInfo.GetVersionInfo(path).FileVersion??"已包含";}catch{return "已包含";}
     }
+    static readonly Lazy<string[]> StaticVersions=new(()=>[
+        FileVersion("HIDMaestro.Core.dll"),FileVersion("Nefarius.ViGEm.Client.dll"),
+        FileVersion("HidSharp.dll"),FileVersion("NAudio.Wasapi.dll"),Environment.Version.ToString(),FileVersion("Microsoft.WinUI.dll")]);
     internal static readonly (string Name,string Feature)[] Names=[
         ("ViGEmBus","XInput / DS4"),("HidHide","全局接管"),("HIDMaestro","DSE / DS5 · 可选"),
         ("HIDMaestro.Core","虚拟手柄组件"),("ViGEm Client","Xbox / DS4 组件"),
         ("HidSharp","手柄读取"),("NAudio","音频控制"),(".NET","运行时"),("WinUI 3","界面运行库")];
-    internal static string[] Read()=>[Driver("ViGEmBus"),Driver("HidHide"),Sony(),
-        FileVersion("HIDMaestro.Core.dll"),FileVersion("Nefarius.ViGEm.Client.dll"),
-        FileVersion("HidSharp.dll"),FileVersion("NAudio.Wasapi.dll"),Environment.Version.ToString(),FileVersion("Microsoft.WinUI.dll")];
+    internal static string[] Read(bool forceSony=false){
+        var versions=StaticVersions.Value;
+        return [Driver("ViGEmBus"),Driver("HidHide"),Sony(forceSony),
+            versions[0],versions[1],versions[2],versions[3],versions[4],versions[5]];
+    }
 }
 
 public sealed partial class Dashboard
 {
     TextBlock[]? componentRows;
-    bool querying;
+    string[]? lastComponents;
+    bool querying,componentPending;
     internal string ComponentStatus=>string.Join(" | ",componentRows?.Select((r,i)=>Components.Names[i].Name+" "+r.Text)??[]);
+    void ApplyComponents(TextBlock[] rows,string[] result){
+        for(int i=0;i<result.Length && i<rows.Length;i++){
+            var row=rows[i];
+            row.Text=result[i];
+            string key=result[i]=="运行中"?"SystemFillColorSuccessBrush":
+                result[i].Contains("未") || result[i].Contains("无法") || result[i]=="缺失"?"SystemFillColorCautionBrush":"TextFillColorPrimaryBrush";
+            row.Foreground=(Brush)Application.Current.Resources[key];
+        }
+    }
     void ComponentPanel(){
         var title=new Grid();
         Header(title,"驱动与组件");
         var refresh=new Button{Content="刷新",HorizontalAlignment=HorizontalAlignment.Right};
-        refresh.Click+=(_,_)=>RefreshComponents();
+        refresh.Click+=(_,_)=>RefreshComponents(true);
         title.Children.Add(refresh);Page.Children.Add(title);
         var panel=new Grid{RowSpacing=7,ColumnSpacing=8};
         panel.ColumnDefinitions.Add(new(){Width=new(150)});
@@ -76,21 +95,23 @@ public sealed partial class Dashboard
         }
         Page.Children.Add(panel);
         Hint(Page,(VirtualSense.Elevated?"管理员权限":"标准权限")+"   ·   DSE / DS5 驱动需管理员权限，直连无需虚拟驱动。");
+        if(lastComponents!=null)ApplyComponents(componentRows,lastComponents);
         RefreshComponents();
     }
-    internal async void RefreshComponents(){
-        if(querying || componentRows==null)return;
+    internal async void RefreshComponents(bool force=false){
+        if(componentRows==null)return;
+        if(querying){componentPending=true;return;}
         querying=true;
         try{
-            var result=await Task.Run(Components.Read);
-            if(componentRows==null)return;
-            for(int i=0;i<result.Length;i++){
-                var row=componentRows[i];
-                row.Text=result[i];
-                string key=result[i]=="运行中"?"SystemFillColorSuccessBrush":
-                    result[i].Contains("未") || result[i].Contains("无法") || result[i]=="缺失"?"SystemFillColorCautionBrush":"TextFillColorPrimaryBrush";
-                row.Foreground=(Brush)Application.Current.Resources[key];
-            }
+            do{
+                componentPending=false;
+                bool refreshSony=force;
+                force=false;
+                var result=await Task.Run(()=>Components.Read(refreshSony));
+                lastComponents=result;
+                var rows=componentRows;
+                if(rows!=null)ApplyComponents(rows,result);
+            }while(componentPending && componentRows!=null);
         }catch(Exception e){if(!App.Testing)Log.Write(e.Message);}
         finally{querying=false;}
     }

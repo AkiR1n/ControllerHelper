@@ -199,6 +199,9 @@ public sealed partial class Dashboard
         HideLight();
         var p=Edited;
         motor=null;componentRows=null;diag=null;readings=null;managedState=null;
+        CheckUpdate=null;InstallUpdate=null;updateText=null;AutoUpdate=null;DebugExport=null;
+        LoginToggle=null;SilentToggle=null;AdminToggle=null;swatch=null;
+        Array.Clear(BindingButtons);
         MappingTiles=null;MappingLayer=null;AxisView=null;
         AdaptiveSwitch=GlobalOverride=null;ApplyEffects=null;TriggerScope=null;EffectMode=new PageComboBox[2];
         Page.Children.Clear();
@@ -354,7 +357,7 @@ public sealed partial class Dashboard
             Process.Start(new ProcessStartInfo(File.Exists(path)?path:"https://docs.nefarius.at/projects/HidHide/Simple-Setup-Guide/"){UseShellExecute=true});
         });
         }
-        app.RefreshInfo();
+        if(Tab==4)app.RefreshInfo();
         Scroll.ChangeView(null,0,null,true);
         Rise(Page);
     }

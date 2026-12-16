@@ -134,8 +134,9 @@ public sealed partial class Dashboard : UserControl
             if(file!=null)app.Config.Save(file.Path);
         });
     }
+    static readonly Windows.UI.ViewManagement.UISettings UiSettings=new();
     internal static void Rise(FrameworkElement view){
-        if(!view.IsLoaded || !new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)return;
+        if(!view.IsLoaded || !UiSettings.AnimationsEnabled)return;
         var visual=ElementCompositionPreview.GetElementVisual(view);
         var anim=visual.Compositor.CreateScalarKeyFrameAnimation();
         anim.InsertKeyFrame(0,.32f);anim.InsertKeyFrame(1,1);
