@@ -14,10 +14,11 @@ namespace ControllerHelper;
 
 internal sealed class Appearance
 {
+    public GlassLevel Glass{get;set;}=GlassLevel.High;
     public string Picture{get;set;}="";
     public string Font{get;set;}="";
     public int Palette{get;set;}
-    public uint Custom{get;set;}=0x6374ed;
+    public uint Custom{get;set;}=0x2882ed;
     public bool FollowSystem{get;set;}
     public int Transparency{get;set;}=32;
     public int Frost{get;set;}=25;
@@ -26,6 +27,7 @@ internal sealed class Appearance
     public int Dim{get;set;}=42;
     public static Appearance Parse(string json){
         var a=JsonSerializer.Deserialize<Appearance>(json)??new();
+        if(!Enum.IsDefined(a.Glass))a.Glass=GlassLevel.High;
         a.Picture??="";a.Font??="";a.Palette=Math.Clamp(a.Palette,0,3);
         a.Transparency=Math.Clamp(a.Transparency,0,100);
         a.Frost=Math.Clamp(a.Frost,0,100);
@@ -34,8 +36,6 @@ internal sealed class Appearance
     }
 }
 
-// Decode once for all windows. Three sliding box passes approximate a Gaussian
-// without an extra graphics runtime. Only the wallpaper is filtered.
 internal sealed record Wallpaper(int Width,int Height,byte[] Pixels)
 {
     internal static async Task<Wallpaper> Read(string path){
@@ -89,8 +89,9 @@ public sealed class ThemeSurface : Grid
         veil.Opacity=image==null?0:(1-a.Transparency/100d)*.82;
     }
     internal static Brush Panel(Appearance a,bool dark,bool photo){
+        if(!photo)return GlassBackdrop.CardFill(dark,a.Glass);
         byte tint=dark?(byte)42:(byte)255;
-        double alpha=photo?1-a.Transparency*.0085:dark?.88-a.Transparency*.006:.85-a.Transparency*.007;
+        double alpha=1-a.Transparency*.0085;
         return new SolidColorBrush(Color.FromArgb((byte)(255*alpha),tint,tint,tint));
     }
 }
@@ -139,14 +140,16 @@ public partial class App
             using(var output=bmp.PixelBuffer.AsStream())output.Write(data);
             bmp.Invalidate();BackgroundPhoto=bmp;
         }else BackgroundPhoto=null;
-        if(compact!=null && full!=null)ApplyAppearance(false);
+        if(full!=null)ApplyAppearance(false);
     }
     internal void ApplyAppearance(bool save=true){
         if(save && !Testing)themeDue=Environment.TickCount64+350;
         var family=Look.Font==""?FontFamily.XamlAutoFontFamily:new FontFamily(Look.Font);
         var brush=ThemeSurface.Panel(Look,dark,BackgroundPhoto!=null);
-        compact.ApplyLook(Look,dark,BackgroundPhoto,family,brush);
-        full.ApplyLook(Look,dark,BackgroundPhoto,family,brush);
+        quickView?.ApplyLook(dark,Look.Glass);
+        full?.ApplyLook(Look,dark,BackgroundPhoto,family,brush);
+        hud?.SetTheme(dark,Look.Glass);
+        radial?.SetTheme(dark,Look.Glass);
         preview?.ApplyLook(Look,dark,BackgroundPhoto,family,brush);
     }
     void SaveAppearance(){
@@ -165,9 +168,15 @@ public sealed partial class Dashboard
     internal double Dimming=>Surface.Shade.Opacity;
     internal void ApplyLook(Appearance a,bool dark,ImageSource? image,FontFamily family,Brush brush){
         FontFamily=family;
+        backdrop?.Apply(dark,a.Glass);
+        Root.Background=image!=null
+            ?new SolidColorBrush(Microsoft.UI.Colors.Transparent)
+            :GlassBackdrop.WindowFallbackFill(dark,a.Glass,backdrop?.Supported==true);
         Surface.Apply(a,dark,image);
         ConfigureLight(a.PointerLight,dark);
-        DeviceCard.Background=OutputCard.Background=ProfileCard.Background=Editor.Background=Footer.Background=brush;
+        var spec=GlassBackdrop.SpecularBorder(dark);
+        DeviceCard.Background=ProfileCard.Background=Editor.Background=Footer.Background=brush;
+        DeviceCard.BorderBrush=ProfileCard.BorderBrush=Editor.BorderBrush=spec;
         ApplyAccent();
     }
     static readonly Lazy<string[]> Fonts=new(()=>new[]{"系统默认"}.Concat(
@@ -186,23 +195,36 @@ public sealed partial class Dashboard
     internal static readonly string[] PictureTypes=[".jpg",".jpeg",".png",".bmp",".webp"];
     void ThemePage(){
         var look=app.Look;
+        var card=SupportGroup("外观与高透玻璃","\uE790");
         var mode=new PageComboBox{ItemsSource=new[]{"浅色","深色","跟随 Windows"},SelectedIndex=look.FollowSystem?2:RequestedTheme==ElementTheme.Dark?1:0,HorizontalAlignment=HorizontalAlignment.Stretch};
         mode.SelectionChanged+=async (_,_)=>{
             if(mode.SelectedIndex<0)return;
             look.FollowSystem=mode.SelectedIndex==2;app.ApplyAppearance();
             await app.SwitchTheme(look.FollowSystem?app.SystemDark:mode.SelectedIndex==1);
         };
-        Row(Page,"明暗模式",128,mode);
-        PaletteControls();
+        Row(card,"明暗模式",128,mode);
+
+        var glass=new PageComboBox{ItemsSource=new[]{"极透玻璃（Ultra Acrylic）","高透玻璃（推荐）","高对比实底"},
+            SelectedIndex=(int)look.Glass,HorizontalAlignment=HorizontalAlignment.Stretch};
+        glass.SelectionChanged+=(_,_)=>{
+            if(glass.SelectedIndex<0)return;
+            look.Glass=(GlassLevel)glass.SelectedIndex;
+            app.ApplyAppearance();
+        };
+        Row(card,"亚克力透度",128,glass);
+
+        PaletteControls(card);
+
+        var advancedContent=new StackPanel{Spacing=8};
         var names=Fonts.Value;
         var font=new PageComboBox{ItemsSource=names,SelectedIndex=Math.Max(0,Array.IndexOf(names,look.Font)),HorizontalAlignment=HorizontalAlignment.Stretch};
         font.SelectionChanged+=(_,_)=>{look.Font=font.SelectedIndex<=0?"":names[font.SelectedIndex];app.ApplyAppearance();};
-        Row(Page,"界面字体",128,font);
-        var light=new ToggleSwitch{IsOn=look.PointerLight,OnContent="开启",OffContent="关闭"};
+        Row(advancedContent,"界面字体",128,font);
+        var light=new ToggleSwitch{IsOn=look.PointerLight,OnContent="",OffContent="",MinWidth=0,Width=40,HorizontalAlignment=HorizontalAlignment.Right};
         Describe(light,"光标跟随高光");
         light.Toggled+=(_,_)=>{look.PointerLight=light.IsOn;app.ApplyAppearance();};
-        Row(Page,"光标跟随高光",128,light);
-        Header(Page,"背景与材质");
+        Row(advancedContent,"光标跟随高光",128,light);
+
         var buttons=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};
         var choose=new Button{Content="选择背景图…"};
         var remove=new Button{Content="移除",IsEnabled=look.Picture!=""};
@@ -212,27 +234,38 @@ public sealed partial class Dashboard
         });
         remove.Click+=async (_,_)=>await app.LoadPicture("");
         buttons.Children.Add(choose);buttons.Children.Add(remove);
-        Row(Page,"背景图片",128,buttons);
-        Hint(Page,app.PictureError!=""?app.PictureError:look.Picture==""?"支持 JPG、PNG、BMP 和 WebP。":Path.GetFileName(look.Picture));
+        Row(advancedContent,"自定义背景图",128,buttons);
+        Hint(advancedContent,app.PictureError!=""?app.PictureError:look.Picture==""?"留空时使用 Windows 11 原生实时高透亚克力。":Path.GetFileName(look.Picture));
         PageSlider Range(string label,int current,Action<int> change){
             var slider=new PageSlider{Maximum=100,StepFrequency=1,Value=current};
-            var row=Row(Page,label,128,slider);
+            var row=Row(advancedContent,label,128,slider);
             var number=new TextBlock{Text=current+"%",VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Right};
             row.ColumnDefinitions.Add(new(){Width=new(48)});Grid.SetColumn(number,2);row.Children.Add(number);
             slider.ValueChanged+=(_,e)=>{int n=(int)e.NewValue;number.Text=n+"%";change(n);app.ApplyAppearance();};
             return slider;
         }
-        Range("界面透明度",look.Transparency,n=>look.Transparency=n);
-        Range("磨砂强度",look.Frost,n=>{look.Frost=n;_=app.BlurPicture(true);});
-        var dim=new ToggleSwitch{OnContent="深色模式自动压暗背景",OffContent="深色模式自动压暗背景",IsOn=look.AutoDim};
-        Page.Children.Add(dim);
-        var amount=Range("压暗强度",look.Dim,n=>look.Dim=n);
-        amount.IsEnabled=look.AutoDim;
-        dim.Toggled+=(_,_)=>{amount.IsEnabled=look.AutoDim=dim.IsOn;app.ApplyAppearance();};
-        var reset=new Button{Content="恢复默认主题"};
+        if(look.Picture!=""){
+            Range("界面透明度",look.Transparency,n=>look.Transparency=n);
+            Range("磨砂强度",look.Frost,n=>{look.Frost=n;_=app.BlurPicture(true);});
+            var dim=new ToggleSwitch{OnContent="",OffContent="",MinWidth=0,Width=40,IsOn=look.AutoDim,HorizontalAlignment=HorizontalAlignment.Right};
+            Row(advancedContent,"深色模式自动压暗背景",180,dim);
+            var amount=Range("压暗强度",look.Dim,n=>look.Dim=n);
+            amount.IsEnabled=look.AutoDim;
+            dim.Toggled+=(_,_)=>{amount.IsEnabled=look.AutoDim=dim.IsOn;app.ApplyAppearance();};
+        }
+        var reset=new Button{Content="恢复默认外观"};
         reset.Click+=async (_,_)=>{
             app.Look=new();await app.LoadPicture("");app.SetTheme(app.RequestedTheme==ApplicationTheme.Dark);
         };
-        Page.Children.Add(reset);
+        advancedContent.Children.Add(reset);
+
+        var expander=new Expander{
+            Header="高级背景与字体自定义",
+            HorizontalAlignment=HorizontalAlignment.Stretch,
+            HorizontalContentAlignment=HorizontalAlignment.Stretch,
+            IsExpanded=look.Picture!="",
+            Content=advancedContent
+        };
+        card.Children.Add(expander);
     }
 }

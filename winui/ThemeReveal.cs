@@ -16,18 +16,17 @@ public partial class App
             if(!Testing && !new Windows.UI.ViewManagement.UISettings().AnimationsEnabled){
                 SetTheme(value);return;
             }
-            await Task.WhenAll(compact.SnapshotTheme(),full.SnapshotTheme());
+            await full.SnapshotTheme();
             if(quitting)return;
-            var a=compact.RevealTheme();
             var b=full.RevealTheme();
             SetTheme(value);
-            await Task.WhenAll(a,b);
+            await b;
         }catch(Exception e){
             if(!quitting && value!=dark)SetTheme(value);
             if(Testing)throw;
             Log.Write("切换动画："+e.Message);
         }finally{
-            compact.EndReveal();full.EndReveal();switching=false;
+            full.EndReveal();switching=false;
         }
     }
 }

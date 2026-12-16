@@ -6,7 +6,6 @@ using System.Runtime.InteropServices;
 using HidSharp;
 using Nefarius.ViGEm.Client;
 using Nefarius.ViGEm.Client.Targets;
-using NAudio.CoreAudioApi;
 
 namespace ControllerHelper;
 
@@ -92,6 +91,30 @@ static class Reports
     public static HidDevice Find() => DeviceList.Local.GetHidDevices(0x054c)
         .Where(d=>d.ProductID is 0x0ce6 or 0x0df2 && d.GetMaxInputReportLength()>=64 && IsPhysical(d.DevicePath))
         .OrderBy(d=>d.GetMaxInputReportLength()).FirstOrDefault() ?? throw new IOException("等待 DualSense 接入");
+    public static (string Model, bool Connected, bool Bluetooth) ProbePhysical()
+    {
+        try
+        {
+            HidDevice? best = null;
+            int bestLen = int.MaxValue;
+            foreach (var d in DeviceList.Local.GetHidDevices(0x054c))
+            {
+                if (d.ProductID is not (0x0ce6 or 0x0df2)) continue;
+                int len;
+                try { len = d.GetMaxInputReportLength(); } catch { continue; }
+                if (len < 64 || len >= bestLen) continue;
+                if (!IsPhysical(d.DevicePath)) continue;
+                best = d;
+                bestLen = len;
+            }
+            if (best == null) return ("", false, false);
+            return (best.ProductID == 0x0df2 ? "DualSense Edge" : "DualSense", true, bestLen > 64);
+        }
+        catch
+        {
+            return ("", false, false);
+        }
+    }
     public static HidStream Open(HidDevice d,bool enhanced=false)
     {
         var s=d.Open();
@@ -216,48 +239,10 @@ sealed class Xbox : ITarget
 
 sealed class AudioScope : IDisposable
 {
-    readonly System.Collections.Generic.List<Action> restore=new();
-    readonly System.Collections.Generic.List<MMDevice> devices=new();
-    public static string Describe()
-    {
-        using var e=new MMDeviceEnumerator();
-        var labels=new System.Collections.Generic.List<string>();
-        foreach(var d in e.EnumerateAudioEndPoints(DataFlow.All,DeviceState.Active))
-            using(d)if(IsPad(d))labels.Add(d.DataFlow==DataFlow.Render?"扬声器":"麦克风");
-        return string.Join(" · ",labels);
-    }
-    static bool IsPad(MMDevice d)=>d.FriendlyName.Contains("DualSense",StringComparison.OrdinalIgnoreCase);
-    public void Apply(Profile p)
-    {
-        if(p.Speaker<0 && !p.MuteMic)return;
-        using var e=new MMDeviceEnumerator();
-        foreach(var d in e.EnumerateAudioEndPoints(DataFlow.All,DeviceState.Active)){
-            try{if(IsPad(d)){devices.Add(d);continue;}}
-            catch{d.Dispose();throw;}
-            d.Dispose();
-        }
-        if(devices.Count==0 || devices.GroupBy(d=>d.DataFlow).Any(g=>g.Count()>1))
-            throw new IOException("未找到唯一的 DualSense 音频端点");
-        foreach(var d in devices){
-            var volume=d.AudioEndpointVolume;
-            if(d.DataFlow==DataFlow.Render && p.Speaker>=0){
-                float old=volume.MasterVolumeLevelScalar;
-                volume.MasterVolumeLevelScalar=p.Speaker/100f;
-                var set=volume.MasterVolumeLevelScalar;
-                restore.Add(()=>{if(Math.Abs(volume.MasterVolumeLevelScalar-set)<.001)volume.MasterVolumeLevelScalar=old;});
-            }
-            if(d.DataFlow==DataFlow.Capture && p.MuteMic && !volume.Mute){
-                volume.Mute=true;
-                restore.Add(()=>{if(volume.Mute)volume.Mute=false;});
-            }
-        }
-    }
-    public void Dispose(){
-        foreach(var action in restore)try{action();}catch(Exception e){Log.Write(e.Message);}
-        restore.Clear();
-        foreach(var d in devices)try{d.Dispose();}catch(Exception e){Log.Write(e.Message);}
-        devices.Clear();
-    }
+    readonly AudioGuard guard = new();
+    public static string Describe() => AudioGuard.Describe();
+    public void Apply(Profile p) => guard.Apply(p);
+    public void Dispose() => guard.Dispose();
 }
 
 static class Native

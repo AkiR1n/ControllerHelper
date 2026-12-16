@@ -9,6 +9,64 @@ namespace ControllerHelper;
 
 enum OutputMode { Direct, XInput, DS4, DS5, DSE, Keyboard }
 enum GuideMethod { Auto=0, Native=1, GameBar=2, Disabled=3 }
+enum RadialTrigger { Disabled = 0, PsOptions = 1, PsCreate = 2, TouchOptions = 3, L1R1Options = 4, MuteHold = 5 }
+
+static class RadialTriggers
+{
+    public static readonly string[] Labels = ["关闭", "PS + 选项（推荐）", "PS + 创建", "触板按压 + 选项", "L1 + R1 + 选项", "长按静音键"];
+}
+
+sealed class RadialDetector
+{
+    long heldSince = -1;
+    bool fired;
+    RadialTrigger lastTrigger = RadialTrigger.Disabled;
+
+    public bool Update(Frame f, RadialTrigger trigger, long nowMs)
+    {
+        if (trigger != lastTrigger)
+        {
+            heldSince = -1;
+            fired = false;
+            lastTrigger = trigger;
+        }
+        if (trigger == RadialTrigger.Disabled) return false;
+        bool active = trigger switch
+        {
+            RadialTrigger.PsOptions => f.Held(16) && f.Held(9),
+            RadialTrigger.PsCreate => f.Held(16) && f.Held(8),
+            RadialTrigger.TouchOptions => f.Held(17) && f.Held(9),
+            RadialTrigger.L1R1Options => f.Held(10) && f.Held(11) && f.Held(9),
+            RadialTrigger.MuteHold => f.Held(18),
+            _ => false
+        };
+        if (!active)
+        {
+            heldSince = -1;
+            fired = false;
+            return false;
+        }
+        if (fired) return false;
+        if (heldSince < 0 || nowMs < heldSince)
+        {
+            heldSince = nowMs;
+            return false;
+        }
+        long holdMs = trigger == RadialTrigger.MuteHold ? 420 : 120;
+        if (nowMs - heldSince >= holdMs)
+        {
+            fired = true;
+            return true;
+        }
+        return false;
+    }
+
+    public void Reset()
+    {
+        heldSince = -1;
+        fired = false;
+    }
+}
 
 enum TriggerStyle { Off, Constant, Progressive, Pulse }
 sealed record TriggerSetting(TriggerStyle Style=TriggerStyle.Off,int Start=20,int Strength=35,int Frequency=15)
@@ -98,6 +156,37 @@ sealed record Profile
     public string DefaultTitle=>Exe==""?"全局默认":Path.GetFileName(Exe);
     public string Title=>Name.Length==0?DefaultTitle:Name;
     public Profile Copy() => this with { KeyboardKeys=(int[])KeyboardKeys.Clone(), Keys = (int[])Keys.Clone(), Alternate=(int[])Alternate.Clone(), Hold=(int[])Hold.Clone() };
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsTouchSplit => Keys is { Length: > 24 } && Keys[17] == 0 && (Keys[23] != 0 || Keys[24] != 0);
+    public void SetTouchSplit(bool split)
+    {
+        if (split)
+        {
+            Keys[17] = 0;
+            if (Keys[23] == 0 && Keys[24] == 0)
+            {
+                Keys[23] = 9;
+                Keys[24] = 10;
+            }
+        }
+        else
+        {
+            Keys[23] = 0;
+            Keys[24] = 0;
+            if (Keys[17] == 0) Keys[17] = 9;
+        }
+    }
+    public Profile WithParametersFrom(Profile source) => source.Copy() with { Exe = Exe, Name = Name, WhileRunning = WhileRunning };
+    public string ToSingleJson() => JsonSerializer.Serialize(this with { Exe = "" }, Settings.Format);
+    public static Profile FromSingleJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json) || json.Length > 1_000_000)
+            throw new InvalidDataException("方案内容无效");
+        var p = JsonSerializer.Deserialize<Profile>(json) ?? throw new InvalidDataException("方案内容无效");
+        p.Exe = "";
+        p.Validate();
+        return p.Copy();
+    }
     public static readonly string[] Sources = ["□ 方块","× 叉","○ 圆圈","△ 三角","↑ 上","↓ 下","← 左","→ 右","创建","选项","L1","R1","L3","R3","L2","R2","PS","触板按下","静音键","Fn 左","Fn 右","左背键","右背键","触板左按","触板右按"];
     public static readonly string[] Targets = ["不输出","A","B","X","Y","↑","↓","←","→","Back","Start","LB","RB","LS","RS","LT","RT","Guide"];
     public void Validate()

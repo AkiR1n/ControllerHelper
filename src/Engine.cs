@@ -12,6 +12,8 @@ sealed record Status(string Model="",string Note="正在扫描 USB 与蓝牙…"
     public bool Virtual=>Mode is not (OutputMode.Direct or OutputMode.Keyboard);
     public bool Released {get;init;}
     public bool OverlayInput {get;init;}
+    public bool ProbedConnected {get;init;}
+    public bool ProbedBluetooth {get;init;}
 }
 
 // Captured after submission. A missing target must never look like a successful remap.
@@ -26,6 +28,10 @@ sealed class Engine : IDisposable
     public volatile Profile Desired=new();
     public volatile Status Current=new();
     public volatile Action<Operation>? ObserveInput;
+    public volatile RadialTrigger RadialMode=RadialTrigger.PsOptions;
+    public volatile bool RadialOpen;
+    public volatile Action? RadialToggleRequested;
+    public volatile Action<Frame>? ObserveRadial;
     public volatile bool Calibrate,Restart,GameBarFocused;
     public volatile bool UseGameBarShortcut=GuideSwitch.SystemEnabled()==false;
     public long GuideUntil;
@@ -52,8 +58,33 @@ sealed class Engine : IDisposable
                 if(filter.Active)filter.Release();
                 var initial=Desired;
                 if(initial.Mode==OutputMode.Direct){
-                    Current=new(Note:"直连",Name:initial.Title){Released=true};
-                    while(!Restart && ReferenceEquals(initial,Desired) && !stop.WaitOne(25)){}
+                    using var directAudio=new AudioGuard();
+                    string directWarning="";
+                    void ApplyDirectAudio(){
+                        if(initial.Speaker<0 && !initial.MuteMic)return;
+                        try{directAudio.Apply(initial);directWarning="";}
+                        catch(Exception e){directWarning="音频："+e.Message;Log.Write(e.Message);}
+                    }
+                    var probe=Reports.ProbePhysical();
+                    if(probe.Connected)ApplyDirectAudio();
+                    Current=new(Model:probe.Model,Note:"直连",Name:initial.Title,Warning:directWarning){
+                        Released=true,ProbedConnected=probe.Connected,ProbedBluetooth=probe.Bluetooth
+                    };
+                    long nextProbe=Environment.TickCount64+1500;
+                    while(!Restart && ReferenceEquals(initial,Desired) && !stop.WaitOne(25)){
+                        long tick=Environment.TickCount64;
+                        if(tick<nextProbe)continue;
+                        nextProbe=tick+1500;
+                        var updated=Reports.ProbePhysical();
+                        if(updated.Connected && (!probe.Connected || (probe.Bluetooth && !updated.Bluetooth)))ApplyDirectAudio();
+                        else if(!updated.Connected && probe.Connected){directAudio.Dispose();directWarning="";}
+                        if(updated!=probe || Current.Warning!=directWarning){
+                            probe=updated;
+                            Current=new(Model:probe.Model,Note:"直连",Name:initial.Title,Warning:directWarning){
+                                Released=true,ProbedConnected=probe.Connected,ProbedBluetooth=probe.Bluetooth
+                            };
+                        }
+                    }
                     continue;
                 }
                 var d=Reports.Find();
@@ -94,6 +125,8 @@ sealed class Engine : IDisposable
         long start=Environment.TickCount64,ui=start-40;
         int pid=-1,count=0,rate=0;
         bool matched=false;
+        var radialDetector=new RadialDetector();
+        bool wasRadialOpen=false;
         try{
         while(!Restart && !stop.WaitOne(0) && ReferenceEquals(Desired,p)){
             int len=stream.Read(raw);
@@ -103,6 +136,27 @@ sealed class Engine : IDisposable
             if(!Frame.Parse(raw.AsSpan(0,len),out var frame)){
                 if(!keys.Reset())throw new IOException("键盘松开失败");
                 Report(null);continue;
+            }
+            long now=Environment.TickCount64;
+            if(radialDetector.Update(frame,RadialMode,now))RadialToggleRequested?.Invoke();
+            if(RadialOpen){
+                if(!wasRadialOpen){
+                    wasRadialOpen=true;
+                    if(!keys.Reset())throw new IOException("键盘松开失败");
+                    Report(null);
+                }
+                ObserveRadial?.Invoke(frame);
+                count++;
+                if(now-start>=1000){rate=(int)(count*1000L/(now-start));start=now;count=0;}
+                if(now-ui>=32){
+                    Current=new(model,"键盘 · 轮盘菜单",frame,Rate:rate,Name:p.Title,Mode:OutputMode.Keyboard);
+                    ui=now;
+                }
+                continue;
+            }
+            if(wasRadialOpen){
+                wasRadialOpen=false;
+                if(!keys.Reset())throw new IOException("键盘松开失败");
             }
             int foreground=Native.ForegroundPid();
             if(pid!=foreground){
@@ -114,7 +168,6 @@ sealed class Engine : IDisposable
             bool ok=keys.Submit(frame,p,allowed);
             Report(frame,!allowed,received);
             if(!ok)throw new IOException("Windows 未接受键盘输入，请检查目标程序");
-            long now=Environment.TickCount64;
             count++;
             if(now-start>=1000){rate=(int)(count*1000L/(now-start));start=now;count=0;}
             if(now-ui>=32){
@@ -138,13 +191,14 @@ sealed class Engine : IDisposable
         long checkFilter=0;
         string filterWarning="";
         ITarget? target=null;
-        using var audio=new AudioScope();
+        using var audio=new AudioGuard();
         var mapper=new Mapper();
         var guide=new GuideSwitch();
         var navigation=GuideSwitch.Navigation();
         var barMapper=new Mapper();
         using var overlayInput=new GameBarInput(d.DevicePath);
-        bool previousBar=false,rawInput=false;
+        var radialDetector=new RadialDetector();
+        bool previousBar=false,rawInput=false,wasRadialOpen=false,pendingFeedback=false;
         long quietSince=-1;
         int seq=0,motors=0,rate=0,count=0,calN=0,invalid=0;
         double pitch=0,yaw=0;
@@ -270,6 +324,36 @@ sealed class Engine : IDisposable
                         mapper.PitchBias=pitch/calN;mapper.YawBias=yaw/calN;calEnd=0;
                     }
                 }
+                if(radialDetector.Update(f,RadialMode,Environment.TickCount64))RadialToggleRequested?.Invoke();
+                if(RadialOpen){
+                    if(change)pendingFeedback=true;
+                    if(!wasRadialOpen){
+                        wasRadialOpen=true;
+                        target?.Submit(default);
+                        if(motors!=0){
+                            bool led=pendingFeedback && (p.Light!=0 || lit),triggers=pendingFeedback && (p.HasResistance || resist || p.Adaptive!=null);
+                            Write(p,0,led,triggers,true);
+                            if(pendingFeedback){feedback=now;pendingFeedback=false;}
+                        }
+                    }
+                    guide.Rising(new Output(f.Held(16)?(ushort)0x400:(ushort)0,0,0,0,0,0,0));
+                    prev=clock.ElapsedTicks;
+                    ObserveRadial?.Invoke(f);
+                    count++;
+                    if(now-start>=1000){rate=(int)Math.Round(count*1000d/(now-start));count=0;start=now;}
+                    if(now-ui>=32){
+                        string note=target==null?"转换未就绪":p.ModeName+" · 轮盘菜单";
+                        Current=new(model,note,f,default,rate,target!=null && p.Xbox,p.Title,filterWarning!=""?filterWarning:warning,target==null?OutputMode.Direct:p.Mode,filter.Active,false){OverlayInput=fromOverlay};
+                        ui=now;
+                    }
+                    continue;
+                }
+                if(wasRadialOpen){
+                    wasRadialOpen=false;
+                    mapper=new Mapper{PitchBias=mapper.PitchBias,YawBias=mapper.YawBias};
+                    barMapper=new Mapper();
+                    prev=clock.ElapsedTicks;
+                }
                 var ticks=clock.ElapsedTicks;
                 bool bar=p.Xbox && (fromOverlay || GameBarFocused);
                 if(previousBar!=bar){
@@ -311,12 +395,16 @@ sealed class Engine : IDisposable
                         HoldStarted:bar?0:mapper.HoldStarted));
                     int next=Environment.TickCount64<Interlocked.Read(ref PulseUntil)?Volatile.Read(ref pulseMotors):target.Motors;
                     if(p.Rumble==0)next=0;
-                    if(change || now-feedback>=6){
-                        bool led=change && (p.Light!=0 || lit),triggers=change && (p.HasResistance || resist || p.Adaptive!=null);
-                        bool vib=motors!=next || (next!=0 && (change || now-feedback>200));
+                    bool fbChange=change || pendingFeedback;
+                    if(fbChange || now-feedback>=6){
+                        bool led=fbChange && (p.Light!=0 || lit),triggers=fbChange && (p.HasResistance || resist || p.Adaptive!=null);
+                        bool vib=motors!=next || (next!=0 && (fbChange || now-feedback>200));
                         if((led || triggers || vib) && (!warning.StartsWith("手柄反馈") || now-feedback>1000)){
                             Write(p,next,led,triggers,vib);
                             feedback=now;
+                            pendingFeedback=false;
+                        }else if(!led && !triggers && !vib){
+                            pendingFeedback=false;
                         }
                     }
                 }else ObserveInput?.Invoke(new(f,Received:received));

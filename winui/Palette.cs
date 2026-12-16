@@ -53,8 +53,8 @@ public partial class App
                 }
             }catch{desktopKey="";desktopColor=null;}
         }
-        if(!quitting && (compact.appliedColor!=Accent || full.appliedColor!=Accent)){
-            compact.ApplyAccent();full.ApplyAccent();
+        if(!quitting && (full.appliedColor!=Accent)){
+            full.ApplyAccent();
         }
     }
 }
@@ -100,13 +100,9 @@ public sealed partial class Dashboard
             appliedColor=color;
         }
         if(swatch!=null)swatch.Background=accent;
-        Button[] buttons=OutputButtons;
-        for(int i=0;i<buttons.Length;i++){
-            if(i==lastMode){buttons[i].Background=accent;buttons[i].Foreground=ink;}
-            else{buttons[i].ClearValue(BackgroundProperty);buttons[i].ClearValue(ForegroundProperty);}
-        }
     }
-    void PaletteControls(){
+    void PaletteControls(Panel? host=null){
+        var target=host??Page;
         var look=app.Look;
         var panel=new Grid{ColumnSpacing=8};
         panel.ColumnDefinitions.Add(new());panel.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
@@ -115,7 +111,7 @@ public sealed partial class Dashboard
         var custom=new Button{Content=swatch};
         ToolTipService.SetToolTip(custom,"选择自定义主题色");
         Grid.SetColumn(custom,1);panel.Children.Add(choice);panel.Children.Add(custom);
-        Row(Page,"主题色",128,panel);
+        Row(target,"交互主题色",128,panel);
         choice.SelectionChanged+=async (_,_)=>{
             if(choice.SelectedIndex<0)return;
             look.Palette=choice.SelectedIndex;app.ApplyAppearance();await app.RefreshPalette();
@@ -127,6 +123,6 @@ public sealed partial class Dashboard
             var c=picker.Color;look.Custom=(uint)(c.R<<16|c.G<<8|c.B);
             look.Palette=3;choice.SelectedIndex=3;app.ApplyAppearance();
         });
-        Hint(Page,"点击色块自选颜色。没有可用图片时使用 Windows 主题色。");
+        Hint(target,"交互主题色仅用于滑块与选中焦点，不改变双圆协议语义色。");
     }
 }

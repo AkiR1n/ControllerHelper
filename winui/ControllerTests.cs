@@ -3,10 +3,9 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using NAudio.Wave;
-using NAudio.CoreAudioApi;
 
 namespace ControllerHelper;
 
@@ -31,151 +30,128 @@ public partial class App
 
 static class SpeakerCheck
 {
-    internal static byte[] Chime(){
-        const int rate=48000, length=rate/2;
-        var pcm=new byte[length*4];
-        for(int i=0;i<length;i++){
-            double t=(i%(length/2))/(double)rate;
-            double envelope=Math.Min(1,t*80)*Math.Min(1,(.25-t)*10);
-            short sample=(short)(3000*envelope*Math.Sin(2*Math.PI*(i<length/2?523:659)*t));
-            System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(i*4),sample);
-            System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(i*4+2),sample);
-        }
-        return pcm;
-    }
-    internal static string Play(){
-        using var devices=new MMDeviceEnumerator();
-        MMDevice? speaker=null;
-        try{
-            foreach(var device in devices.EnumerateAudioEndPoints(DataFlow.Render,DeviceState.Active)){
-                if(!device.FriendlyName.Contains("DualSense",StringComparison.OrdinalIgnoreCase)){device.Dispose();continue;}
-                if(speaker!=null){device.Dispose();return "发现多个 DualSense 播放设备，请只连接一只手柄。";}
-                speaker=device;
-            }
-            if(speaker==null)return "未找到 DualSense 播放设备，请用 USB 连接并检查 Windows 音频设置。";
-            if(speaker.AudioEndpointVolume.Mute || speaker.AudioEndpointVolume.MasterVolumeLevelScalar<=0)return "手柄音频已静音或音量为零。";
-            using var stream=new RawSourceWaveStream(new MemoryStream(Chime()),new WaveFormat(48000,16,2));
-            using var output=new WasapiOut(speaker,AudioClientShareMode.Shared,false,60);
-            var done=new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            output.PlaybackStopped+=(_,e)=>done.TrySetResult(e.Exception);
-            output.Init(stream);output.Play();
-            if(!done.Task.Wait(3000)){output.Stop();return "播放超时，请检查手柄音频设备。";}
-            var error=done.Task.Result;
-            return error==null?"测试音已播放。":"播放出错 · "+error.Message;
-        }finally{speaker?.Dispose();}
-    }
+    internal static byte[] Chime()=>AudioGuard.BuildSpeakerChimePcm();
+    internal static string Play()=>AudioGuard.PlaySpeakerChime();
 }
 
 public sealed partial class Dashboard
 {
     bool testingSound;
     internal ToggleSwitch? AdaptiveSwitch,GlobalOverride;
-    internal Button? ApplyEffects;
     internal PageComboBox? TriggerScope;
     internal PageComboBox[] EffectMode=new PageComboBox[2];
-    void ControllerTests(){
-        Header(Page,"手柄测试");
+    DispatcherQueueTimer? triggerDebounce;
+
+    // Inline controller rumble & speaker test bar embedded inside Feedback & Audio (replaces standalone empty tab).
+    void AddInlineTestBar(Panel host){
         var controls=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};
-        var message=new TextBlock{TextWrapping=TextWrapping.Wrap,Opacity=.8,FontSize=13,
-            Text="测试音从手柄播放。每次震动 0.35 秒，强度取自当前方案。"};
-        var tone=new Button{Content="播放测试音"};
+        var message=new TextBlock{TextWrapping=TextWrapping.Wrap,Opacity=.78,FontSize=12,
+            Text="每次震动 0.35 秒，强度取自当前方案；测试音从 USB 手柄播放。"};
+        foreach(var (name,mask) in new[]{("左侧震动",0x7500),("右侧震动",0x0075),("双侧震动",0x6565)}){
+            var test=new Button{Content=name,Height=30,Padding=new(10,0,10,0)};
+            test.Click+=(_,_)=>{
+                if(app.engine is not {Current:{Virtual:true,Raw:not null}} engine || app.Paused || !engine.Desired.Virtual){
+                    message.Text="请连接手柄并启用虚拟输出（或点上方「临时试玩」）后再测试震动。";return;
+                }
+                if(engine.Desired.Rumble==0){message.Text="当前生效方案的震动强度为零。";return;}
+                engine.TestRumble(mask);
+                LiveOrb.TriggerRumbleShake(320);
+                message.Text=name+" · "+engine.Desired.Rumble+"%";
+            };
+            controls.Children.Add(test);
+        }
+        var tone=new Button{Content="试听双音",Height=30,Padding=new(10,0,10,0)};
         tone.Click+=async (_,_)=>{
             if(testingSound || App.Testing)return;
-            if(app.engine?.Current is not {Raw:{BT:false},Released:false}){message.Text="请用 USB 连接手柄并退出直连或暂停。";return;}
             testingSound=true;tone.IsEnabled=false;message.Text="正在播放…";
-            try{message.Text=await Task.Run(SpeakerCheck.Play);}
+            try{message.Text=await Task.Run(AudioGuard.PlaySpeakerChime);}
             catch(Exception ex){message.Text="试听失败 · "+ex.Message;}
             finally{testingSound=false;tone.IsEnabled=true;}
         };
         controls.Children.Add(tone);
-        foreach(var (name,mask) in new[]{("左侧震动",0x7500),("右侧震动",0x0075),("双侧震动",0x6565)}){
-            var test=new Button{Content=name};
-            test.Click+=(_,_)=>{
-                if(app.engine is not {Current:{Virtual:true,Raw:not null}} engine || app.Paused || !engine.Desired.Virtual){
-                    message.Text="请连接手柄并启用虚拟输出后再测试震动。";return;
-                }
-                if(engine.Desired.Rumble==0){message.Text="当前生效方案的震动强度为零。";return;}
-                engine.TestRumble(mask);message.Text=name+" "+engine.Desired.Rumble+"%";
-            };
-            controls.Children.Add(test);
-        }
-        Page.Children.Add(controls);Page.Children.Add(message);
+        host.Children.Add(controls);
+        host.Children.Add(message);
     }
 
-    void AdaptiveControls(Profile profile){
-        Header(Page,"自适应扳机");
+    // Instant 220ms debounced adaptive triggers (no manual Apply button required!).
+    void AdaptiveControls(Panel container,Profile profile){
+        Header(container,"自适应扳机");
         var scope=TriggerScope=new PageComboBox{ItemsSource=new[]{"当前方案","全局覆盖"},
             SelectedIndex=app.Triggers.Enabled?1:0,HorizontalAlignment=HorizontalAlignment.Stretch};
-        Row(Page,"设置范围",130,scope);
+        Row(container,"设置范围",130,scope);
         var host=new StackPanel{Spacing=8};
-        Page.Children.Add(host);
+        container.Children.Add(host);
         void Show(){
             host.Children.Clear();
             bool global=scope.SelectedIndex==1;
             var pair=global?app.Triggers:profile.TriggerEffects??TriggerPair.Default;
-            if(!global && app.Triggers.Enabled)Hint(host,"全局覆盖已开启。关闭后，此方案的设置才会生效。");
+            if(!global && app.Triggers.Enabled)Hint(host,"全局覆盖已开启，关闭后此方案的扳机设置才会生效。");
             GlobalOverride=null;
             if(global){
-                GlobalOverride=new ToggleSwitch{IsOn=pair.Enabled,OnContent="",OffContent=""};
+                GlobalOverride=new ToggleSwitch{IsOn=pair.Enabled,OnContent="",OffContent="",MinWidth=0,Width=40,HorizontalAlignment=HorizontalAlignment.Right};
                 Describe(GlobalOverride,"覆盖所有方案");
-                Row(host,"覆盖所有方案",164,GlobalOverride);
+                Row(host,"覆盖所有方案",180,GlobalOverride);
             }
             Effects(host,profile,global,pair,GlobalOverride);
         }
         scope.SelectionChanged+=(_,_)=>Show();
         Show();
-        Hint(Page,profile.Virtual?"仅支持 DualSense 和 Edge。起点每档 10%，阻力分 8 级。":"切到虚拟手柄后，扳机设置才会生效。");
+        Hint(container,profile.Virtual?"滑块调整后 0.2 秒即时写入手柄，边扣 L2/R2 边调手感。起点每档 10%，阻力分 8 级。":"切到虚拟手柄后，自适应扳机设置才会生效。");
     }
+
     void Effects(StackPanel host,Profile profile,bool global,TriggerPair initial,ToggleSwitch? enabled){
         var options=new StackPanel{Spacing=8};
         host.Children.Add(options);
         const string syncLabel="两侧同步自适应扳机";
-        var sync=AdaptiveSwitch=new ToggleSwitch{IsOn=initial.Synchronized || (!global && !initial.Enabled),OnContent="",OffContent=""};
+        var sync=AdaptiveSwitch=new ToggleSwitch{IsOn=initial.Synchronized || (!global && !initial.Enabled),OnContent="",OffContent="",MinWidth=0,Width=40,HorizontalAlignment=HorizontalAlignment.Right};
         Describe(sync,syncLabel);
-        Row(options,syncLabel,164,sync);
-        // Keep the old fixed-resistance report until the user applies new settings.
-        bool legacy=!global && !initial.Enabled && profile.Resistance>0;
-        if(legacy)Hint(options,"当前使用旧版固定阻力。点「应用到当前方案」后切换到下方设置。");
-        var legacyHint=legacy?options.Children.Last():null;
+        Row(options,syncLabel,180,sync);
         var sides=new Grid{ColumnSpacing=16};
         sides.ColumnDefinitions.Add(new());sides.ColumnDefinitions.Add(new());
         var sideHost=new ContentControl{Content=sides,HorizontalContentAlignment=HorizontalAlignment.Stretch};
         options.Children.Add(sideHost);
-        var apply=ApplyEffects=new Button{Content=global?"应用到所有方案":"应用到当前方案"};
-        var state=new TextBlock{VerticalAlignment=VerticalAlignment.Center,Opacity=.8,TextWrapping=TextWrapping.Wrap};
-        options.Children.Add(new StackPanel{Orientation=Orientation.Horizontal,Spacing=10,Children={apply,state}});
+        var state=new TextBlock{FontSize=12,Opacity=.76,Text=initial.Enabled?"即时同步已就绪":"已关闭"};
+        options.Children.Add(state);
+
+        bool legacy=!global && !initial.Enabled && profile.Resistance>0;
         var values=new[]{initial.Left,initial.Right};
         if(legacy)values[0]=values[1]=new(TriggerStyle.Constant,20,profile.Resistance*25);
         bool restoring=false;
-        void Updated(){state.Text="尚未应用";}
-        void Save(TriggerPair pair){
+
+        void Commit(bool enableFlag){
+            var right=sync.IsOn?values[0]:values[1];
+            bool anyStyle=values[0].Style!=TriggerStyle.Off || right.Style!=TriggerStyle.Off;
+            var pair=new TriggerPair(global?enableFlag:anyStyle,values[0],right){Synchronized=sync.IsOn};
             try{
                 if(global)app.SetTriggers(pair);
                 else{profile.TriggerEffects=pair;app.Change();}
                 initial=pair;
-                if(legacyHint!=null)legacyHint.Visibility=Visibility.Collapsed;
-                if(pair.Synchronized && values[1]!=pair.Right){
-                    values[1]=pair.Right;
-                    sides.Children.RemoveAt(1);
-                    Side(1,"R2  右扳机");
-                    Layout();
-                }
-                state.Text=pair.Enabled?(!global && app.Triggers.Enabled?"已保存，全局覆盖中":"已应用"):"已恢复各方案的设置";
+                AxisView?.Refresh();
+                state.Text=pair.Enabled?(!global && app.Triggers.Enabled?"已保存（全局覆盖中）":"已实时写入手柄"):"已关闭";
             }catch(Exception e){
                 if(enabled!=null){restoring=true;enabled.IsOn=initial.Enabled;restoring=false;}
                 state.Text="保存失败";Log.Write(e.Message);
             }
         }
-        void Visible(){
-            options.Visibility=enabled?.IsOn==false?Visibility.Collapsed:Visibility.Visible;
+
+        void ScheduleCommit(){
+            state.Text="正在写入手柄…";
+            triggerDebounce?.Stop();
+            triggerDebounce=DispatcherQueue.CreateTimer();
+            triggerDebounce.Interval=TimeSpan.FromMilliseconds(220);
+            triggerDebounce.IsRepeating=false;
+            triggerDebounce.Tick+=(_,_)=>Commit(enabled?.IsOn??true);
+            triggerDebounce.Start();
         }
+
+        void Visible()=>options.Visibility=enabled?.IsOn==false?Visibility.Collapsed:Visibility.Visible;
         if(enabled!=null)enabled.Toggled+=(_,_)=>{
             Visible();
             if(restoring)return;
-            if(!enabled.IsOn)Save(initial with{Enabled=false});else Updated();
+            Commit(enabled.IsOn);
         };
-        apply.Click+=(_,_)=>Save(new(true,values[0],sync.IsOn?values[0]:values[1]){Synchronized=sync.IsOn});
         Visible();
+
         void Side(int i,string label){
             var panel=new StackPanel{Spacing=4};
             Grid.SetColumn(panel,i);sides.Children.Add(panel);
@@ -192,22 +168,22 @@ public sealed partial class Dashboard
                 var row=Row(parameters,name,38,slider);
                 var number=new TextBlock{Text=value+unit,HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center};
                 row.ColumnDefinitions.Add(new(){Width=new(44)});Grid.SetColumn(number,2);row.Children.Add(number);
-                slider.ValueChanged+=(_,e)=>{int n=(int)e.NewValue;number.Text=n+unit;change(n);Updated();};
+                slider.ValueChanged+=(_,e)=>{int n=(int)e.NewValue;number.Text=n+unit;change(n);ScheduleCommit();};
                 return row;
             }
             Range("起点",0,90,10,values[i].Start,"%",n=>values[i]=values[i] with{Start=n});
             Range("强度",1,100,1,values[i].Strength,"%",n=>values[i]=values[i] with{Strength=n});
             var rate=Range("频率",1,40,1,values[i].Frequency," Hz",n=>values[i]=values[i] with{Frequency=n});
-            void Sync(){
+            void SyncSide(){
                 parameterHost.IsEnabled=choice.SelectedIndex>0;
                 rate.Visibility=choice.SelectedIndex==3?Visibility.Visible:Visibility.Collapsed;
             }
             choice.SelectionChanged+=(_,_)=>{
                 if(choice.SelectedIndex<0)return;
                 values[i]=values[i] with{Style=(TriggerStyle)choice.SelectedIndex};
-                Sync();Updated();
+                SyncSide();ScheduleCommit();
             };
-            Sync();
+            SyncSide();
         }
         Side(0,"L2  左扳机");Side(1,"R2  右扳机");
         void Layout(){
@@ -217,7 +193,7 @@ public sealed partial class Dashboard
             Grid.SetColumnSpan(first,sync.IsOn?2:1);
             sides.Children[1].Visibility=sync.IsOn?Visibility.Collapsed:Visibility.Visible;
         }
-        sync.Toggled+=(_,_)=>{Layout();Updated();};
+        sync.Toggled+=(_,_)=>{Layout();ScheduleCommit();};
         Layout();
     }
 }

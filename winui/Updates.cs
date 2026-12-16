@@ -289,7 +289,7 @@ public sealed partial class Dashboard
         InstallUpdate=new Button{Content="更新并重启"};
         CheckUpdate.Click+=async (_,_)=>await app.RunUpdate(false);
         InstallUpdate.Click+=async (_,_)=>{
-            if(!App.Testing && Shell.MessageBox(App.Handle(window),"安装时会短暂断开手柄并重启到托盘。现在更新？","ControllerHelper",0x124)==6)
+            if(App.Testing || await app.ConfirmAsync(XamlRoot,RequestedTheme,"更新并重启","安装时会短暂断开手柄并重启到托盘，确定现在更新？"))
                 await app.RunUpdate(true);
         };
         updateText=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=13,Opacity=.8};

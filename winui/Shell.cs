@@ -105,24 +105,33 @@ internal sealed class Shell : IDisposable
         if(previous!=0)DestroyIcon(previous);
     }
     public void Tip(string text){
-        if(text.Length>120)text=text[..120];
+        text=text.Replace("\r\n","\n").TrimEnd('\r','\n');
+        if(text.Length>120)text=text[..120].TrimEnd('\r','\n');
         if(data.tip==text)return;
         data.tip=text;
-        Shell_NotifyIcon(1,ref data);
+        if(!HasTray)return;
+        var update=data;
+        update.flags=4; // NIF_TIP
+        Shell_NotifyIcon(1,ref update);
     }
     nint Process(nint h,uint msg,nint w,nint l,nuint id,nuint ctx){
         if(msg==recreated)Shell_NotifyIcon(0,ref data);
         if(msg==0x0312 && w!=0){
             int slot=Array.IndexOf(ids,(int)w);
-            if(slot>=0){dispatch(slot switch{0=>3,1=>1,2=>2,_=>5});return 0;}
+            if(slot>=0){dispatch(slot switch{0=>3,1=>1,2=>2,3=>5,4=>6,_=>5});return 0;}
         }
         if(msg==data.message && w==1){
             if(l==0x202)dispatch(0);
+            if(l==0x208)dispatch(3);
             if(l==0x205){
                 var menu=CreatePopupMenu();
                 try{
-                    AppendMenu(menu,0,1,"快捷面板");AppendMenu(menu,0,2,"完整面板");
-                    AppendMenu(menu,0,3,"暂停 / 恢复");AppendMenu(menu,0x800,0,"");AppendMenu(menu,0,4,"退出");
+                    AppendMenu(menu,0,1,"快捷浮岛");
+                    AppendMenu(menu,0,2,"完整工作台");
+                    AppendMenu(menu,0,6,"轮盘浮窗");
+                    AppendMenu(menu,0,3,"暂停 / 恢复");
+                    AppendMenu(menu,0x800,0,"");
+                    AppendMenu(menu,0,4,"退出");
                     GetCursorPos(out var point);
                     SetForegroundWindow(h);
                     var command=TrackPopupMenu(menu,0x102,point.X,point.Y,0,h,0);

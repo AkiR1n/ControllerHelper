@@ -10,8 +10,8 @@ namespace ControllerHelper;
 
 internal readonly record struct Shortcut(uint Modifiers,uint Key)
 {
-    internal const int Count=4;
-    internal static readonly string[] Labels=["暂停 / 恢复","快捷面板","完整面板","操作日志"];
+    internal const int Count=5;
+    internal static readonly string[] Labels=["暂停 / 恢复","快捷浮岛","完整工作台","操作日志","轮盘浮窗"];
     internal static readonly uint[] Masks=[3,6,5,7,2,1,4];
     internal static readonly uint[] Keys=Enumerable.Range(112,12).Concat(Enumerable.Range(65,26))
         .Concat(Enumerable.Range(48,10)).Select(n=>(uint)n).ToArray();
@@ -26,13 +26,18 @@ internal readonly record struct Shortcut(uint Modifiers,uint Key)
 internal sealed record GeneralOptions
 {
     public bool Silent {get;init;}
-    public Shortcut[] Bindings {get;init;}=[new(3,123),default,default,default];
+    public bool HudEnabled {get;init;}=true;
+    public RadialTrigger RadialTrigger {get;init;}=RadialTrigger.PsOptions;
+    public Shortcut[] Bindings {get;init;}=[new(3,123),default,default,default,default];
     internal static GeneralOptions Parse(string json){
         var prefs=JsonSerializer.Deserialize<GeneralOptions>(json)??throw new InvalidDataException();
-        if(prefs.Bindings is not {Length:Shortcut.Count} || prefs.Bindings.Any(k=>!k.Valid) ||
-            prefs.Bindings.Where(k=>k!=default).GroupBy(k=>k).Any(group=>group.Count()>1))
+        var bindings=prefs.Bindings;
+        if(bindings is {Length:4})bindings=[..bindings,default];
+        if(bindings is not {Length:Shortcut.Count} || bindings.Any(k=>!k.Valid) ||
+            bindings.Where(k=>k!=default).GroupBy(k=>k).Any(group=>group.Count()>1))
             throw new InvalidDataException();
-        return prefs;
+        if(!Enum.IsDefined(prefs.RadialTrigger))throw new InvalidDataException();
+        return prefs with{Bindings=bindings};
     }
 }
 
@@ -76,6 +81,7 @@ public partial class App
             File.Move(GeneralFile+".tmp",GeneralFile,true);
         }
         General=next;
+        if(engine!=null)engine.RadialMode=next.RadialTrigger;
     }
     internal bool Bound(int slot)=>shell?.Bound(slot)==true;
     void RegisterShortcuts(){
@@ -88,7 +94,7 @@ public partial class App
         string hint="暂停或恢复所有方案";
         if(Bound(0))hint+=" · "+General.Bindings[0];
         else if(General.Bindings[0]!=default)hint+=" · 快捷键已被占用";
-        foreach(var panel in new[]{full,compact})ToolTipService.SetToolTip(panel.Pause,hint);
+        if(full!=null)ToolTipService.SetToolTip(full.Pause,hint);
     }
     internal string ChangeShortcut(int slot,Shortcut key){
         if(!key.Valid)return "请选择其他组合，避免影响正常输入或关闭窗口。";
@@ -108,19 +114,19 @@ public partial class App
 
 public sealed partial class Dashboard
 {
-    internal ToggleSwitch? LoginToggle,SilentToggle,AdminToggle;
+    internal ToggleSwitch? LoginToggle,SilentToggle,AdminToggle,HudToggle;
     internal Button[] BindingButtons=new Button[Shortcut.Count];
-    ToggleSwitch GeneralSwitch(string label,bool enabled,Action<bool> apply,Panel? host=null,int labelWidth=180){
+    ToggleSwitch GeneralSwitch(string label,bool enabled,Action<bool> apply,Panel? host=null,int labelWidth=200){
         var toggle=new ToggleSwitch{IsOn=enabled,OnContent="",OffContent="",MinWidth=0,Width=40,HorizontalAlignment=HorizontalAlignment.Right};
         Describe(toggle,label);
         Row(host??Page,label,labelWidth,toggle);
         bool rollback=false;
-        toggle.Toggled+=(_,_)=>{
+        toggle.Toggled+=async (_,_)=>{
             if(rollback)return;
             try{apply(toggle.IsOn);}
             catch(Exception ex){
                 rollback=true;toggle.IsOn=!toggle.IsOn;rollback=false;
-                Shell.MessageBox(App.Handle(window),ex.Message,"无法保存设置",48);
+                await app.ShowMessageAsync(XamlRoot,RequestedTheme,"无法保存设置",ex.Message);
             }
         };
         return toggle;
@@ -129,8 +135,24 @@ public sealed partial class Dashboard
         Header(Page,"启动");
         LoginToggle=GeneralSwitch("开机自启动",app.StartAtLogin,app.SetLogin);
         LoginToggle.IsEnabled=app.LoginAvailable;
-        SilentToggle=GeneralSwitch("静默启动",app.General.Silent,v=>app.SaveGeneral(app.General with {Silent=v}));
-        Hint(Page,"静默启动时只显示托盘图标。管理员权限仍需 Windows 确认。");
+        SilentToggle=GeneralSwitch("静默启动（仅显示托盘双圆）",app.General.Silent,v=>app.SaveGeneral(app.General with {Silent=v}));
+        Hint(Page,"托盘图标支持左键呼出浮岛、中键一键暂停或恢复。");
+
+        Header(Page,"叠加浮层与轮盘");
+        HudToggle=GeneralSwitch("切游戏 / 切模式时显示高透 HUD 胶囊",app.General.HudEnabled,v=>app.SaveGeneral(app.General with {HudEnabled=v}));
+        var radialChoice=new PageComboBox{
+            ItemsSource=RadialTriggers.Labels,
+            SelectedIndex=(int)app.General.RadialTrigger,
+            HorizontalAlignment=HorizontalAlignment.Stretch
+        };
+        Describe(radialChoice,"手柄呼出轮盘组合键");
+        radialChoice.SelectionChanged+=(_,_)=>{
+            if(radialChoice.SelectedIndex>=0 && !syncing)
+                app.SaveGeneral(app.General with{RadialTrigger=(RadialTrigger)radialChoice.SelectedIndex});
+        };
+        Row(Page,"手柄呼出轮盘组合键",180,radialChoice);
+        Hint(Page,"游戏中按组合键呼出方案 B 高透极坐标轮盘：左摇杆选协议色球、松手确认、右摇杆调强度、○ 收起。");
+
         Header(Page,"全局快捷键");
         for(int i=0;i<Shortcut.Count;i++){
             int slot=i;
@@ -151,31 +173,8 @@ public sealed partial class Dashboard
         }
         PermissionPage();
     }
-    internal ContentDialog ShortcutDialog(int slot){
-        var current=app.General.Bindings[slot];
-        var masks=new PageComboBox{ItemsSource=Shortcut.Masks.Select(Shortcut.ModifierName).ToArray(),
-            SelectedIndex=Math.Max(0,Array.IndexOf(Shortcut.Masks,current.Modifiers)),Width=180};
-        var keys=new PageComboBox{ItemsSource=Shortcut.Keys.Select(Shortcut.KeyName).ToArray(),
-            SelectedIndex=Array.IndexOf(Shortcut.Keys,current.Key),PlaceholderText="选择按键",Width=112};
-        Describe(masks,"修饰键");Describe(keys,"按键");
-        var message=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=13};
-        var dialog=new ContentDialog{XamlRoot=XamlRoot,RequestedTheme=RequestedTheme,Title=Shortcut.Labels[slot],
-            PrimaryButtonText="保存",SecondaryButtonText="清除",CloseButtonText="取消",IsSecondaryButtonEnabled=current!=default,
-            Content=new StackPanel{Spacing=12,Children={
-                new StackPanel{Orientation=Orientation.Horizontal,Spacing=10,Children={masks,keys}},message
-            }}};
-        dialog.IsPrimaryButtonEnabled=keys.SelectedIndex>=0;
-        keys.SelectionChanged+=(_,_)=>dialog.IsPrimaryButtonEnabled=keys.SelectedIndex>=0;
-        dialog.PrimaryButtonClick+=(_,e)=>{
-            message.Text=app.ChangeShortcut(slot,new(Shortcut.Masks[masks.SelectedIndex],Shortcut.Keys[keys.SelectedIndex]));
-            e.Cancel=message.Text!="";
-        };
-        dialog.SecondaryButtonClick+=(_,e)=>{
-            message.Text=app.ChangeShortcut(slot,default);
-            e.Cancel=message.Text!="";
-        };
-        return dialog;
-    }
+    internal ContentDialog ShortcutDialog(int slot)=>
+        HotkeyBox.CreateShortcutDialog(XamlRoot,RequestedTheme,Shortcut.Labels[slot],app.General.Bindings[slot],key=>app.ChangeShortcut(slot,key));
     async System.Threading.Tasks.Task EditShortcut(int slot){
         await ShortcutDialog(slot).ShowAsync();
     }

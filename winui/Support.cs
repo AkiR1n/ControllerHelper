@@ -46,6 +46,7 @@ public sealed partial class Dashboard
         return group;
     }
     void SupportPage(){
+        ThemePage();
         UpdateControls();
         var feedback=SupportGroup("GitHub 反馈","\uE8F2");
         var copy=new Button{Content="复制环境信息",Style=(Style)Application.Current.Resources["AccentButtonStyle"]};

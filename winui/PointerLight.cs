@@ -78,7 +78,7 @@ public sealed partial class Dashboard
     void CollectLightSurfaces(FrameworkElement element,Rect area){
         if(element==Glow || element==Art || !element.IsLoaded || element.Visibility!=Visibility.Visible ||
             !element.IsHitTestVisible || element.ActualWidth<1 || element.ActualHeight<1)return;
-        bool card=element==DeviceCard || element==ProfileCard || element==OutputCard || element==Editor;
+        bool card=element==DeviceCard || element==ProfileCard || element==Editor;
         if(!card && !LightSurface(element) && element is not (Panel or ScrollViewer or Border))return;
         var rect=element.TransformToVisual(Root).TransformBounds(new(0,0,element.ActualWidth,element.ActualHeight));
         if(rect.Right<area.Left || rect.Left>area.Right || rect.Bottom<area.Top || rect.Top>area.Bottom)return;
@@ -122,7 +122,8 @@ public sealed partial class Dashboard
         return count;
     }
     internal int LightDemo(){
-        var point=Xbox.TransformToVisual(Root).TransformPoint(new(Xbox.ActualWidth-3,Xbox.ActualHeight*.5));
+        var anchor=Preferences;
+        var point=anchor.TransformToVisual(Root).TransformPoint(new(anchor.ActualWidth-3,anchor.ActualHeight*.5));
         return ShowLight(point);
     }
 }

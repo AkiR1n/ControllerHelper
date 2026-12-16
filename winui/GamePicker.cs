@@ -12,10 +12,19 @@ using Windows.System;
 namespace ControllerHelper;
 internal sealed class GamePicker : ContentDialog
 {
+    static readonly HashSet<string> Launchers=new(StringComparer.OrdinalIgnoreCase){
+        "steam.exe","steamwebhelper.exe","epicgameslauncher.exe","eadesktop.exe",
+        "upc.exe","ubisoftconnect.exe","battle.net.exe","riotclientservices.exe",
+        "riotclientux.exe","wegame.exe","hyp.exe","launcher.exe",
+        "gog galaxy.exe","playnite.desktopapp.exe"
+    };
+    internal static bool IsLauncher(string exe)=>!string.IsNullOrEmpty(exe) && Launchers.Contains(Path.GetFileName(exe));
+
     internal sealed record Entry(string Exe,string Title,bool Windowed,bool Bound){
+        public bool Launcher=>IsLauncher(Exe);
         public string Caption=>Title.Length==0?Path.GetFileName(Exe):Path.GetFileName(Exe)+"  ·  "+Title;
-        public string Status=>Bound?"已绑定":Windowed?"":"后台";
-        public string Details=>Caption+Environment.NewLine+Exe;
+        public string Status=>Bound?"已绑定":Launcher?"启动器":Windowed?"":"后台";
+        public string Details=>Caption+Environment.NewLine+Exe+(Launcher && !Bound?Environment.NewLine+"提示：这是启动器，建议选游戏本体":"");
     }
     readonly HashSet<string> bound;
     Entry[] entries=[];
@@ -120,12 +129,25 @@ internal sealed class GamePicker : ContentDialog
         Rows.Items.Clear();
         CountLabel.Text=items.Length>0?$"{items.Length} 个程序":"无匹配程序";
         foreach(var entry in items){
+            var rowGrid=new Grid{ColumnSpacing=10};
+            rowGrid.ColumnDefinitions.Add(new(){Width=new(20)});
+            rowGrid.ColumnDefinitions.Add(new(){Width=new(1,GridUnitType.Star)});
+
+            UIElement icon=ExeIcon.Get(entry.Exe,large:false) is { } img
+                ? new Image{Source=img,Width=20,Height=20,VerticalAlignment=VerticalAlignment.Center}
+                : new FontIcon{Glyph="\uE756",FontSize=15,Opacity=0.72,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
+            rowGrid.Children.Add(icon);
+
             var text=new StackPanel{Spacing=2,Margin=new(0,4,0,4)};
             string label=Recent(entry)?"最近前台":entry.Status;
             text.Children.Add(new TextBlock{Text=(label==""?"":"["+label+"]  ")+entry.Caption,
                 FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis});
-            text.Children.Add(new TextBlock{Text=entry.Exe,FontSize=11,Opacity=.75,TextTrimming=TextTrimming.CharacterEllipsis});
-            var row=new ListViewItem{Tag=entry,Content=text,HorizontalContentAlignment=HorizontalAlignment.Stretch,Padding=new(7,2,7,2)};
+            string subtitle=entry.Launcher && !entry.Bound?entry.Exe+" · 建议选游戏本体":entry.Exe;
+            text.Children.Add(new TextBlock{Text=subtitle,FontSize=11,Opacity=.75,TextTrimming=TextTrimming.CharacterEllipsis});
+            Grid.SetColumn(text,1);
+            rowGrid.Children.Add(text);
+
+            var row=new ListViewItem{Tag=entry,Content=rowGrid,HorizontalContentAlignment=HorizontalAlignment.Stretch,Padding=new(7,2,7,2)};
             ToolTipService.SetToolTip(row,entry.Details);
             row.DoubleTapped+=(_,_)=>{SelectedPath=entry.Exe;Accepted=true;Hide();};
             Rows.Items.Add(row);

@@ -8,6 +8,8 @@ on:
   push:
     branches:
       - main
+      - 'feat/**'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -43,3 +45,10 @@ jobs:
           if ($p.ExitCode -ne 0) {
             throw "--test failed with exit code $($p.ExitCode)"
           }
+
+      - name: Upload CI release build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ControllerHelper-ci-release
+          path: ci-release
+          retention-days: 7

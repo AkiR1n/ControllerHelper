@@ -316,6 +316,105 @@ static class Tests
                 Check(!loaded.Profiles[0].Virtual && loaded.Profiles[1].Xbox,"settings roundtrip preserves direct and Xbox");
             }finally{File.Delete(temp);}
             p.Keys[0]=19;try{p.Validate();throw new Exception("bad map accepted");}catch(InvalidDataException){output.Add("PASS invalid map rejected");}
+            // AudioGuard quadraphonic detection & 4-channel haptic PCM
+            Check(!AudioGuard.IsQuadraphonic(2,0x03u) && !AudioGuard.IsQuadraphonic(2,0u) &&
+                  AudioGuard.IsQuadraphonic(4,0x33u) && !AudioGuard.IsQuadraphonic(4,0x03u) &&
+                  !AudioGuard.IsQuadraphonic(4,0x0Fu) && AudioGuard.IsQuadraphonic(4,0u) &&
+                  AudioGuard.IsQuadraphonic(6,0x3Fu),"AudioGuard.IsQuadraphonic masks");
+            Check(AudioGuard.ReadChannelMask(new AudioGuard.QuadPcmWaveFormat(48000))==0x33u &&
+                  AudioGuard.ReadChannelMask(new NAudio.Wave.WaveFormat(48000,16,2))==0u &&
+                  AudioGuard.ReadChannelMask(new NAudio.Wave.WaveFormatExtensible(48000,16,4))==0x0Fu,
+                  "AudioGuard.ReadChannelMask WaveFormatExtensible");
+            _ = AudioGuard.Inspect();
+            {
+                var quadPcm=AudioGuard.BuildQuadHapticPcm(48000);
+                int quadFrames=(int)Math.Round(48000*0.42);
+                int halfFrames=quadFrames/2;
+                Check(quadPcm.Length==quadFrames*8,"quad haptic PCM length");
+                bool frontSilent=true;
+                int peakL1=0,peakR1=0,peakL2=0,peakR2=0;
+                for(int i=0;i<quadFrames;i++){
+                    int off=i*8;
+                    short fl=System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(quadPcm.AsSpan(off,2));
+                    short fr=System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(quadPcm.AsSpan(off+2,2));
+                    short bl=System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(quadPcm.AsSpan(off+4,2));
+                    short br=System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(quadPcm.AsSpan(off+6,2));
+                    if(fl!=0 || fr!=0)frontSilent=false;
+                    int al=Math.Abs((int)bl),ar=Math.Abs((int)br);
+                    if(i<halfFrames){if(al>peakL1)peakL1=al;if(ar>peakR1)peakR1=ar;}
+                    else{if(al>peakL2)peakL2=al;if(ar>peakR2)peakR2=ar;}
+                }
+                Check(frontSilent && peakL1>15000 && peakR1==0 && peakL2==0 && peakR2>15000,
+                    $"quad haptic PCM channel isolation L1={peakL1} R1={peakR1} L2={peakL2} R2={peakR2}");
+            }
+            // RadialDetector debounce, single rising edge, and re-arm after release
+            {
+                Check(RadialTriggers.Labels.Length==Enum.GetValues<RadialTrigger>().Length,"radial trigger labels count");
+                var rd=new RadialDetector();
+                var psOpt=neutral with{Bits=(1<<16)|(1<<9)};
+                var psOnly=neutral with{Bits=1<<16};
+                Check(!rd.Update(psOpt,RadialTrigger.PsOptions,1000) &&
+                      !rd.Update(psOpt,RadialTrigger.PsOptions,1119) &&
+                      rd.Update(psOpt,RadialTrigger.PsOptions,1120) &&
+                      !rd.Update(psOpt,RadialTrigger.PsOptions,1500) &&
+                      !rd.Update(psOnly,RadialTrigger.PsOptions,1550) &&
+                      !rd.Update(psOpt,RadialTrigger.PsOptions,1600) &&
+                      rd.Update(psOpt,RadialTrigger.PsOptions,1720),"RadialDetector PsOptions debounce and re-arm");
+                var muteKey=neutral with{Bits=1<<18};
+                rd.Reset();
+                Check(!rd.Update(muteKey,RadialTrigger.MuteHold,2000) &&
+                      !rd.Update(muteKey,RadialTrigger.MuteHold,2419) &&
+                      rd.Update(muteKey,RadialTrigger.MuteHold,2420) &&
+                      !rd.Update(muteKey,RadialTrigger.MuteHold,3000) &&
+                      !rd.Update(neutral,RadialTrigger.MuteHold,3050) &&
+                      !rd.Update(muteKey,RadialTrigger.MuteHold,3100) &&
+                      !rd.Update(muteKey,RadialTrigger.MuteHold,3300) &&
+                      !rd.Update(neutral,RadialTrigger.MuteHold,3350) &&
+                      !rd.Update(muteKey,RadialTrigger.MuteHold,3400) &&
+                      rd.Update(muteKey,RadialTrigger.MuteHold,3820),"RadialDetector MuteHold 420ms and re-arm");
+                Check(!rd.Update(psOpt,RadialTrigger.Disabled,4000) &&
+                      !rd.Update(psOpt,RadialTrigger.Disabled,5000) &&
+                      !rd.Update(muteKey,RadialTrigger.Disabled,6000) &&
+                      !rd.Update(muteKey,RadialTrigger.Disabled,7000),"RadialDetector Disabled never fires");
+            }
+            // Profile touch split mutual exclusion, WithParametersFrom, and single-profile JSON round-trip
+            {
+                var splitProfile=new Profile();
+                Check(!splitProfile.IsTouchSplit && splitProfile.Keys[17]==9 && splitProfile.Keys[23]==0 && splitProfile.Keys[24]==0,"touch split default off");
+                splitProfile.SetTouchSplit(true);
+                Check(splitProfile.IsTouchSplit && splitProfile.Keys[17]==0 && splitProfile.Keys[23]==9 && splitProfile.Keys[24]==10,"touch split enables left/right defaults and clears whole click");
+                splitProfile.Keys[23]=3;splitProfile.Keys[24]=4;
+                splitProfile.SetTouchSplit(true);
+                Check(splitProfile.IsTouchSplit && splitProfile.Keys[17]==0 && splitProfile.Keys[23]==3 && splitProfile.Keys[24]==4,"touch split preserves custom left/right bindings");
+                splitProfile.SetTouchSplit(false);
+                Check(!splitProfile.IsTouchSplit && splitProfile.Keys[17]==9 && splitProfile.Keys[23]==0 && splitProfile.Keys[24]==0,"touch split off clears left/right and restores whole click");
+                splitProfile.Keys[17]=10;
+                splitProfile.SetTouchSplit(false);
+                Check(!splitProfile.IsTouchSplit && splitProfile.Keys[17]==10 && splitProfile.Keys[23]==0 && splitProfile.Keys[24]==0,"touch split off preserves custom whole click");
+                splitProfile.Validate();
+
+                var dst=new Profile{Exe=@"C:\Games\Target.exe",Name="目标方案",WhileRunning=false,Mode=OutputMode.Direct,Left=5};
+                var src=new Profile{Exe=@"C:\Games\Source.exe",Name="来源方案",WhileRunning=true,Mode=OutputMode.XInput,Left=19,Rumble=42,Speaker=65};
+                src.SetTouchSplit(true);
+                var merged=dst.WithParametersFrom(src);
+                src.Keys[23]=1;
+                Check(merged.Exe==dst.Exe && merged.Name==dst.Name && merged.WhileRunning==dst.WhileRunning &&
+                      merged.Mode==OutputMode.XInput && merged.Left==19 && merged.Rumble==42 && merged.Speaker==65 &&
+                      merged.IsTouchSplit && merged.Keys[23]==9,"WithParametersFrom preserves identity and deep-copies parameters");
+
+                string singleJson=merged.ToSingleJson();
+                Check(!singleJson.Contains("Target.exe",StringComparison.OrdinalIgnoreCase),"ToSingleJson strips Exe");
+                var imported=Profile.FromSingleJson(singleJson);
+                Check(imported.Exe=="" && imported.Name=="目标方案" && imported.Mode==OutputMode.XInput &&
+                      imported.Left==19 && imported.Rumble==42 && imported.Speaker==65 && imported.IsTouchSplit,
+                      "ToSingleJson / FromSingleJson round trip");
+                var withExeImported=Profile.FromSingleJson(System.Text.Json.JsonSerializer.Serialize(merged,Settings.Format));
+                Check(withExeImported.Exe=="","FromSingleJson clears Exe");
+                foreach(var badJson in new[]{"","{\"Left\":999}","{\"Speaker\":150}"}){
+                    try{Profile.FromSingleJson(badJson);throw new Exception("invalid single json accepted");}
+                    catch(InvalidDataException){Check(true,"FromSingleJson rejects invalid profile");}
+                }
+            }
             if(mode=="--gamebar-test"){
                 // Interactive hardware regression. The operator opens and closes
                 // the overlay. Do not read profiles or synthesize any button presses.

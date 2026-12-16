@@ -96,14 +96,16 @@ public sealed class KeyVisual
         string? marking=Name switch{
             "L1" or "L2" or "R1" or "R2" or "L3" or "R3" or "PS"=>Name,
             "Share"=>"SHARE","Options"=>"OPTIONS","Guide"=>"XB","Fn 左" or "Fn 右"=>"Fn",
-            "左背键"=>"LB","右背键"=>"RB",_=>null
+            "左背键"=>"L背","右背键"=>"R背",_=>null
         };
         if(marking!=null){
-            var text=new TextBlock{Text=marking,FontFamily=new FontFamily("Segoe UI"),FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,
-                FontSize=marking=="OPTIONS"?6.5:marking=="SHARE"?8:10,TextAlignment=TextAlignment.Center,
+            bool paddle=Name is "左背键" or "右背键";
+            var text=new TextBlock{Text=marking,FontFamily=new FontFamily(paddle?"Segoe UI, Microsoft YaHei UI":"Segoe UI"),
+                FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,
+                FontSize=marking=="OPTIONS"?6.5:marking=="SHARE"?8:paddle?9:10,TextAlignment=TextAlignment.Center,
                 VerticalAlignment=VerticalAlignment.Center,IsTextScaleFactorEnabled=false};
-            var cap=new Border{Child=text,Width=marking is "SHARE" or "OPTIONS"?34:22,Height=Name.EndsWith("3") || Name=="Guide"?22:17,
-                CornerRadius=Name.EndsWith("3") || Name=="Guide"?new(11):Name.EndsWith("2")?new(8,8,4,4):new(5),
+            var cap=new Border{Child=text,Width=marking is "SHARE" or "OPTIONS"?34:paddle?24:22,Height=Name.EndsWith("3") || Name=="Guide"?22:17,
+                CornerRadius=Name.EndsWith("3") || Name=="Guide"?new(11):Name.EndsWith("2")?new(8,8,4,4):Name=="左背键"?new(7,4,4,9):Name=="右背键"?new(4,7,9,4):new(5),
                 BorderThickness=new(1.35),Margin=new(0)};
             void Tint()=>cap.BorderBrush=new SolidColorBrush(canvas.ActualTheme==ElementTheme.Dark?Microsoft.UI.Colors.White:Microsoft.UI.Colors.Black);
             canvas.ActualThemeChanged+=(_,_)=>Tint();Tint();

@@ -77,28 +77,29 @@ public partial class App
         return false;
     }
 
-    void OfferPermission(Dashboard panel){
+    void OfferPermission(FrameworkElement panel,Window host){
         if(Testing || !permissionPending || Busy)return;
         if(!panel.IsLoaded){
             void Ready(object sender,RoutedEventArgs e){
                 panel.Loaded-=Ready;
-                if((panel==full?fullWindow:quickWindow).AppWindow.IsVisible)OfferPermission(panel);
+                if(host.AppWindow.IsVisible)OfferPermission(panel,host);
             }
             panel.Loaded+=Ready;
             return;
         }
         permissionPending=false;
-        var other=panel==full?compact:full;
-        Busy=true;other.IsEnabled=false;
-        panel.DispatcherQueue.TryEnqueue(()=>{
+        bool isFull=host==fullWindow;
+        Busy=true;
+        if(isFull)quickView.IsEnabled=false;else full.IsEnabled=false;
+        panel.DispatcherQueue.TryEnqueue(async ()=>{
             try{
-                if(AlwaysAdmin==true && !VirtualSense.Elevated)RequestAdmin(settings:panel==full);
+                if(AlwaysAdmin==true && !VirtualSense.Elevated)RequestAdmin(settings:isFull);
             }catch(Exception e){
                 Log.Write("启动权限："+e.Message);
-                Shell.MessageBox(Handle(panel==full?fullWindow:quickWindow),e.Message,"启动权限",48);
+                if(panel.XamlRoot!=null)await ShowMessageAsync(panel.XamlRoot,panel.RequestedTheme,"启动权限",e.Message);
             }finally{
                 Busy=false;
-                if(!quitting)other.IsEnabled=true;
+                if(!quitting){quickView.IsEnabled=true;full.IsEnabled=true;}
             }
         });
     }
