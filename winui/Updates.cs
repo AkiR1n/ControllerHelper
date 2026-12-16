@@ -256,6 +256,7 @@ public sealed partial class Dashboard
 {
     internal Button? CheckUpdate,InstallUpdate;
     internal ToggleSwitch? AutoUpdate;
+    internal PageComboBox? UpdateChannel;
     TextBlock? updateText;
     internal void RefreshUpdate(){
         if(CheckUpdate==null || updateText==null || InstallUpdate==null)return;
@@ -263,6 +264,24 @@ public sealed partial class Dashboard
         InstallUpdate.Visibility=app.Available!=null?Visibility.Visible:Visibility.Collapsed;
         InstallUpdate.IsEnabled=!app.Updating;
         updateText.Text=app.UpdateStatus;
+    }
+    void AddChannelSelector(Panel host,int expectedTab,int labelWidth,bool alignRight,Action? onChanged=null){
+        var channel=UpdateChannel=new PageComboBox{ItemsSource=new[]{"正式版","预览版（含正式版）"},SelectedIndex=app.Updates.Preview?1:0,MinWidth=175,
+            HorizontalAlignment=alignRight?HorizontalAlignment.Right:HorizontalAlignment.Left};
+        Row(host,"更新渠道",labelWidth,channel);
+        var feedback=new TextBlock{TextWrapping=TextWrapping.Wrap,Opacity=.8,Visibility=Visibility.Collapsed};
+        host.Children.Add(feedback);
+        bool restoring=false;
+        channel.SelectionChanged+=(_,_)=>{
+            if(restoring || channel.SelectedIndex<0 || Tab!=expectedTab)return;
+            bool preview=channel.SelectedIndex==1;
+            if(preview==app.Updates.Preview)return;
+            try{app.SetUpdates(app.Updates with{Preview=preview});feedback.Visibility=Visibility.Collapsed;onChanged?.Invoke();}
+            catch{
+                restoring=true;channel.SelectedIndex=app.Updates.Preview?1:0;restoring=false;
+                feedback.Text="无法保存，请使用已安装的版本。";feedback.Visibility=Visibility.Visible;
+            }
+        };
     }
     void UpdateControls(){
         var group=SupportGroup("版本与更新   ·   "+DebugReport.Version,"\uE895");
@@ -273,6 +292,7 @@ public sealed partial class Dashboard
             if(!App.Testing && Shell.MessageBox(App.Handle(window),"安装时会短暂断开手柄并重启到托盘。现在更新？","ControllerHelper",0x124)==6)
                 await app.RunUpdate(true);
         };
+        AddChannelSelector(group,6,88,false,RefreshUpdate);
         updateText=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=13,Opacity=.8};
         group.Children.Add(updateText);
         group.Children.Add(new StackPanel{Orientation=Orientation.Horizontal,Spacing=8,Children={
@@ -283,22 +303,7 @@ public sealed partial class Dashboard
         Header(Page,"更新");
         GeneralSwitch("启动时检查更新",app.Updates.Startup,v=>app.SetUpdates(app.Updates with{Startup=v}));
         AutoUpdate=GeneralSwitch("自动更新",app.Automatic,v=>app.SetUpdates(app.Updates with{Automatic=v}));
-        var channel=new PageComboBox{ItemsSource=new[]{"正式版","预览版（含正式版）"},SelectedIndex=app.Updates.Preview?1:0,MinWidth=175,
-            HorizontalAlignment=HorizontalAlignment.Right};
-        Row(Page,"更新渠道",100,channel);
-        var feedback=new TextBlock{TextWrapping=TextWrapping.Wrap,Opacity=.8,Visibility=Visibility.Collapsed};
-        Page.Children.Add(feedback);
+        AddChannelSelector(Page,7,100,true);
         Hint(Page,"从 GitHub 获取安装包。自动更新每 12 小时检查一次，收起面板且处于直连或暂停、没有应用方案生效时安装。");
-        bool restoring=false;
-        channel.SelectionChanged+=(_,_)=>{
-            if(restoring || channel.SelectedIndex<0 || Tab!=7)return;
-            bool preview=channel.SelectedIndex==1;
-            if(preview==app.Updates.Preview)return;
-            try{app.SetUpdates(app.Updates with{Preview=preview});feedback.Visibility=Visibility.Collapsed;}
-            catch{
-                restoring=true;channel.SelectedIndex=app.Updates.Preview?1:0;restoring=false;
-                feedback.Text="无法保存，请使用已安装的版本。";feedback.Visibility=Visibility.Visible;
-            }
-        };
     }
 }

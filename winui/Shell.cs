@@ -82,8 +82,9 @@ internal sealed class Shell : IDisposable
         Shell_NotifyIcon(1,ref notice);
     }
     public void Tip(string text){
+        if(text.Length>120)text=text[..120];
         if(data.tip==text)return;
-        data.tip=text.Length>120?text[..120]:text;
+        data.tip=text;
         Shell_NotifyIcon(1,ref data);
     }
     nint Process(nint h,uint msg,nint w,nint l,nuint id,nuint ctx){

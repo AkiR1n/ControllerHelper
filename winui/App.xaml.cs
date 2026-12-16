@@ -164,7 +164,7 @@ public partial class App : Application
         window.Content=panel;
         var app=window.AppWindow;
         app.SetIcon(Shell.Icon);
-        app.IsShownInSwitchers=editor && !Testing;
+        try{app.IsShownInSwitchers=editor && !Testing;}catch(NotImplementedException){}
         var presenter=(OverlappedPresenter)app.Presenter;
         if(!editor){
             presenter.IsResizable=presenter.IsMaximizable=presenter.IsMinimizable=false;
@@ -258,7 +258,7 @@ public partial class App : Application
         if(previewWindow==null){
             var host=new Window{Title="ControllerHelper · 操作日志"};
             host.AppWindow.SetIcon(Shell.Icon);
-            host.AppWindow.IsShownInSwitchers=!Testing;
+            try{host.AppWindow.IsShownInSwitchers=!Testing;}catch(NotImplementedException){}
             if(host.AppWindow.Presenter is OverlappedPresenter p){
                 p.PreferredMinimumWidth=520;
                 p.PreferredMinimumHeight=400;
@@ -373,6 +373,27 @@ public partial class App : Application
         foreach(var proc in procs)proc.Dispose();
         return procs.Length>0;
     }
+    bool infoQuerying;
+    async void RefreshDiagnosticsAsync(bool xbox,bool needAudio){
+        if(infoQuerying)return;
+        infoQuerying=true;
+        try{
+            var (nextConflict,nextAudio)=await System.Threading.Tasks.Task.Run(()=>{
+                int count=Native.Count();
+                string c=count>(xbox?1:0)?"有其他 XInput 手柄，请留意玩家顺序。":
+                    Running("DSX") || Running("DS4Windows")?"其他映射软件正在运行，可能出现重复输入。":"";
+                string? a=null;
+                if(needAudio){
+                    try{a=$"XInput 在线设备    {count} / 4\n手柄音频    {AudioScope.Describe()}";}
+                    catch{a="无法读取音频设备";}
+                }
+                return (c,a);
+            });
+            conflict=nextConflict;
+            if(nextAudio!=null)Audio=nextAudio;
+        }catch(Exception e){if(!Testing)Log.Write(e.Message);}
+        finally{infoQuerying=false;}
+    }
     internal void RefreshInfo()=>nextInfo=0;
     (string Model,bool? Bluetooth,bool Released,OutputMode Mode,bool Managed,bool Paused,OutputMode? Requested,bool Warn)? lastReport;
     internal void Tick(){
@@ -416,14 +437,9 @@ public partial class App : Application
             if(!Testing){
                 if(engine!=null)engine.UseGameBarShortcut=GuideSwitch.SystemEnabled()==false;
                 if(visible){
-                int count=Native.Count();
-                conflict=count>(s.Xbox?1:0)?"有其他 XInput 手柄，请留意玩家顺序。":
-                    Running("DSX") || Running("DS4Windows")?"其他映射软件正在运行，可能出现重复输入。":"";
-                if(advanced && full.Tab==4){
-                    full.RefreshComponents();
-                    try{Audio=$"XInput 在线设备    {count} / 4\n手柄音频    {AudioScope.Describe()}";}
-                    catch{Audio="无法读取音频设备";}
-                }
+                    bool diagTab=advanced && full.Tab==4;
+                    if(diagTab)full.RefreshComponents();
+                    RefreshDiagnosticsAsync(s.Xbox,diagTab);
                 }
             }
         }
