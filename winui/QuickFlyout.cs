@@ -115,7 +115,7 @@ internal sealed class QuickFlyout : UserControl
     readonly MenuFlyout moreMenu;
 
     // Scroll-commit debounce (visual wipe starts immediately; engine commit fires 100 ms after last wheel detent)
-    readonly DispatcherQueueTimer scrollCommitTimer;
+    readonly Microsoft.UI.Dispatching.DispatcherQueueTimer scrollCommitTimer;
     OutputMode? pendingMode;
 
     bool syncing;

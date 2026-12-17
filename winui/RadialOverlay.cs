@@ -125,7 +125,7 @@ internal sealed class RadialOverlay : IDisposable
     readonly Border shellBorder;
     readonly Border bloomLayer;
     readonly Grid rootGrid;
-    readonly DispatcherQueueTimer drainTimer;
+    readonly Microsoft.UI.Dispatching.DispatcherQueueTimer drainTimer;
 
     // Left vertical meter (always tied to committed mode, never preview)
     readonly FontIcon meterIcon;
