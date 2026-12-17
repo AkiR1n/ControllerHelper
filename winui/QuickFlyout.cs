@@ -54,8 +54,8 @@ internal sealed class QuickFlyout : UserControl
     bool railHovered;
     bool railFocused;
     bool orbOutputHovered;
-    readonly DispatcherQueueTimer railHideTimer;
-    readonly DispatcherQueueTimer fillTimer;
+    readonly Microsoft.UI.Dispatching.DispatcherQueueTimer railHideTimer;
+    readonly Microsoft.UI.Dispatching.DispatcherQueueTimer fillTimer;
 
     // Mode Readout + Optional Profile Preview Line
     readonly StackPanel readoutBlock;
@@ -127,7 +127,7 @@ internal sealed class QuickFlyout : UserControl
     readonly StackPanel savedBadge;
     readonly FontIcon savedIcon;
     internal readonly TextBlock SavedStatus;
-    readonly DispatcherQueueTimer savedFadeTimer;
+    readonly Microsoft.UI.Dispatching.DispatcherQueueTimer savedFadeTimer;
     readonly Button radialBtn;
     readonly Button reconnectBtn;
     readonly Button logBtn;
