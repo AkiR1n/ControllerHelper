@@ -21,9 +21,10 @@ public sealed partial class Dashboard : UserControl
     internal readonly GlassBackdrop backdrop;
     internal readonly DualCircleOrb LiveOrb;
     internal readonly DualCircleOrb FooterOrb;
-    readonly Button[] modeOrbButtons = new Button[ProtocolTheme.AllModes.Length];
-    readonly ProtocolSwatch[] modeOrbDots = new ProtocolSwatch[ProtocolTheme.AllModes.Length];
-    readonly TextBlock[] modeOrbLabels = new TextBlock[ProtocolTheme.AllModes.Length];
+    OutputMode[] activeModes = [];
+    Button[] modeOrbButtons = [];
+    ProtocolSwatch[] modeOrbDots = [];
+    TextBlock[] modeOrbLabels = [];
     readonly bool editor = true;
 
     bool syncing;
@@ -140,52 +141,17 @@ public sealed partial class Dashboard : UserControl
         };
         LiveOrb.ModeScrolled += step =>
         {
-            int cur = Array.IndexOf(ProtocolTheme.AllModes, Edited.Mode);
-            int next = (Math.Max(0, cur) + step + ProtocolTheme.AllModes.Length) % ProtocolTheme.AllModes.Length;
-            SelectModeFromBar(ProtocolTheme.AllModes[next]);
+            if (activeModes.Length == 0) return;
+            int cur = Array.IndexOf(activeModes, Edited.Mode);
+            int next = (Math.Max(0, cur) + step + activeModes.Length) % activeModes.Length;
+            SelectModeFromBar(activeModes[next]);
         };
 
         FooterOrb = new DualCircleOrb(OrbSize.Mini);
         FooterOrbHost.Children.Add(FooterOrb);
 
-        // Build Right-Side 6-Orb Protocol Selector Bar
-        for (int i = 0; i < ProtocolTheme.AllModes.Length; i++)
-        {
-            ProtocolOrbGrid.ColumnDefinitions.Add(new ColumnDefinition());
-            var mode = ProtocolTheme.AllModes[i];
-            var dot = modeOrbDots[i] = new ProtocolSwatch(14, directBandWidth: 2.25, withGlint: false)
-            {
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            var lbl = modeOrbLabels[i] = new TextBlock
-            {
-                Text = ProtocolTheme.OutputShortName(mode),
-                FontSize = 12,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis
-            };
-            var btn = modeOrbButtons[i] = new Button
-            {
-                Height = 34,
-                MinWidth = 0,
-                Padding = new Thickness(6, 0, 6, 0),
-                CornerRadius = new CornerRadius(10),
-                BorderThickness = new Thickness(1),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
-                Content = new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 6,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    Children = { dot, lbl }
-                }
-            };
-            Describe(btn, ProtocolTheme.OutputFullName(mode));
-            btn.Click += (_, _) => SelectModeFromBar(mode);
-            Grid.SetColumn(btn, i);
-            ProtocolOrbGrid.Children.Add(btn);
-        }
+        // Build Right-Side Dynamic 4/5-Orb Protocol Selector Bar
+        RebuildProtocolBar(ProtocolTheme.StandardModes);
 
         ProfileMoreMenu.Opening += (_, _) => PopulateProfileMoreMenu();
 
@@ -548,14 +514,66 @@ public sealed partial class Dashboard : UserControl
         }
     }
 
+    void RebuildProtocolBar(OutputMode[] modes)
+    {
+        if (ReferenceEquals(modes, activeModes)) return;
+        activeModes = modes;
+        ProtocolOrbGrid.Children.Clear();
+        ProtocolOrbGrid.ColumnDefinitions.Clear();
+        modeOrbButtons = new Button[modes.Length];
+        modeOrbDots = new ProtocolSwatch[modes.Length];
+        modeOrbLabels = new TextBlock[modes.Length];
+
+        for (int i = 0; i < modes.Length; i++)
+        {
+            ProtocolOrbGrid.ColumnDefinitions.Add(new ColumnDefinition());
+            var mode = modes[i];
+            var dot = modeOrbDots[i] = new ProtocolSwatch(14, directBandWidth: 2.25, withGlint: false)
+            {
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var lbl = modeOrbLabels[i] = new TextBlock
+            {
+                Text = ProtocolTheme.OutputShortName(mode),
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            var btn = modeOrbButtons[i] = new Button
+            {
+                Height = 34,
+                MinWidth = 0,
+                Padding = new Thickness(6, 0, 6, 0),
+                CornerRadius = new CornerRadius(10),
+                BorderThickness = new Thickness(1),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
+                Content = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 6,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Children = { dot, lbl }
+                }
+            };
+            Describe(btn, ProtocolTheme.OutputFullName(mode));
+            btn.Click += (_, _) => SelectModeFromBar(mode);
+            Grid.SetColumn(btn, i);
+            ProtocolOrbGrid.Children.Add(btn);
+        }
+    }
+
     void UpdateProtocolBarVisuals()
     {
         bool isDark = ActualTheme == ElementTheme.Dark;
         var p = Edited;
         string model = CurrentModelName;
-        for (int i = 0; i < ProtocolTheme.AllModes.Length; i++)
+        var modes = ProtocolTheme.ModesFor(model, p.Mode);
+        if (!ReferenceEquals(modes, activeModes)) RebuildProtocolBar(modes);
+
+        for (int i = 0; i < activeModes.Length; i++)
         {
-            var m = ProtocolTheme.AllModes[i];
+            var m = activeModes[i];
             bool selected = p.Mode == m;
             var c = m == OutputMode.Direct ? ProtocolTheme.InputColor(model, false, false) : ProtocolTheme.OutputColor(m, model, false, false);
             modeOrbDots[i].Update(m, model, isDark);

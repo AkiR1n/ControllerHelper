@@ -816,6 +816,118 @@ public sealed partial class Dashboard
             : "未接管 · " + s.Warning;
     }
 
+    void AddOverclockSection()
+    {
+        Header(Page, "DualSense USB 1000Hz 超频（免关内存完整性）");
+        var statusText = new TextBlock { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, Text = "正在检测 DualSense USB 与内存完整性状态…" };
+        var detailText = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.76 };
+        var feedbackText = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.86, Visibility = Visibility.Collapsed };
+
+        var primaryBtn = new Button { Content = "开启 USB 1000Hz 超频", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+        var uninstallBtn = new Button { Content = "卸载超频驱动" };
+        var refreshBtn = new Button { Content = "刷新检测" };
+        var actionRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { primaryBtn, uninstallBtn, refreshBtn } };
+
+        Page.Children.Add(statusText);
+        Page.Children.Add(detailText);
+        Page.Children.Add(actionRow);
+        Page.Children.Add(feedbackText);
+        Hint(Page, "采用微软签名且符合 Windows 11 内存完整性（HVCI）的 HIDUSBF NoPatch 驱动（SweetLow / Battle Beaver）。仅作用于标准 DualSense USB HID 接口（不动音频与鼠键），若系统拦截将自动回滚至原生 250Hz。提示：极少数游戏反作弊可能审查第三方 USB 过滤驱动，可随时一键还原或卸载。");
+
+        OverclockHealth? latest = null;
+        async Task RefreshOc()
+        {
+            if (App.Testing)
+            {
+                statusText.Text = "检测到标准 DualSense USB（默认 250 Hz · HVCI 内存完整性已开启 · 免关闭支持）";
+                detailText.Text = "驱动版本：HIDUSBF NoPatch（HVCI 兼容） · 仅需管理员权限，无需关闭核心隔离";
+                uninstallBtn.Visibility = Visibility.Collapsed;
+                return;
+            }
+            primaryBtn.IsEnabled = uninstallBtn.IsEnabled = refreshBtn.IsEnabled = false;
+            try
+            {
+                latest = await Task.Run(Overclock.Inspect);
+                statusText.Text = latest.Summary;
+                string hvciLabel = latest.MemoryIntegrityOn ? "已开启（免关闭兼容）" : "未开启";
+                string drvLabel = !latest.ServiceInstalled && !latest.DriverFileExists
+                    ? "未安装（开启时自动部署内置 NoPatch 驱动）"
+                    : latest.DriverIsNoPatch ? "已就绪 · NoPatch（HVCI 兼容）" : "检测到旧版或 Patch 驱动（开启时自动升级为 NoPatch）";
+                detailText.Text = $"内存完整性：{hvciLabel}   ·   驱动：{drvLabel}";
+
+                bool canToggle = latest.DualSenseUsbFound || latest.FilterEnabled;
+                if (!VirtualSense.Elevated)
+                {
+                    primaryBtn.Content = latest.FilterEnabled ? "以管理员重启并恢复 250Hz" : "以管理员重启并开启 1000Hz";
+                    primaryBtn.IsEnabled = canToggle;
+                }
+                else
+                {
+                    primaryBtn.Content = latest.FilterEnabled ? "恢复默认 250Hz" : "开启 USB 1000Hz 超频";
+                    primaryBtn.IsEnabled = canToggle;
+                }
+                uninstallBtn.Visibility = latest.ServiceInstalled || latest.DriverFileExists ? Visibility.Visible : Visibility.Collapsed;
+                uninstallBtn.IsEnabled = VirtualSense.Elevated && (latest.ServiceInstalled || latest.DriverFileExists);
+            }
+            catch (Exception ex) { statusText.Text = "超频状态检测失败：" + ex.Message; }
+            finally { refreshBtn.IsEnabled = true; }
+        }
+
+        primaryBtn.Click += async (_, _) => await Guard(async () =>
+        {
+            if (App.Testing) return;
+            if (!VirtualSense.Elevated)
+            {
+                if (!await Confirm("需要管理员权限", "配置 DualSense USB 1000Hz 过滤驱动需要管理员权限，是否以管理员重启本程序？")) return;
+                app.RequestAdmin(settings: true);
+                return;
+            }
+            bool turningOn = latest?.FilterEnabled != true;
+            if (turningOn)
+            {
+                if (!await Confirm("开启 DualSense USB 1000Hz 超频",
+                    "将为标准 DualSense 的 USB HID 接口绑定微软签名 HIDUSBF NoPatch 过滤驱动（不关闭内存完整性），并短暂重启手柄 USB 接口约 1 秒。继续？"))
+                    return;
+            }
+            primaryBtn.IsEnabled = uninstallBtn.IsEnabled = false;
+            feedbackText.Visibility = Visibility.Visible;
+            feedbackText.Text = turningOn ? "正在校验 HVCI 驱动并重启手柄 USB 接口…" : "正在清除 DualSense 滤镜并恢复默认 250Hz…";
+            try
+            {
+                string msg = await Task.Run(() => turningOn
+                    ? Overclock.Enable1000Hz(() => app.engine?.SuspendForRestart(1200))
+                    : Overclock.RestoreDefault(() => app.engine?.SuspendForRestart(1200)));
+                feedbackText.Text = msg;
+                app.NotifyHud(turningOn ? "DualSense 1000Hz 已开启" : "已恢复默认 250Hz", msg);
+                RefreshComponents(false);
+            }
+            catch (Exception ex) { feedbackText.Text = "操作未完成：" + ex.Message; }
+            finally { await RefreshOc(); }
+        });
+
+        uninstallBtn.Click += async (_, _) => await Guard(async () =>
+        {
+            if (App.Testing) return;
+            if (!await Confirm("卸载超频驱动", "将先移除所有 DualSense USB 口上的超频滤镜并恢复原生 250Hz；若本机无其他外设使用 hidusbf，还会同时卸载驱动服务。继续？"))
+                return;
+            primaryBtn.IsEnabled = uninstallBtn.IsEnabled = false;
+            feedbackText.Visibility = Visibility.Visible;
+            feedbackText.Text = "正在安全清除滤镜并卸载驱动…";
+            try
+            {
+                string msg = await Task.Run(() => Overclock.UninstallDriver(() => app.engine?.SuspendForRestart(1200)));
+                feedbackText.Text = msg;
+                app.NotifyHud("超频驱动已清理", msg);
+                RefreshComponents(false);
+            }
+            catch (Exception ex) { feedbackText.Text = "卸载未完成：" + ex.Message; }
+            finally { await RefreshOc(); }
+        });
+
+        refreshBtn.Click += async (_, _) => await RefreshOc();
+        _ = RefreshOc();
+    }
+
     void DiagnosticsPage(Profile p)
     {
         var cur = app.engine?.Current ?? new Status();
@@ -831,8 +943,11 @@ public sealed partial class Dashboard
         {
             if (!App.Testing) Process.Start(new ProcessStartInfo("https://github.com/nefarius/HidHide/releases/latest") { UseShellExecute = true });
         });
-        Header(Page, "DSE / DS5 虚拟手柄");
-        Hint(Page, "DSE 和 DS5 需要管理员权限。安装 HIDMaestro 会添加受信任的签名证书。");
+
+        AddOverclockSection();
+
+        Header(Page, "虚拟 DS5 手柄（DSE 兼容旧游戏）");
+        Hint(Page, "部分旧游戏仅识别标准 DualSense（PID 0CE6），DualSense Edge 玩家可安装 HIDMaestro 将手柄虚拟为标准 DS5。安装需管理员权限并添加受信任证书。");
         ButtonRow(Page, "安装 HIDMaestro 驱动…", async () =>
         {
             if (App.Testing) return;

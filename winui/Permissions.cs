@@ -114,7 +114,7 @@ public sealed partial class Dashboard
         row.Children.Add(new FontIcon{Glyph="\uEA18",FontSize=21});
         row.Children.Add(new TextBlock{Text=elevated?"已使用管理员权限运行":"正在使用标准权限",VerticalAlignment=VerticalAlignment.Center});
         Page.Children.Add(row);
-        Hint(Page,"DSE 和 DS5 需要管理员权限及 HIDMaestro 驱动。");
+        Hint(Page,"虚拟 DS5（HIDMaestro）与 DualSense USB 1000Hz 超频需要管理员权限。");
         var once=new Button{Content=elevated?"已获得管理员权限":"申请管理员权限并重启",IsEnabled=!elevated};
         Page.Children.Add(once);
         var note=new TextBlock{TextWrapping=TextWrapping.Wrap,Opacity=.76,FontSize=13,

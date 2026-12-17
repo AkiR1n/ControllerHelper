@@ -48,13 +48,20 @@ internal static class Components
     static readonly Lazy<string[]> StaticVersions=new(()=>[
         FileVersion("HIDMaestro.Core.dll"),FileVersion("Nefarius.ViGEm.Client.dll"),
         FileVersion("HidSharp.dll"),FileVersion("NAudio.Wasapi.dll"),Environment.Version.ToString(),FileVersion("Microsoft.WinUI.dll")]);
+    static string HidUsbfStatus(){
+        var h=Overclock.Inspect();
+        if(!h.ServiceInstalled && !h.DriverFileExists)return "未安装";
+        if(h.FilterEnabled)return h.DriverIsNoPatch?"已启用 · 1000Hz":"已启用 · 非 NoPatch";
+        if(h.ServiceRunning)return h.DriverIsNoPatch?"运行中 · NoPatch":"运行中 · 非 NoPatch";
+        return h.DriverIsNoPatch?"已安装 · NoPatch":"已安装 · 非 NoPatch";
+    }
     internal static readonly (string Name,string Feature)[] Names=[
-        ("ViGEmBus","XInput / DS4"),("HidHide","全局接管"),("HIDMaestro","DSE / DS5 · 可选"),
+        ("ViGEmBus","XInput / DS4"),("HidHide","全局接管"),("HIDUSBF","DS5 1000Hz 超频 · 免关 HVCI"),("HIDMaestro","虚拟 DS5 · 可选"),
         ("HIDMaestro.Core","虚拟手柄组件"),("ViGEm Client","Xbox / DS4 组件"),
         ("HidSharp","手柄读取"),("NAudio","音频控制"),(".NET","运行时"),("WinUI 3","界面运行库")];
     internal static string[] Read(bool forceSony=false){
         var versions=StaticVersions.Value;
-        return [Driver("ViGEmBus"),Driver("HidHide"),Sony(forceSony),
+        return [Driver("ViGEmBus"),Driver("HidHide"),HidUsbfStatus(),Sony(forceSony),
             versions[0],versions[1],versions[2],versions[3],versions[4],versions[5]];
     }
 }
@@ -70,9 +77,9 @@ public sealed partial class Dashboard
         for(int i=0;i<result.Length && i<rows.Length;i++){
             var row=rows[i];
             row.Text=result[i];
-            if(result[i]=="运行中")
+            if(result[i]=="运行中" || result[i].StartsWith("已启用 · 1000Hz") || result[i].StartsWith("运行中 · NoPatch"))
                 row.Foreground=new SolidColorBrush(isDark?ProtocolTheme.XInputHi:ProtocolTheme.XInputDarkText);
-            else if(result[i].Contains("未") || result[i].Contains("无法") || result[i]=="缺失")
+            else if(result[i].Contains("未") || result[i].Contains("无法") || result[i]=="缺失" || result[i].Contains("非 NoPatch"))
                 row.Foreground=new SolidColorBrush(isDark?ProtocolTheme.KeyboardHi:ProtocolTheme.KeyboardDarkText);
             else
                 row.ClearValue(TextBlock.ForegroundProperty);

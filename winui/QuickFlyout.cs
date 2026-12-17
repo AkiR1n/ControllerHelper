@@ -48,10 +48,12 @@ internal sealed class QuickFlyout : UserControl
     readonly TextBlock readoutOut;
     readonly TextBlock readoutHint;
 
-    // 6-Orb Protocol Dock
-    readonly Button[] modeButtons = new Button[ProtocolTheme.AllModes.Length];
-    readonly ProtocolSwatch[] modeDots = new ProtocolSwatch[ProtocolTheme.AllModes.Length];
-    readonly TextBlock[] modeLabels = new TextBlock[ProtocolTheme.AllModes.Length];
+    // Dynamic 4/5-Orb Protocol Dock
+    readonly Grid dockGrid;
+    OutputMode[] activeModes = [];
+    Button[] modeButtons = [];
+    ProtocolSwatch[] modeDots = [];
+    TextBlock[] modeLabels = [];
 
     // Context Banner + Warning
     readonly Border bindBanner;
@@ -285,40 +287,9 @@ internal sealed class QuickFlyout : UserControl
         Grid.SetRow(readoutStack, 1);
         orbStage.Children.Add(readoutStack);
 
-        // ---- 6-Orb Protocol Dock (No rectangular buttons!) ----
-        var dockGrid = new Grid { ColumnSpacing = 2 };
-        for (int i = 0; i < ProtocolTheme.AllModes.Length; i++)
-        {
-            dockGrid.ColumnDefinitions.Add(new ColumnDefinition());
-            var mode = ProtocolTheme.AllModes[i];
-            var dot = modeDots[i] = new ProtocolSwatch(18, directBandWidth: 2.75, withGlint: false)
-            {
-                HorizontalAlignment = HorizontalAlignment.Center
-            };
-            var lbl = modeLabels[i] = new TextBlock
-            {
-                Text = ProtocolTheme.OutputShortName(mode),
-                FontSize = 10.5,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Opacity = 0.74
-            };
-            var btn = modeButtons[i] = new Button
-            {
-                Padding = new Thickness(2, 5, 2, 5),
-                MinWidth = 0,
-                MinHeight = 44,
-                CornerRadius = new CornerRadius(12),
-                BorderThickness = new Thickness(1),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
-                Content = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Center, Children = { dot, lbl } }
-            };
-            AutomationProperties.SetName(btn, ProtocolTheme.OutputFullName(mode));
-            ToolTipService.SetToolTip(btn, ProtocolTheme.OutputFullName(mode));
-            btn.Click += (_, _) => ChooseMode(mode);
-            Grid.SetColumn(btn, i);
-            dockGrid.Children.Add(btn);
-        }
+        // ---- Dynamic 4/5-Orb Protocol Dock (Context-Aware: DS5=4, DSE=5) ----
+        dockGrid = new Grid { ColumnSpacing = 2 };
+        RebuildModeDock(ProtocolTheme.StandardModes);
         dockBorder = new Border
         {
             Padding = new Thickness(6, 4, 6, 4),
@@ -698,12 +669,58 @@ internal sealed class QuickFlyout : UserControl
         }
     }
 
+    void RebuildModeDock(OutputMode[] modes)
+    {
+        if (ReferenceEquals(modes, activeModes)) return;
+        activeModes = modes;
+        dockGrid.Children.Clear();
+        dockGrid.ColumnDefinitions.Clear();
+        modeButtons = new Button[modes.Length];
+        modeDots = new ProtocolSwatch[modes.Length];
+        modeLabels = new TextBlock[modes.Length];
+
+        for (int i = 0; i < modes.Length; i++)
+        {
+            dockGrid.ColumnDefinitions.Add(new ColumnDefinition());
+            var mode = modes[i];
+            var dot = modeDots[i] = new ProtocolSwatch(18, directBandWidth: 2.75, withGlint: false)
+            {
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            var lbl = modeLabels[i] = new TextBlock
+            {
+                Text = ProtocolTheme.OutputShortName(mode),
+                FontSize = 10.5,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Opacity = 0.74
+            };
+            var btn = modeButtons[i] = new Button
+            {
+                Padding = new Thickness(2, 5, 2, 5),
+                MinWidth = 0,
+                MinHeight = 44,
+                CornerRadius = new CornerRadius(12),
+                BorderThickness = new Thickness(1),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
+                Content = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Center, Children = { dot, lbl } }
+            };
+            AutomationProperties.SetName(btn, ProtocolTheme.OutputFullName(mode));
+            ToolTipService.SetToolTip(btn, ProtocolTheme.OutputFullName(mode));
+            btn.Click += (_, _) => ChooseMode(mode);
+            Grid.SetColumn(btn, i);
+            dockGrid.Children.Add(btn);
+        }
+        lastVisualKey = default;
+    }
+
     void OnOrbModeScrolled(int step)
     {
-        int cur = Array.IndexOf(ProtocolTheme.AllModes, Edited.Mode);
+        if (activeModes.Length == 0) return;
+        int cur = Array.IndexOf(activeModes, Edited.Mode);
         if (cur < 0) cur = 0;
-        int next = (cur + step + ProtocolTheme.AllModes.Length) % ProtocolTheme.AllModes.Length;
-        ChooseMode(ProtocolTheme.AllModes[next]);
+        int next = (cur + step + activeModes.Length) % activeModes.Length;
+        ChooseMode(activeModes[next]);
     }
 
     async Task ToggleHidHideAsync()
@@ -878,6 +895,9 @@ internal sealed class QuickFlyout : UserControl
         bool chg = !paused && s.Raw is Frame rf2 && rf2.Charging;
         Orb.Update(model, p.Mode, paused, waiting && !isDirect, isDirect, bat, chg, !paused && p.Virtual && s.Managed, dark);
 
+        var modes = ProtocolTheme.ModesFor(model, p.Mode);
+        if (!ReferenceEquals(modes, activeModes)) RebuildModeDock(modes);
+
         var visualKey = (model, p.Mode, paused, waiting && !isDirect, isDirect, dark, glassLevel);
         if (lastVisualKey != visualKey)
         {
@@ -887,9 +907,9 @@ internal sealed class QuickFlyout : UserControl
             bloomLayer.Background = GlassBackdrop.AmbientBloom(inColor, outColor, dark, paused || (waiting && !isDirect));
             profileDot.Background = new SolidColorBrush(outColor);
 
-            for (int i = 0; i < ProtocolTheme.AllModes.Length; i++)
+            for (int i = 0; i < activeModes.Length; i++)
             {
-                var m = ProtocolTheme.AllModes[i];
+                var m = activeModes[i];
                 bool selected = !paused && p.Mode == m;
                 var c = m == OutputMode.Direct ? ProtocolTheme.InputColor(model, false, false) : ProtocolTheme.OutputColor(m, model, false, false);
                 modeDots[i].Update(m, model, dark);
@@ -910,14 +930,19 @@ internal sealed class QuickFlyout : UserControl
             hwText.Text = (f.BT ? "蓝牙" : "USB")
                 + (s.Rate > 0 ? $" · {s.Rate}Hz" : "")
                 + (f.Battery >= 0 ? $" · {(f.Charging ? "⚡" : "")}{f.Battery}%" : "");
+            ToolTipService.SetToolTip(hwPill, !f.BT && !ProtocolTheme.IsEdge(model) && s.Rate is > 0 and <= 350
+                ? "当前 USB 约 250Hz · 可在「软件设置 → 驱动与接管」免关内存完整性一键开启 1000Hz 超频"
+                : null);
         }
         else if (s.Released && s.ProbedConnected)
         {
             hwText.Text = (s.ProbedBluetooth ? "蓝牙" : "USB") + " · 原生直连";
+            ToolTipService.SetToolTip(hwPill, null);
         }
         else
         {
             hwText.Text = paused ? "已暂停转换" : s.Released ? "原生直连" : "扫描 USB / 蓝牙…";
+            ToolTipService.SetToolTip(hwPill, null);
         }
 
         bool shieldActive = !paused && p.Virtual && s.Managed;

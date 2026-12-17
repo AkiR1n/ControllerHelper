@@ -33,7 +33,10 @@ internal sealed class RadialOverlay : IDisposable
     const double OrbButtonSize = 58;
     const double MeterTrackHeight = 196;
 
-    static readonly double[] ModeAngles = [-90, -30, 30, 90, 150, 210];
+    // 4 modes (Standard DS5): Cardinal Compass (N=Xbox, E=DS4, S=Direct, W=Keyboard)
+    // 5 modes (DualSense Edge): Regular Pentagon (Top=Xbox, UR=DS4, LR=DS5, LL=Direct, UL=Keyboard)
+    static readonly double[] FourModeAngles = [-90, 0, 90, 180];
+    static readonly double[] FiveModeAngles = [-90, -18, 54, 126, 198];
     static readonly FontFamily IconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
     static readonly UISettings UiSettings = new();
 
@@ -83,6 +86,7 @@ internal sealed class RadialOverlay : IDisposable
     readonly TextBlock coreModeName;
     readonly TextBlock coreSubCaption;
     readonly List<ModeNode> modeNodes = new();
+    OutputMode[] activeModes = [];
 
     // Right satellites
     readonly Button pauseBtn, micBtn, hidHideBtn, hapticBtn;
@@ -317,78 +321,8 @@ internal sealed class RadialOverlay : IDisposable
         Canvas.SetTop(coreBorder, WheelCenter - CoreRadius);
         wheelCanvas.Children.Add(coreBorder);
 
-        // Build 6 polar protocol orb buttons
-        for (int i = 0; i < ProtocolTheme.AllModes.Length; i++)
-        {
-            OutputMode m = ProtocolTheme.AllModes[i];
-            double angle = ModeAngles[i];
-            double rad = angle * Math.PI / 180.0;
-            double cx = WheelCenter + OrbitRadius * Math.Cos(rad);
-            double cy = WheelCenter + OrbitRadius * Math.Sin(rad);
-
-            var swatch = new ProtocolSwatch(24, directBandWidth: 3.25, withGlint: true)
-            {
-                HorizontalAlignment = HorizontalAlignment.Center
-            };
-
-            var label = new TextBlock
-            {
-                Text = ProtocolTheme.OutputShortName(m),
-                FontSize = 11,
-                FontWeight = FontWeights.SemiBold,
-                HorizontalAlignment = HorizontalAlignment.Center
-            };
-
-            var btn = new Button
-            {
-                Width = OrbButtonSize,
-                Height = OrbButtonSize,
-                MinWidth = 0,
-                MinHeight = 0,
-                Padding = new Thickness(0),
-                CornerRadius = new CornerRadius(OrbButtonSize * 0.5),
-                BorderThickness = new Thickness(1.4),
-                HorizontalContentAlignment = HorizontalAlignment.Center,
-                VerticalContentAlignment = VerticalAlignment.Center,
-                Content = new StackPanel
-                {
-                    Spacing = 3,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Children = { swatch, label }
-                }
-            };
-            AutomationProperties.SetName(btn, ProtocolTheme.OutputFullName(m));
-            ToolTipService.SetToolTip(btn, ProtocolTheme.OutputFullName(m));
-
-            var hoverBg = new SolidColorBrush(Color.FromArgb(64, 255, 255, 255));
-            var hoverBorder = new SolidColorBrush(Color.FromArgb(200, 255, 255, 255));
-            var pressedBg = new SolidColorBrush(Color.FromArgb(88, 255, 255, 255));
-            btn.Resources["ButtonBackgroundPointerOver"] = hoverBg;
-            btn.Resources["ButtonBorderBrushPointerOver"] = hoverBorder;
-            btn.Resources["ButtonBackgroundPressed"] = pressedBg;
-            btn.Resources["ButtonBorderBrushPressed"] = hoverBorder;
-
-            OutputMode capturedMode = m;
-            btn.PointerEntered += (_, _) => SetPreview(capturedMode);
-            btn.Click += (_, _) => ConfirmMode(capturedMode);
-
-            Canvas.SetLeft(btn, cx - OrbButtonSize * 0.5);
-            Canvas.SetTop(btn, cy - OrbButtonSize * 0.5);
-            wheelCanvas.Children.Add(btn);
-
-            modeNodes.Add(new ModeNode
-            {
-                Mode = m,
-                AngleDeg = angle,
-                Button = btn,
-                Swatch = swatch,
-                Label = label,
-                HoverBg = hoverBg,
-                HoverBorder = hoverBorder,
-                PressedBg = pressedBg
-            });
-        }
+        // Build dynamic 4/5 polar protocol orb buttons
+        RebuildWheelNodes(ProtocolTheme.StandardModes);
 
         // --- Right column: 4 circular glass satellite buttons ---
         (pauseBtn, pauseGlyph) = CreateSatelliteButton("\uE769", "暂停 / 恢复 (L1)", () => PauseToggled?.Invoke());
@@ -755,12 +689,95 @@ internal sealed class RadialOverlay : IDisposable
         RefreshVisuals();
     }
 
+    void RebuildWheelNodes(OutputMode[] modes)
+    {
+        if (ReferenceEquals(modes, activeModes)) return;
+        foreach (var node in modeNodes)
+            wheelCanvas.Children.Remove(node.Button);
+        modeNodes.Clear();
+        activeModes = modes;
+
+        double[] angles = modes.Length == 5 ? FiveModeAngles : FourModeAngles;
+        for (int i = 0; i < modes.Length; i++)
+        {
+            OutputMode m = modes[i];
+            double angle = angles[i];
+            double rad = angle * Math.PI / 180.0;
+            double cx = WheelCenter + OrbitRadius * Math.Cos(rad);
+            double cy = WheelCenter + OrbitRadius * Math.Sin(rad);
+
+            var swatch = new ProtocolSwatch(24, directBandWidth: 3.25, withGlint: true)
+            {
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+
+            var label = new TextBlock
+            {
+                Text = ProtocolTheme.OutputShortName(m),
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+
+            var btn = new Button
+            {
+                Width = OrbButtonSize,
+                Height = OrbButtonSize,
+                MinWidth = 0,
+                MinHeight = 0,
+                Padding = new Thickness(0),
+                CornerRadius = new CornerRadius(OrbButtonSize * 0.5),
+                BorderThickness = new Thickness(1.4),
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                Content = new StackPanel
+                {
+                    Spacing = 3,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children = { swatch, label }
+                }
+            };
+            AutomationProperties.SetName(btn, ProtocolTheme.OutputFullName(m));
+            ToolTipService.SetToolTip(btn, ProtocolTheme.OutputFullName(m));
+
+            var hoverBg = new SolidColorBrush(Color.FromArgb(64, 255, 255, 255));
+            var hoverBorder = new SolidColorBrush(Color.FromArgb(200, 255, 255, 255));
+            var pressedBg = new SolidColorBrush(Color.FromArgb(88, 255, 255, 255));
+            btn.Resources["ButtonBackgroundPointerOver"] = hoverBg;
+            btn.Resources["ButtonBorderBrushPointerOver"] = hoverBorder;
+            btn.Resources["ButtonBackgroundPressed"] = pressedBg;
+            btn.Resources["ButtonBorderBrushPressed"] = hoverBorder;
+
+            OutputMode capturedMode = m;
+            btn.PointerEntered += (_, _) => SetPreview(capturedMode);
+            btn.Click += (_, _) => ConfirmMode(capturedMode);
+
+            Canvas.SetLeft(btn, cx - OrbButtonSize * 0.5);
+            Canvas.SetTop(btn, cy - OrbButtonSize * 0.5);
+            wheelCanvas.Children.Add(btn);
+
+            modeNodes.Add(new ModeNode
+            {
+                Mode = m,
+                AngleDeg = angle,
+                Button = btn,
+                Swatch = swatch,
+                Label = label,
+                HoverBg = hoverBg,
+                HoverBorder = hoverBorder,
+                PressedBg = pressedBg
+            });
+        }
+    }
+
     void StepPreview(int delta)
     {
-        int idx = Array.IndexOf(ProtocolTheme.AllModes, previewMode);
+        if (activeModes.Length == 0) return;
+        int idx = Array.IndexOf(activeModes, previewMode);
         if (idx < 0) idx = 0;
-        int nextIdx = (idx + delta + ProtocolTheme.AllModes.Length) % ProtocolTheme.AllModes.Length;
-        SetPreview(ProtocolTheme.AllModes[nextIdx]);
+        int nextIdx = (idx + delta + activeModes.Length) % activeModes.Length;
+        SetPreview(activeModes[nextIdx]);
     }
 
     void ConfirmMode(OutputMode chosen)
@@ -771,20 +788,21 @@ internal sealed class RadialOverlay : IDisposable
         ModeChosen?.Invoke(chosen);
     }
 
-    static OutputMode NearestMode(double angleDeg)
+    OutputMode NearestMode(double angleDeg)
     {
+        if (modeNodes.Count == 0) return OutputMode.XInput;
         int bestIdx = 0;
         double bestDiff = double.MaxValue;
-        for (int i = 0; i < ModeAngles.Length; i++)
+        for (int i = 0; i < modeNodes.Count; i++)
         {
-            double diff = Math.Abs(NormalizeAngle(angleDeg - ModeAngles[i]));
+            double diff = Math.Abs(NormalizeAngle(angleDeg - modeNodes[i].AngleDeg));
             if (diff < bestDiff)
             {
                 bestDiff = diff;
                 bestIdx = i;
             }
         }
-        return ProtocolTheme.AllModes[bestIdx];
+        return modeNodes[bestIdx].Mode;
     }
 
     static double NormalizeAngle(double deg)
@@ -811,18 +829,32 @@ internal sealed class RadialOverlay : IDisposable
         innerGuide.Stroke = new SolidColorBrush(Color.FromArgb(
             dark ? (byte)32 : (byte)28, guideColor.R, guideColor.G, guideColor.B));
 
-        // Update polar sector beam & center pointer ray
-        int previewIdx = Math.Max(0, Array.IndexOf(ProtocolTheme.AllModes, previewMode));
-        double angleDeg = ModeAngles[previewIdx];
-        sectorBeam.Data = BuildSectorBeamGeometry(angleDeg);
-        sectorBeam.Fill = BuildBeamBrush(previewColor, dark);
+        var modes = ProtocolTheme.ModesFor(model, currentMode);
+        if (!ReferenceEquals(modes, activeModes)) RebuildWheelNodes(modes);
 
-        double rad = angleDeg * Math.PI / 180.0;
-        pointerRay.X1 = WheelCenter + (CoreRadius + 3) * Math.Cos(rad);
-        pointerRay.Y1 = WheelCenter + (CoreRadius + 3) * Math.Sin(rad);
-        pointerRay.X2 = WheelCenter + (OrbitRadius - 30) * Math.Cos(rad);
-        pointerRay.Y2 = WheelCenter + (OrbitRadius - 30) * Math.Sin(rad);
-        pointerRay.Stroke = new SolidColorBrush(previewHi);
+        // Update polar sector beam & center pointer ray
+        ModeNode? previewNode = modeNodes.Find(n => n.Mode == previewMode);
+        if (previewNode != null)
+        {
+            double angleDeg = previewNode.AngleDeg;
+            double halfSpan = modeNodes.Count == 4 ? 38.0 : 30.0;
+            sectorBeam.Visibility = Visibility.Visible;
+            pointerRay.Visibility = Visibility.Visible;
+            sectorBeam.Data = BuildSectorBeamGeometry(angleDeg, halfSpan);
+            sectorBeam.Fill = BuildBeamBrush(previewColor, dark);
+
+            double rad = angleDeg * Math.PI / 180.0;
+            pointerRay.X1 = WheelCenter + (CoreRadius + 3) * Math.Cos(rad);
+            pointerRay.Y1 = WheelCenter + (CoreRadius + 3) * Math.Sin(rad);
+            pointerRay.X2 = WheelCenter + (OrbitRadius - 30) * Math.Cos(rad);
+            pointerRay.Y2 = WheelCenter + (OrbitRadius - 30) * Math.Sin(rad);
+            pointerRay.Stroke = new SolidColorBrush(previewHi);
+        }
+        else
+        {
+            sectorBeam.Visibility = Visibility.Collapsed;
+            pointerRay.Visibility = Visibility.Collapsed;
+        }
 
         // Update center glass core
         coreBorder.Background = GlassBackdrop.CardFill(dark, level);
@@ -928,12 +960,12 @@ internal sealed class RadialOverlay : IDisposable
         }
     }
 
-    static PathGeometry BuildSectorBeamGeometry(double centerDeg)
+    static PathGeometry BuildSectorBeamGeometry(double centerDeg, double halfSpanDeg = 30.0)
     {
         double rInner = CoreRadius + 2;
         double rOuter = OrbitRadius + 18;
-        double a1 = (centerDeg - 28.0) * Math.PI / 180.0;
-        double a2 = (centerDeg + 28.0) * Math.PI / 180.0;
+        double a1 = (centerDeg - halfSpanDeg) * Math.PI / 180.0;
+        double a2 = (centerDeg + halfSpanDeg) * Math.PI / 180.0;
 
         var pInner1 = new Point(WheelCenter + rInner * Math.Cos(a1), WheelCenter + rInner * Math.Sin(a1));
         var pOuter1 = new Point(WheelCenter + rOuter * Math.Cos(a1), WheelCenter + rOuter * Math.Sin(a1));

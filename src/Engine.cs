@@ -33,6 +33,12 @@ sealed class Engine : IDisposable
     public volatile Action? RadialToggleRequested;
     public volatile Action<Frame>? ObserveRadial;
     public volatile bool Calibrate,Restart,GameBarFocused;
+    long suspendUntil;
+    public void SuspendForRestart(int ms = 1200)
+    {
+        Interlocked.Exchange(ref suspendUntil, Environment.TickCount64 + Math.Clamp(ms, 200, 5000));
+        Restart = true;
+    }
     public volatile bool UseGameBarShortcut=GuideSwitch.SystemEnabled()==false;
     public long GuideUntil;
     public long PulseUntil;
@@ -53,6 +59,12 @@ sealed class Engine : IDisposable
     {
         while(!stop.WaitOne(0)){
             try{
+                long waitMs = Interlocked.Read(ref suspendUntil) - Environment.TickCount64;
+                if (waitMs > 0)
+                {
+                    if (stop.WaitOne((int)Math.Min(waitMs, 200))) break;
+                    continue;
+                }
                 if(Restart)failedExclusive=null;
                 Restart=false;
                 if(filter.Active)filter.Release();

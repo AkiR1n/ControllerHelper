@@ -1,0 +1,13 @@
+HIDUSBF Lower Filter Driver (AMD64_AS\NoPatch\hidusbf.sys)
+Original Author: SweetLow (https://github.com/LordOfMice/hidusbf)
+Microsoft Attestation Signing Sponsor: Battle Beaver Customs (https://www.battlebeavercustoms.com/)
+
+Distribution Terms:
+Per the author's explicit statement (LordOfMice/hidusbf Issue #407 and Setup.exe),
+the unmodified driver binaries are in the Public Domain and may be redistributed
+unmodified with attribution.
+
+Bundled file:
+- Path: vendor/hidusbf/hidusbf.sys (unmodified copy of DRIVER/AMD64_AS/NoPatch/hidusbf.sys)
+- Version: 1.2.0.12 (2025-04-08, NoPatch HVCI/Memory Integrity compliant)
+- SHA-256: 2F82CDEB36BDAA42EA1933A9B11F3B8E1BDB28E6D3E3DA7E65B4631B3375412D

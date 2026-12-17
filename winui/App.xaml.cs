@@ -188,7 +188,7 @@ public partial class App : Application
                 }
                 Exit(); return;
             }
-            if (mode is "--test" or "--device" or "--loopback" or "--gamebar-test")
+            if (mode is "--test" or "--device" or "--loopback" or "--gamebar-test" or "--overclock-test")
             {
                 Environment.ExitCode = Tests.Run(mode); Exit(); return;
             }

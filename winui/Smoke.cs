@@ -76,17 +76,43 @@ public partial class App
         TrayAction(0); Check(!quickWindow.AppWindow.IsVisible, "tray hide");
         TrayAction(0); Check(quickWindow.AppWindow.IsVisible, "tray restore");
 
+        // ---- Context-Aware Protocol Modes (No DSE output; DS5 hides DS5 -> 4 modes; DSE shows 5 modes) ----
+        var ds5Modes = ProtocolTheme.ModesFor("DualSense", OutputMode.XInput);
+        var dseModes = ProtocolTheme.ModesFor("DualSense Edge", OutputMode.XInput);
+        Check(ds5Modes.Length == 4 && !ds5Modes.Contains(OutputMode.DS5) && !ds5Modes.Contains(OutputMode.DSE), "DS5 hides DS5 and DSE modes (4 modes)");
+        Check(dseModes.Length == 5 && dseModes.Contains(OutputMode.DS5) && !dseModes.Contains(OutputMode.DSE), "DSE offers DS5 downgrade without DSE output (5 modes)");
+
         // ---- Scheme B: Polar Radial Wheel Overlay + HUD ----
+        // First test 4-mode cardinal compass for standard DS5
+        radial!.Open("DualSense", OutputMode.XInput, "艾尔登法环", false, false, false, true, 80);
+        await Task.Delay(200);
+        Check(radial.IsOpen, "radial overlay open (DS5 4-mode)");
+        radial.FeedGamepad(Demo.Raw!.Value);
+        radial.FeedGamepad(Demo.Raw!.Value with { LX = 128, LY = 10 }); // Up -> Xbox (-90°)
+        Check(radial.PreviewMode == OutputMode.XInput, "radial DS5 stick up selects XInput");
+        radial.FeedGamepad(Demo.Raw!.Value with { LX = 245, LY = 128 }); // Right -> DS4 (0°)
+        Check(radial.PreviewMode == OutputMode.DS4, "radial DS5 stick right selects DS4");
+        radial.FeedGamepad(Demo.Raw!.Value with { LX = 128, LY = 245 }); // Down -> Direct (90°)
+        Check(radial.PreviewMode == OutputMode.Direct, "radial DS5 stick down selects Direct");
+        radial.FeedGamepad(Demo.Raw!.Value with { LX = 10, LY = 128 }); // Left -> Keyboard (180°)
+        Check(radial.PreviewMode == OutputMode.Keyboard, "radial DS5 stick left selects Keyboard");
+        radial.Close();
+        Check(!radial.IsOpen, "radial overlay close (DS5)");
+
+        // Next test 5-mode regular pentagon for DualSense Edge
         ToggleRadialOverlay(fromGamepad: false);
-        await Task.Delay(220);
-        Check(radial is { IsOpen: true }, "radial overlay open");
-        radial!.FeedGamepad(Demo.Raw!.Value);
-        radial.FeedGamepad(Demo.Raw!.Value with { LX = 128, LY = 10 }); // Push Up -> Xbox
-        Check(radial.PreviewMode == OutputMode.XInput, "radial polar stick up selects XInput");
-        radial.FeedGamepad(Demo.Raw!.Value with { LX = 128, LY = 245 }); // Push Down -> Direct
-        Check(radial.PreviewMode == OutputMode.Direct, "radial polar stick down selects Direct");
+        await Task.Delay(200);
+        Check(radial.IsOpen, "radial overlay open (DSE 5-mode)");
+        radial.Open("DualSense Edge", OutputMode.XInput, "艾尔登法环", false, false, false, true, 80);
+        radial.FeedGamepad(Demo.Raw!.Value);
+        radial.FeedGamepad(Demo.Raw!.Value with { LX = 128, LY = 10 }); // Up -> Xbox (-90°)
+        Check(radial.PreviewMode == OutputMode.XInput, "radial DSE stick up selects XInput");
+        radial.FeedGamepad(Demo.Raw!.Value with { LX = 200, LY = 230 }); // Lower-right -> DS5 (54°)
+        Check(radial.PreviewMode == OutputMode.DS5, "radial DSE stick lower-right selects DS5");
+        radial.FeedGamepad(Demo.Raw!.Value with { LX = 50, LY = 230 }); // Lower-left -> Direct (126°)
+        Check(radial.PreviewMode == OutputMode.Direct, "radial DSE stick lower-left selects Direct");
         ToggleRadialOverlay(fromGamepad: false);
-        Check(radial is { IsOpen: false }, "radial overlay close");
+        Check(!radial.IsOpen, "radial overlay close (DSE)");
 
         NotifyHud("测试 HUD 胶囊", "DualSense Edge · Xbox 360");
         Check(hud is { IsVisible: true }, "overlay hud shown");
@@ -201,6 +227,16 @@ public partial class App
 
             if (isDark)
             {
+                // Standard DS5 connected -> 4-mode UI (Xbox / DS4 / Direct / Keyboard; DS5 hidden!)
+                Mode(OutputMode.XInput); Save();
+                var ds5Input = demoInput with { Model = "DualSense", Rate = 250 };
+                quickView.Render(ds5Input, "");
+                await Capture(quickView, "quick-flyout-ds5-dark");
+
+                radial!.Open("DualSense", OutputMode.XInput, "艾尔登法环", false, false, false, true, 80);
+                await Capture(radial.VisualRoot, "radial-ds5-dark");
+                radial.Close();
+
                 Mode(OutputMode.DS4); Save();
                 quickView.Render(demoInput with { Mode = OutputMode.DS4, Xbox = false, Note = "DS4 · 已连接" }, "");
                 await Capture(quickView, "quick-ds4-dark");
