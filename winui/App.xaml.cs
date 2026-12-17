@@ -209,11 +209,11 @@ public partial class App : Application
         Change();
     }
 
-    internal void NotifyHud(string title, string subtitle)
+    internal void NotifyHud(string title, string subtitle, int durationMs = 1800)
     {
         if (quitting || !General.HudEnabled || hud == null) return;
         var s = CurrentStatusSnapshot;
-        hud.Show(title, subtitle, s, Paused);
+        hud.Show(title, subtitle, s, Paused, durationMs);
     }
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)

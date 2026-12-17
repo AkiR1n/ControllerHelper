@@ -149,7 +149,7 @@ public sealed partial class Dashboard
         var radialSaveBtn=new Button{
             Content="保存",
             Height=32,
-            Padding=new(12,0),
+            Padding=new(12,0,12,0),
             CornerRadius=new(4),
             Style=(Style)Application.Current.Resources["AccentButtonStyle"],
             Visibility=Visibility.Collapsed
