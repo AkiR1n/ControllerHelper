@@ -534,7 +534,7 @@ public partial class App : Application
     internal void HideQuick()
     {
         if (shell is { HasTray: false }) return;
-        Coordinator.HideAll(recordDismissTime: true);
+        Coordinator.HideAll(recordDismissTime: false);
     }
 
     internal void Quit()
