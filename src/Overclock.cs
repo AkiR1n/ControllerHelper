@@ -27,6 +27,9 @@ internal sealed record OverclockHealth(
 internal static class Overclock
 {
     internal const string ServiceName = "hidusbf";
+    // DualSense (PID 0CE6) enumerates as a USB 2.0 High-Speed composite device (stock bInterval=6 -> 2^5 * 125us = 4ms = 250Hz).
+    // Setting bInterval=4 yields 2^(4-1) * 125us = 1.000ms = exact 1000Hz without wasting 8x interrupts at 8000Hz (bInterval=1).
+    internal const uint TargetInterval1000Hz = 4;
     internal const string NoPatchSha256 = "2F82CDEB36BDAA42EA1933A9B11F3B8E1BDB28E6D3E3DA7E65B4631B3375412D";
     static string SystemDriverPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "drivers", "hidusbf.sys");
     static string BundledDriverPath => Path.Combine(AppContext.BaseDirectory, "drivers", "hidusbf.sys");
@@ -39,7 +42,8 @@ internal static class Overclock
     const uint DicsFlagConfigSpecific = 0x00000002;
     const uint DiregDrv = 0x00000002;
     const uint DifPropertyChange = 0x00000012;
-    const uint DicsPropChange = 0x00000003;
+    const uint DicsEnable = 0x00000001;
+    const uint DicsDisable = 0x00000002;
     const uint DnHasProblem = 0x00000400;
     const uint KeyRead = 0x00020019;
     const uint KeyReadWrite = 0x0002001F;
@@ -175,9 +179,12 @@ internal static class Overclock
 
     // ---- Pure Helpers (tested in --test) ----
 
-    internal static bool IsDualSenseHidTarget(string instanceId, string service) =>
-        instanceId.StartsWith(@"USB\VID_054C&PID_0CE6&", StringComparison.OrdinalIgnoreCase) &&
-        string.Equals(service, "HidUsb", StringComparison.OrdinalIgnoreCase);
+    // Target the parent USB Composite Device (usbccgp) so hidusbf sits between usbccgp and USBHUB3
+    // where real URB_FUNCTION_SELECT_CONFIGURATION packets pass. hidusbf.sys only rewrites Interrupt
+    // endpoints (bmAttributes & 3 == 3), leaving Isochronous 4ch audio endpoints completely untouched.
+    internal static bool IsDualSenseUsbTarget(string instanceId, string service) =>
+        instanceId.StartsWith(@"USB\VID_054C&PID_0CE6\", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(service, "usbccgp", StringComparison.OrdinalIgnoreCase);
 
     internal static bool IsDualSenseAnyUsb(string instanceId) =>
         instanceId.StartsWith(@"USB\VID_054C&PID_0CE6", StringComparison.OrdinalIgnoreCase);
@@ -255,7 +262,7 @@ internal static class Overclock
                     string id = GetInstanceId(present, ref dev);
                     if (IsDualSenseEdgeUsb(id)) edgeFound = true;
                     string svc = GetStringProperty(present, ref dev, SpdrpService);
-                    if (!IsDualSenseHidTarget(id, svc)) continue;
+                    if (!IsDualSenseUsbTarget(id, svc)) continue;
 
                     dsFound = true;
                     targetCount++;
@@ -294,14 +301,14 @@ internal static class Overclock
             summary = "DualSense Edge 有线原生即为 1000 Hz，无需超频。";
         else if (!dsFound)
             summary = "未检测到 USB 连接的标准 DualSense（蓝牙模式原生支持高轮询率，仅 USB 有线需要 1000 Hz 超频）。";
-        else if (filterOn && interval == 1 && svcInstalled)
-            summary = $"DualSense USB 1000 Hz 超频已开启（HVCI 内存完整性{(hvci ? "已开启 · 兼容" : "未开启")}）";
+        else if (filterOn && interval > 0 && interval <= TargetInterval1000Hz && svcInstalled)
+            summary = $"DualSense USB 1000 Hz 超频已开启（bInterval={interval} · HVCI 内存完整性{(hvci ? "已开启 · 兼容" : "未开启")}）";
         else
             summary = $"检测到标准 DualSense USB（默认 250 Hz · HVCI 内存完整性{(hvci ? "已开启 · 免关闭支持" : "未开启")}）";
 
         return new OverclockHealth(
             fileExists, isNoPatch, svcInstalled, svcRunning, hvci,
-            dsFound, edgeFound, filterOn && interval == 1, interval,
+            dsFound, edgeFound, filterOn && interval > 0 && interval <= TargetInterval1000Hz, interval,
             targetCount, otherFiltered, summary);
     }
 
@@ -326,12 +333,12 @@ internal static class Overclock
             {
                 string id = GetInstanceId(set, ref dev);
                 string svc = GetStringProperty(set, ref dev, SpdrpService);
-                if (!IsDualSenseHidTarget(id, svc)) continue;
+                if (!IsDualSenseUsbTarget(id, svc)) continue;
 
                 var oldFilters = GetMultiSzProperty(set, ref dev, SpdrpLowerFilters);
                 int oldInterval = ReadDriverDword(set, ref dev, "bInterval");
 
-                if (!WriteDriverDword(set, ref dev, "bInterval", 1))
+                if (!WriteDriverDword(set, ref dev, "bInterval", TargetInterval1000Hz))
                     throw new IOException($"无法写入设备驱动参数 bInterval（{id}）。");
 
                 var nextFilters = AddFilter(oldFilters);
@@ -348,7 +355,7 @@ internal static class Overclock
 
             // Release ControllerHelper HID handle cleanly before PnP restart
             beforeRestart?.Invoke();
-            Thread.Sleep(180);
+            Thread.Sleep(200);
 
             for (int i = 0; i < modified.Count; i++)
             {
@@ -356,8 +363,8 @@ internal static class Overclock
                 RestartDevice(set, ref d);
             }
 
-            // Wait for PnP re-enumeration and verify zero device problems (auto-rollback if blocked!)
-            Thread.Sleep(450);
+            // Wait for USB composite re-enumeration and verify zero device problems (auto-rollback if blocked!)
+            Thread.Sleep(750);
             foreach (var entry in modified)
             {
                 if (CM_Get_DevNode_Status(out uint status, out uint problem, entry.Dev.DevInst, 0) == 0 &&
@@ -428,8 +435,11 @@ internal static class Overclock
                     for (uint i = 0; SetupDiEnumDeviceInfo(present, i, ref dev); i++)
                     {
                         string id = GetInstanceId(present, ref dev);
-                        if (restartIds.Contains(id)) RestartDevice(present, ref dev);
+                        string svc = GetStringProperty(present, ref dev, SpdrpService);
+                        if (restartIds.Contains(id) && IsDualSenseUsbTarget(id, svc))
+                            RestartDevice(present, ref dev);
                     }
+                    Thread.Sleep(700);
                 }
                 finally { SetupDiDestroyDeviceInfoList(present); }
             }
@@ -582,6 +592,13 @@ internal static class Overclock
 
     static void RestartDevice(nint set, ref SpDevInfoData dev)
     {
+        ChangeDeviceState(set, ref dev, DicsDisable);
+        Thread.Sleep(350);
+        ChangeDeviceState(set, ref dev, DicsEnable);
+    }
+
+    static void ChangeDeviceState(nint set, ref SpDevInfoData dev, uint stateChange)
+    {
         var p = new SpPropChangeParams
         {
             ClassInstallHeader = new SpClassInstallHeader
@@ -589,7 +606,7 @@ internal static class Overclock
                 CbSize = (uint)Marshal.SizeOf<SpClassInstallHeader>(),
                 InstallFunction = DifPropertyChange
             },
-            StateChange = DicsPropChange,
+            StateChange = stateChange,
             Scope = DicsFlagConfigSpecific,
             HwProfile = 0
         };

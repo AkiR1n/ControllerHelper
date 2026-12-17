@@ -105,7 +105,7 @@ public sealed partial class Dashboard
             Cell(componentRows[i]=new(){Text="检测中…",HorizontalAlignment=HorizontalAlignment.Right},2);
         }
         Page.Children.Add(panel);
-        Hint(Page,(VirtualSense.Elevated?"管理员权限":"标准权限")+"   ·   DSE / DS5 驱动需管理员权限，直连无需虚拟驱动。");
+        Hint(Page,(VirtualSense.Elevated?"管理员权限":"标准权限")+"   ·   虚拟 DS5 与 USB 1000Hz 超频需管理员权限，直连无需虚拟驱动。");
         if(lastComponents!=null)ApplyComponents(componentRows,lastComponents);
         RefreshComponents();
     }

@@ -832,7 +832,7 @@ public sealed partial class Dashboard
         Page.Children.Add(detailText);
         Page.Children.Add(actionRow);
         Page.Children.Add(feedbackText);
-        Hint(Page, "采用微软签名且符合 Windows 11 内存完整性（HVCI）的 HIDUSBF NoPatch 驱动（SweetLow / Battle Beaver）。仅作用于标准 DualSense USB HID 接口（不动音频与鼠键），若系统拦截将自动回滚至原生 250Hz。提示：极少数游戏反作弊可能审查第三方 USB 过滤驱动，可随时一键还原或卸载。");
+        Hint(Page, "采用微软签名且符合 Windows 11 内存完整性（HVCI）的 HIDUSBF NoPatch 驱动（SweetLow / Battle Beaver）。仅重写标准 DualSense 的 USB 中断端点（bInterval=4 精确 1000Hz，不动等时 4ch 音频与鼠键），若系统拦截将自动回滚至原生 250Hz。提示：极少数游戏反作弊可能审查第三方 USB 过滤驱动，可随时一键还原或卸载。");
 
         OverclockHealth? latest = null;
         async Task RefreshOc()

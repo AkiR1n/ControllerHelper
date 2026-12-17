@@ -417,11 +417,12 @@ static class Tests
             }
             // Overclock (HIDUSBF NoPatch) pure filter & targeting helpers
             {
-                Check(Overclock.IsDualSenseHidTarget(@"USB\VID_054C&PID_0CE6&MI_03\9&6B926DE&2&0003","HidUsb") &&
-                      !Overclock.IsDualSenseHidTarget(@"USB\VID_054C&PID_0CE6&MI_00\9&6B926DE&2&0000","usbaudio") &&
-                      !Overclock.IsDualSenseHidTarget(@"USB\VID_054C&PID_0DF2&MI_03\8&1234&0&0003","HidUsb") &&
-                      !Overclock.IsDualSenseHidTarget(@"USB\VID_046D&PID_C547&MI_00\7&1234&0&0000","HidUsb"),
-                      "Overclock.IsDualSenseHidTarget strictly targets standard DS5 HID");
+                Check(Overclock.IsDualSenseUsbTarget(@"USB\VID_054C&PID_0CE6\8&7917B58&0&1","usbccgp") &&
+                      !Overclock.IsDualSenseUsbTarget(@"USB\VID_054C&PID_0CE6&MI_03\9&6B926DE&2&0003","HidUsb") &&
+                      !Overclock.IsDualSenseUsbTarget(@"USB\VID_054C&PID_0CE6&MI_00\9&6B926DE&2&0000","usbaudio") &&
+                      !Overclock.IsDualSenseUsbTarget(@"USB\VID_054C&PID_0DF2\8&1234&0&1","usbccgp") &&
+                      !Overclock.IsDualSenseUsbTarget(@"USB\VID_046D&PID_C547\7&1234&0&1","usbccgp"),
+                      "Overclock.IsDualSenseUsbTarget strictly targets standard DS5 USB composite device");
                 var added=Overclock.AddFilter(["OtherFilter"]);
                 Check(added.Length==2 && Overclock.HasFilter(added) && Overclock.AddFilter(added).Length==2,"Overclock.AddFilter deduplicates");
                 var encoded=Overclock.EncodeMultiSz(added);
@@ -430,7 +431,7 @@ static class Tests
                 var removed=Overclock.RemoveFilter(added);
                 Check(removed.SequenceEqual(["OtherFilter"]) && !Overclock.HasFilter(removed),"Overclock.RemoveFilter preserves sibling filters");
                 Check(Overclock.EncodeMultiSz(Overclock.RemoveFilter(["hidusbf"]))==null,"Overclock empty MultiSz encodes null for clean delete");
-                Check(Overclock.NoPatchSha256.Length==64,"Overclock NoPatch SHA256 pinned");
+                Check(Overclock.NoPatchSha256.Length==64 && Overclock.TargetInterval1000Hz==4,"Overclock NoPatch SHA256 and HS 1000Hz bInterval=4 pinned");
                 var ocHealth=Overclock.Inspect();
                 Check(ocHealth.Summary.Length>0,"Overclock.Inspect succeeds");
             }
@@ -447,23 +448,32 @@ static class Tests
                     }
                     return (int)Math.Round(frames*1000.0/Math.Max(1,sw.ElapsedMilliseconds));
                 }
+                // Start from clean stock baseline
+                string preRestore=Overclock.RestoreDefault();
+                output.Add("PreRestore: "+preRestore);
+                Thread.Sleep(600);
                 var beforeHealth=Overclock.Inspect();
-                output.Add($"Before: HVCI={beforeHealth.MemoryIntegrityOn} FilterOn={beforeHealth.FilterEnabled} NoPatch={beforeHealth.DriverIsNoPatch} {beforeHealth.Summary}");
                 int hzBefore=MeasureUsbHz();
-                output.Add($"Measured USB rate before: {hzBefore} Hz");
+                output.Add($"Baseline: rate={hzBefore}Hz HVCI={beforeHealth.MemoryIntegrityOn} FilterOn={beforeHealth.FilterEnabled} NoPatch={beforeHealth.DriverIsNoPatch}");
+                Check(!beforeHealth.FilterEnabled && hzBefore is >=150 and <=400,$"stock baseline ~250Hz ({hzBefore}Hz)");
+
                 string enableMsg=Overclock.Enable1000Hz();
                 output.Add("Enable1000Hz: "+enableMsg);
-                Thread.Sleep(500);
+                Thread.Sleep(600);
                 var afterEnable=Overclock.Inspect();
                 int hzOverclocked=MeasureUsbHz();
-                output.Add($"Measured USB rate after 1000Hz: {hzOverclocked} Hz (FilterOn={afterEnable.FilterEnabled} Interval={afterEnable.ConfiguredInterval} HVCI={afterEnable.MemoryIntegrityOn})");
-                Check(afterEnable.FilterEnabled && afterEnable.ConfiguredInterval==1 && hzOverclocked>=800,$"live 1000Hz USB overclock under HVCI={afterEnable.MemoryIntegrityOn} ({hzBefore}Hz -> {hzOverclocked}Hz)");
+                var audioAfter=AudioGuard.Inspect();
+                output.Add($"Overclocked: rate={hzOverclocked}Hz FilterOn={afterEnable.FilterEnabled} Interval={afterEnable.ConfiguredInterval} HVCI={afterEnable.MemoryIntegrityOn} Audio4ch={audioAfter.Quadraphonic}");
+                Check(afterEnable.FilterEnabled && afterEnable.ConfiguredInterval==Overclock.TargetInterval1000Hz && hzOverclocked is >=850 and <=1200,
+                    $"live 1000Hz USB overclock under HVCI={afterEnable.MemoryIntegrityOn} ({hzBefore}Hz -> {hzOverclocked}Hz)");
+                Check(audioAfter.Found && audioAfter.Quadraphonic,"DualSense 4ch audio remains intact after 1000Hz overclock");
+
                 string restoreMsg=Overclock.RestoreDefault();
                 output.Add("RestoreDefault: "+restoreMsg);
-                Thread.Sleep(500);
+                Thread.Sleep(600);
                 var afterRestore=Overclock.Inspect();
                 int hzRestored=MeasureUsbHz();
-                output.Add($"Measured USB rate after restore: {hzRestored} Hz (FilterOn={afterRestore.FilterEnabled})");
+                output.Add($"Restored: rate={hzRestored}Hz FilterOn={afterRestore.FilterEnabled}");
                 Check(!afterRestore.FilterEnabled && hzRestored is >=150 and <=400,$"clean rollback to stock 250Hz ({hzRestored}Hz)");
             }
             if(mode=="--gamebar-test"){

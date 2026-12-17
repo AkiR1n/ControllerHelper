@@ -23,6 +23,10 @@ internal static class Program
             try { Takeover.Watch(pid); return 0; }
             catch (Exception e) { Log.Write("手柄恢复失败：" + e.Message); return 1; }
         }
+        if (args.Length > 0 && args[0] is "--test" or "--device" or "--loopback" or "--gamebar-test" or "--overclock-test")
+        {
+            return Tests.Run(args[0]);
+        }
         StartUi();
         return Environment.ExitCode;
     }
