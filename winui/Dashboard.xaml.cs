@@ -57,7 +57,6 @@ public sealed partial class Dashboard : UserControl
         InitializeComponent();
 
         backdrop = new GlassBackdrop(window, GlassRole.Flyout, true, app.Look.Glass);
-        GlassBackdrop.ApplyChrome(App.Handle(window), true);
 
         BackBtn.Click += async (_, _) => await CloseWithDraftGuardAsync();
         CloseBtn.Click += async (_, _) => await CloseWithDraftGuardAsync();
@@ -109,8 +108,6 @@ public sealed partial class Dashboard : UserControl
 
         Loaded += (_, _) =>
         {
-            if (XamlRoot != null)
-                ShellBorder.BorderThickness = GlassBackdrop.HairlineThickness(XamlRoot.RasterizationScale);
             Rise(Root);
         };
     }
@@ -294,13 +291,12 @@ public sealed partial class Dashboard : UserControl
         }
     }
 
-    // ---- Per-Game Auto-Switch Profiles Popout Route ----
+    // ---- Per-Game Auto-Switch Profiles Popout Route (Streamlined) ----
     void ProfilesPage()
     {
         bool isDark = ActualTheme == ElementTheme.Dark;
         string model = CurrentModelName;
 
-        // Top Card: Auto-Switch Toggle + Quick Unbound Foreground Banner
         var topCard = new StackPanel { Spacing = 8 };
         var autoToggle = new ToggleSwitch
         {
@@ -311,7 +307,7 @@ public sealed partial class Dashboard : UserControl
             Width = 40,
             HorizontalAlignment = HorizontalAlignment.Right
         };
-        Describe(autoToggle, "自动切换游戏方案");
+        Describe(autoToggle, "按前台游戏自动切换");
         autoToggle.Toggled += (_, _) =>
         {
             if (syncing || app.Config.Auto == autoToggle.IsOn) return;
@@ -319,7 +315,7 @@ public sealed partial class Dashboard : UserControl
             app.Change();
             Heading();
         };
-        SwitchRow(topCard, "前台识别到已绑定游戏时自动切换方案", autoToggle);
+        SwitchRow(topCard, "按前台游戏自动切换", autoToggle);
 
         string capturedRecent = app.Recent;
         bool unboundRecent = !string.IsNullOrEmpty(capturedRecent) &&
@@ -331,16 +327,16 @@ public sealed partial class Dashboard : UserControl
             quickRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             var recentLabel = new TextBlock
             {
-                Text = "最近使用  " + Path.GetFileName(capturedRecent),
+                Text = Path.GetFileName(capturedRecent),
                 FontSize = 12,
-                Opacity = 0.85,
+                Opacity = 0.78,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
             ToolTipService.SetToolTip(recentLabel, capturedRecent);
             quickRow.Children.Add(recentLabel);
-            var quickBtn = new Button { Content = "+ 绑定并保存", Height = 28, Padding = new(10, 0, 10, 0), CornerRadius = new(4), FontSize = 12 };
-            ToolTipService.SetToolTip(quickBtn, "将默认使用 Xbox 360，游戏运行时生效，并开启自动切换");
+            var quickBtn = new Button { Content = "+ 绑定", Height = 26, Padding = new(10, 0, 10, 0), CornerRadius = new(4), FontSize = 11.5 };
+            ToolTipService.SetToolTip(quickBtn, "为最近前台游戏创建自动方案");
             quickBtn.Click += (_, _) =>
             {
                 if (string.IsNullOrEmpty(capturedRecent) || !capturedRecent.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return;
@@ -348,7 +344,7 @@ public sealed partial class Dashboard : UserControl
                 app.Reload(idx);
                 app.Change();
                 BuildEditor();
-                app.NotifyHud($"已绑定「{app.Config.Profiles[idx].Title}」", "默认启用 Xbox 360 并开启自动切换");
+                app.NotifyHud($"已绑定「{app.Config.Profiles[idx].Title}」", ProtocolTheme.OutputFullName(app.Config.Profiles[idx].Mode), modeOverride: app.Config.Profiles[idx].Mode);
             };
             Grid.SetColumn(quickBtn, 1);
             quickRow.Children.Add(quickBtn);
@@ -358,12 +354,12 @@ public sealed partial class Dashboard : UserControl
         Page.Children.Add(new Border
         {
             Style = (Style)Resources["Card"],
+            Padding = new Thickness(12, 9, 12, 9),
             Background = GlassBackdrop.CardFill(isDark, app.Look.Glass),
             BorderBrush = GlassBackdrop.CardStroke(isDark),
             Child = topCard
         });
 
-        // Profile Rows (56-high cards with 24px ExeIcon, title/path, mode swatch, live/preview/editing badge, overflow menu)
         for (int i = 0; i < app.Config.Profiles.Count; i++)
         {
             int idx = i;
@@ -375,14 +371,14 @@ public sealed partial class Dashboard : UserControl
 
             var iconImg = idx > 0 ? ExeIcon.Get(p.Exe, large: true) : null;
             FrameworkElement iconEl = iconImg != null
-                ? new Image { Source = iconImg, Width = 24, Height = 24, VerticalAlignment = VerticalAlignment.Center }
-                : new FontIcon { Glyph = idx == 0 ? "\uE774" : "\uE7FC", FontSize = 18, Opacity = 0.86, VerticalAlignment = VerticalAlignment.Center };
+                ? new Image { Source = iconImg, Width = 22, Height = 22, VerticalAlignment = VerticalAlignment.Center }
+                : new FontIcon { Glyph = idx == 0 ? "\uE774" : "\uE7FC", FontSize = 16, Opacity = 0.84, VerticalAlignment = VerticalAlignment.Center };
 
             var iconBox = new Border
             {
-                Width = 34,
-                Height = 34,
-                CornerRadius = new CornerRadius(9),
+                Width = 30,
+                Height = 30,
+                CornerRadius = new CornerRadius(7),
                 Background = GlassBackdrop.CardFill(isDark, app.Look.Glass),
                 Child = iconEl
             };
@@ -394,52 +390,50 @@ public sealed partial class Dashboard : UserControl
                 FontSize = 13,
                 FontWeight = selected ? FontWeights.SemiBold : FontWeights.Medium,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxWidth = 170,
+                MaxWidth = 185,
                 VerticalAlignment = VerticalAlignment.Center
             });
 
-            if (isPreviewing || isLive || selected)
+            if (isPreviewing || isLive)
             {
-                string badgeText = isPreviewing ? "试玩" : isLive ? "生效" : "编辑中";
-                Color badgeColor = isPreviewing ? ProtocolTheme.XInput : isLive ? modeColor : ProtocolTheme.Keyboard;
+                string badgeText = isPreviewing ? "试玩" : "生效";
+                Color badgeColor = isPreviewing ? ProtocolTheme.XInput : modeColor;
                 nameLine.Children.Add(new Border
                 {
-                    Padding = new Thickness(6, 1, 6, 2),
-                    CornerRadius = new CornerRadius(8),
-                    Background = new SolidColorBrush(ProtocolTheme.WithAlpha(badgeColor, isDark ? (byte)54 : (byte)38)),
-                    BorderBrush = new SolidColorBrush(ProtocolTheme.WithAlpha(badgeColor, 160)),
-                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(5, 1, 5, 1),
+                    CornerRadius = new CornerRadius(4),
+                    Background = new SolidColorBrush(ProtocolTheme.WithAlpha(badgeColor, isDark ? (byte)48 : (byte)32)),
                     VerticalAlignment = VerticalAlignment.Center,
                     Child = new TextBlock { Text = badgeText, FontSize = 10, FontWeight = FontWeights.SemiBold }
                 });
             }
 
-            var subLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-            var swatch = new ProtocolSwatch(11, directBandWidth: 2.0, withGlint: false) { VerticalAlignment = VerticalAlignment.Center };
+            var subLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+            var swatch = new ProtocolSwatch(10, directBandWidth: 1.9, withGlint: false) { VerticalAlignment = VerticalAlignment.Center };
             swatch.Update(p.Mode, model, isDark);
             subLine.Children.Add(swatch);
             string subInfo = idx == 0
-                ? $"{ProtocolTheme.OutputShortName(p.Mode)} · 未匹配游戏时使用"
-                : $"{ProtocolTheme.OutputShortName(p.Mode)} · {((p.WhileRunning ?? app.Config.KeepRunning) ? "启动即生效" : "仅前台生效")}";
-            subLine.Children.Add(new TextBlock { Text = subInfo, FontSize = 11.5, Opacity = 0.72, TextTrimming = TextTrimming.CharacterEllipsis });
+                ? $"{ProtocolTheme.OutputShortName(p.Mode)} · 默认"
+                : $"{ProtocolTheme.OutputShortName(p.Mode)} · {((p.WhileRunning ?? app.Config.KeepRunning) ? "运行期间" : "仅前台")}";
+            subLine.Children.Add(new TextBlock { Text = subInfo, FontSize = 11.5, Opacity = 0.68, TextTrimming = TextTrimming.CharacterEllipsis });
 
-            var textCol = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Children = { nameLine, subLine } };
+            var textCol = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center, Children = { nameLine, subLine } };
 
             var moreMenu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
             PopulateProfileRowMenu(moreMenu, idx);
             var moreBtn = new Button
             {
-                Width = 30,
-                Height = 30,
+                Width = 28,
+                Height = 28,
                 Padding = new Thickness(0),
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(6),
                 Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
-                Content = new FontIcon { Glyph = "\uE712", FontSize = 14 },
+                Content = new FontIcon { Glyph = "\uE712", FontSize = 13 },
                 Flyout = moreMenu
             };
             Describe(moreBtn, $"更多操作 · {p.Title}");
 
-            var rowGrid = new Grid { ColumnSpacing = 10 };
+            var rowGrid = new Grid { ColumnSpacing = 9 };
             rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             rowGrid.ColumnDefinitions.Add(new ColumnDefinition());
             rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -453,16 +447,16 @@ public sealed partial class Dashboard : UserControl
             {
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(10, 9, 8, 9),
-                MinHeight = 56,
-                CornerRadius = new CornerRadius(8),
-                BorderThickness = new Thickness(selected ? 1.4 : 1),
+                Padding = new Thickness(9, 7, 7, 7),
+                MinHeight = 48,
+                CornerRadius = new CornerRadius(7),
+                BorderThickness = new Thickness(1),
                 Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
                 Background = selected
-                    ? new SolidColorBrush(isDark ? Color.FromArgb(48, 255, 255, 255) : Color.FromArgb(32, 15, 23, 42))
+                    ? new SolidColorBrush(ProtocolTheme.WithAlpha(modeColor, isDark ? (byte)36 : (byte)22))
                     : GlassBackdrop.CardFill(isDark, app.Look.Glass),
                 BorderBrush = selected
-                    ? new SolidColorBrush(ProtocolTheme.WithAlpha(modeColor, 180))
+                    ? new SolidColorBrush(ProtocolTheme.WithAlpha(modeColor, 140))
                     : GlassBackdrop.CardStroke(isDark),
                 Content = rowGrid
             };
@@ -470,8 +464,6 @@ public sealed partial class Dashboard : UserControl
             selectBtn.Click += async (_, _) => await SelectProfileWithGuardAsync(idx);
             Page.Children.Add(selectBtn);
         }
-
-        Hint(Page, "点击任意方案即可在主面板直接滚动切换输出模式与滑块；绑定新游戏默认使用 Xbox 360 并在游戏运行期间保持生效。");
     }
 
     void PopulateProfileRowMenu(MenuFlyout menu, int idx)

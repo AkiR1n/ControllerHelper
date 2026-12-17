@@ -97,7 +97,7 @@ public partial class App : Application
         PreviewingProfile = !PreviewingProfile;
         Apply(true);
         RefreshViews();
-        if (PreviewingProfile) NotifyHud($"正在试玩「{Edited.Title}」", $"{ProtocolTheme.OutputFullName(Edited.Mode)} · 收起面板或切游戏自动恢复");
+        if (PreviewingProfile) NotifyHud($"正在试玩「{Edited.Title}」", $"{ProtocolTheme.OutputFullName(Edited.Mode)} · 收起面板或切游戏自动恢复", modeOverride: Edited.Mode);
     }
 
     internal void SetManage(bool value)
@@ -209,11 +209,15 @@ public partial class App : Application
         Change();
     }
 
-    internal void NotifyHud(string title, string subtitle, int durationMs = 1800)
+    internal void NotifyHud(string title, string subtitle, int durationMs = 1800, OutputMode? modeOverride = null)
     {
         if (quitting || !General.HudEnabled || hud == null) return;
         var s = CurrentStatusSnapshot;
-        hud.Show(title, subtitle, s, Paused, durationMs);
+        bool connected = s.Connected;
+        bool waiting = !Paused && !connected;
+        OutputMode mode = modeOverride ?? (s.Released ? OutputMode.Direct : s.Mode);
+        bool direct = !Paused && connected && mode == OutputMode.Direct;
+        hud.Show(title, subtitle, s.Model, mode, Paused, waiting, direct, durationMs);
     }
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
@@ -310,7 +314,17 @@ public partial class App : Application
                 engine.RadialOpenRequested = epoch => quickWindow.DispatcherQueue.TryEnqueue(() => OpenRadialFromGamepad(epoch));
                 engine.RadialCloseRequested = epoch => quickWindow.DispatcherQueue.TryEnqueue(() => radial?.Close(epoch));
                 engine.RadialWakeUi = () => quickWindow.DispatcherQueue.TryEnqueue(() => radial?.WakeFromReducer());
+                engine.PhysicalMicTapRequested = () => quickWindow.DispatcherQueue.TryEnqueue(() => OnPhysicalMicButtonTappedAsync());
                 engine.Start();
+                if (!Testing)
+                {
+                    _ = Task.Run(() =>
+                    {
+                        var h = AudioGuard.Inspect();
+                        if (h.CaptureState == EndpointState.Unique && h.MicMuteValid)
+                            engine?.SetMicLed(h.MicMuted);
+                    });
+                }
             }
 
             SetTheme(dark, false);
@@ -369,6 +383,8 @@ public partial class App : Application
         var presenter = (OverlappedPresenter)appWin.Presenter;
         presenter.IsResizable = presenter.IsMaximizable = presenter.IsMinimizable = false;
         presenter.SetBorderAndTitleBar(false, false);
+        string chrome = GlassBackdrop.ApplyChrome(Handle(window), dark, GlassBackdrop.IsHighContrast());
+        if (!Testing) Log.Write("主窗口边框样式 " + chrome);
         appWin.Closing += (_, e) =>
         {
             if (quitting) return;
@@ -390,6 +406,7 @@ public partial class App : Application
         var presenter = (OverlappedPresenter)appWin.Presenter;
         presenter.IsResizable = presenter.IsMaximizable = presenter.IsMinimizable = false;
         presenter.SetBorderAndTitleBar(false, false);
+        GlassBackdrop.ApplyChrome(Handle(window), dark, GlassBackdrop.IsHighContrast());
         appWin.Closing += (_, e) =>
         {
             if (quitting) return;
@@ -397,6 +414,67 @@ public partial class App : Application
             if (!Busy) Coordinator.CloseCompanion();
         };
         return window;
+    }
+
+    bool physicalMicBusy;
+    async void OnPhysicalMicButtonTappedAsync()
+    {
+        if (physicalMicBusy || quitting || Testing || Paused) return;
+        physicalMicBusy = true;
+        try
+        {
+            var health = await Task.Run(AudioGuard.Inspect);
+            if (health.CaptureState == EndpointState.Unique && health.MicMuteValid)
+            {
+                var res = await Task.Run(() => AudioGuard.SetMicMuteExplicit(!health.MicMuted));
+                if (res.Ok)
+                {
+                    engine?.NotifyManualMicToggle();
+                    engine?.SetMicLed(res.Muted);
+                    quickView?.NotifyMicStateChanged(res.Muted);
+                    NotifyHud(res.Muted ? "手柄麦克风已静音" : "手柄麦克风已开启", (active ?? Edited).Title, 1400);
+                }
+                else
+                {
+                    NotifyHud("麦克风状态修改失败", res.Message, 1800);
+                }
+            }
+            else if (health.CaptureState == EndpointState.Ambiguous)
+            {
+                NotifyHud("检测到多个手柄麦克风", "请只连接一只 DualSense 手柄", 1800);
+            }
+            else
+            {
+                NotifyHud("未找到 USB 手柄麦克风", "通过 USB 连接即可使用静音键开关麦克风", 1800);
+            }
+        }
+        finally
+        {
+            physicalMicBusy = false;
+        }
+    }
+
+    string ResolveForegroundGameExe(nint anchorHwnd)
+    {
+        static bool IsUsableGameExe(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
+            if (Settings.IsOverlay(path)) return false;
+            string name = Path.GetFileName(path);
+            return !name.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase) &&
+                   !name.Equals("ShellExperienceHost.exe", StringComparison.OrdinalIgnoreCase) &&
+                   !name.Equals("StartMenuExperienceHost.exe", StringComparison.OrdinalIgnoreCase) &&
+                   !name.Equals("ControllerHelper.exe", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (anchorHwnd != 0)
+        {
+            string fromAnchor = Native.WindowImagePath(anchorHwnd);
+            if (IsUsableGameExe(fromAnchor)) return fromAnchor;
+        }
+        if (IsUsableGameExe(focused)) return focused;
+        if (IsUsableGameExe(Recent)) return Recent;
+        return "";
     }
 
     RadialOverlay CreateRadialOverlay()
@@ -413,7 +491,8 @@ public partial class App : Application
             if (companion.Route is CompanionRoute.Mapping or CompanionRoute.Axes or CompanionRoute.Feel or CompanionRoute.KeyboardMapping or CompanionRoute.Profiles)
                 companion.BuildEditor();
             NotifyHud($"{target.Title} · {ProtocolTheme.OutputFullName(mode)}",
-                mode == OutputMode.Direct ? "已切换至原生直连" : (Manage ? "切换已生效（已开启实体手柄隐藏）" : "轮盘切换已生效"));
+                mode == OutputMode.Direct ? "已切换至原生直连" : (Manage ? "已生效 · 实体手柄已隐藏" : "切换已生效"),
+                modeOverride: mode);
         };
         r.IntensityChanged += (epoch, val) =>
         {
@@ -424,25 +503,6 @@ public partial class App : Application
             ChangeLive();
         };
         r.PauseToggled += _ => TogglePause();
-        r.MicToggled += async epoch =>
-        {
-            if (epoch != 0 && radialEpoch != 0 && epoch != radialEpoch) return;
-            var target = radialTarget != null && Config.Profiles.Contains(radialTarget) ? radialTarget : active ?? Edited;
-            var health = await Task.Run(AudioGuard.Inspect);
-            if (health.CaptureState == EndpointState.Unique && health.MicMuteValid)
-            {
-                var res = await Task.Run(() => AudioGuard.SetMicMuteExplicit(!health.MicMuted));
-                if (res.Ok)
-                {
-                    engine?.NotifyManualMicToggle();
-                    NotifyHud(res.Muted ? "手柄麦克风已静音" : "手柄麦克风已开启", target.Title);
-                    return;
-                }
-            }
-            target.MuteMic = !target.MuteMic;
-            ChangeLive();
-            NotifyHud(target.MuteMic ? "自动静音偏好已开启" : "自动静音偏好已关闭", target.Title);
-        };
         r.HidHideToggled += _ =>
         {
             if (Manage)
@@ -456,20 +516,54 @@ public partial class App : Application
             OpenCompanion(CompanionRoute.SettingsDrivers, toggleIfSame: false);
             NotifyHud("请在「软件设置 → 驱动」中确认开启", "开启 HidHide 全局接管需要一次确认");
         };
-        r.HapticTestRequested += async epoch =>
+        r.SaveGameProfileRequested += (epoch, previewMode) =>
+        {
+            if (epoch != 0 && radialEpoch != 0 && epoch != radialEpoch) return;
+            string gameExe = ResolveForegroundGameExe(r.AnchorForegroundHwnd);
+            if (string.IsNullOrEmpty(gameExe))
+            {
+                NotifyHud("未检测到前台游戏", "请先切回游戏窗口后再保存方案", 1800);
+                return;
+            }
+            var source = radialTarget != null && Config.Profiles.Contains(radialTarget) ? radialTarget : active ?? Edited;
+            var snapshot = source.Copy();
+            snapshot.Mode = previewMode;
+
+            int existingIdx = Config.Profiles.FindIndex(p => p.Exe.Equals(gameExe, StringComparison.OrdinalIgnoreCase));
+            int targetIdx;
+            bool created = false;
+            if (existingIdx > 0)
+            {
+                Config.Profiles[existingIdx] = Config.Profiles[existingIdx].WithParametersFrom(snapshot);
+                targetIdx = existingIdx;
+            }
+            else
+            {
+                var bound = snapshot with { Exe = gameExe, Name = "", WhileRunning = true, Guide = GuideMethod.Disabled };
+                Config.Profiles.Add(bound);
+                targetIdx = Config.Profiles.Count - 1;
+                created = true;
+            }
+            Config.Auto = true;
+            var savedProfile = Config.Profiles[targetIdx];
+            radialTarget = savedProfile;
+            Reload(targetIdx);
+            Change();
+            NotifyHud(
+                created ? $"已为「{savedProfile.Title}」保存方案" : $"已更新「{savedProfile.Title}」方案",
+                ProtocolTheme.OutputFullName(savedProfile.Mode),
+                durationMs: 2000,
+                modeOverride: savedProfile.Mode);
+        };
+        r.OpenMappingRequested += epoch =>
         {
             if (epoch != 0 && radialEpoch != 0 && epoch != radialEpoch) return;
             var target = radialTarget != null && Config.Profiles.Contains(radialTarget) ? radialTarget : active ?? Edited;
-            if (target.Mode == OutputMode.Direct)
-            {
-                string msg = await Task.Run(AudioGuard.PlayQuadHapticsTest);
-                NotifyHud("4 声道触觉测试", msg);
-            }
-            else if (engine is { Current: { Virtual: true, Raw: not null } } eng && !Paused)
-            {
-                eng.TestRumble(0x6565);
-                NotifyHud($"震动测试 · {target.Rumble}%", "双侧马达 0.35 秒");
-            }
+            int idx = Config.Profiles.IndexOf(target);
+            if (idx >= 0 && idx != index) Select(idx);
+            if (Edited.Mode == OutputMode.Direct) return;
+            ShowQuick();
+            OpenCompanion(Edited.Mode == OutputMode.Keyboard ? CompanionRoute.KeyboardMapping : CompanionRoute.Mapping, toggleIfSame: false);
         };
         r.Closed += epoch =>
         {
@@ -512,7 +606,7 @@ public partial class App : Application
             return;
         }
 
-        radial.Open(s.Model, target.Mode, target.Title, Paused, waiting, target.MuteMic, Manage, intensity,
+        radial.Open(s.Model, target.Mode, target.Title, Paused, waiting, Manage, intensity,
             fromGamepad: true, epoch: epoch, reducer: engine?.Radial, foregroundHwnd: fgHwnd);
     }
 
@@ -533,7 +627,7 @@ public partial class App : Application
         long epoch = engine?.BeginUiRadial(modes, target.Mode,
             intensity < 0 ? 100 : intensity, target.Mode != OutputMode.Keyboard) ?? 1;
         radialEpoch = epoch;
-        radial.Open(s.Model, target.Mode, target.Title, Paused, waiting, target.MuteMic, Manage, intensity,
+        radial.Open(s.Model, target.Mode, target.Title, Paused, waiting, Manage, intensity,
             fromGamepad: fromGamepad, epoch: epoch, reducer: engine?.Radial, foregroundHwnd: fromGamepad ? GetForegroundWindow() : 0);
     }
 
@@ -663,26 +757,27 @@ public partial class App : Application
         RefreshViews();
         if (!silent)
         {
-            NotifyHud(Paused ? "已暂停所有方案" : $"已恢复 · {ProtocolTheme.OutputFullName((active ?? Edited).Mode)}",
-                Paused ? "实体手柄已暂时释放" : (active ?? Edited).Title);
+            var cur = active ?? Edited;
+            NotifyHud(Paused ? "已暂停所有方案" : $"已恢复 · {ProtocolTheme.OutputFullName(cur.Mode)}",
+                Paused ? "实体手柄已暂时释放" : cur.Title,
+                modeOverride: cur.Mode);
         }
     }
 
-    // ---- A-Tier 2.5s Delayed Mode Switch Coordinator (Orb Scroll, Protocol Rail, and Tray Icon Scroll) ----
+    // ---- A-Tier Smart Hover (1.0s) / Leave (0.2s) Delayed Mode Switch Coordinator ----
 
     internal void StepModeCandidate(OutputMode nextMode, int dir, bool fromTray)
     {
         if (Paused) return;
         var targetProfile = fromTray ? (active ?? Edited) : Edited;
         string key = ModeCandidateController.KeyFor(targetProfile);
-        var kind = ModeCandidate.StartOrStep(key, targetProfile.Mode, nextMode, Environment.TickCount64, ModeCandidateController.DefaultDelayMs, fromTray);
+        long now = Environment.TickCount64;
+        var kind = ModeCandidate.StartOrStep(key, targetProfile.Mode, nextMode, now, ModeCandidateController.HoverDelayMs, fromTray, dir);
 
         if (kind == CandidateStepKind.RevertedToOrigin)
         {
             if (fromTray)
-                NotifyHud($"已取消切换 · 保持 {ProtocolTheme.OutputFullName(targetProfile.Mode)}", targetProfile.Title, 1400);
-            else
-                quickView.PreviewOrbTransition(targetProfile.Mode, dir);
+                NotifyHud($"已取消 · 保持 {ProtocolTheme.OutputFullName(targetProfile.Mode)}", targetProfile.Title, 1200, modeOverride: targetProfile.Mode);
             quickView.OnCandidateCanceled();
             return;
         }
@@ -696,21 +791,35 @@ public partial class App : Application
                 {
                     hud.Show(
                         $"{targetProfile.Title} → {ProtocolTheme.OutputFullName(nextMode)}",
-                        "2.5 秒后自动切换 · 滚回原模式可取消",
+                        "1 秒后生效 · 滚回原模式可取消",
                         s.Model,
                         nextMode,
                         paused: false,
                         waiting: !s.Connected,
                         direct: s.Connected && nextMode == OutputMode.Direct,
-                        durationMs: 2800);
+                        durationMs: 1300);
                 }
             }
             else
             {
+                if (!quickView.IsOutputOrRailHovered)
+                    ModeCandidate.OnPointerLeft(now);
                 quickView.PreviewOrbTransition(nextMode, dir);
             }
             quickView.RefreshCandidateVisuals();
         }
+    }
+
+    internal void OnModeOrbPointerLeft()
+    {
+        if (ModeCandidate.Active && !ModeCandidate.FromTray)
+            ModeCandidate.OnPointerLeft(Environment.TickCount64);
+    }
+
+    internal void OnModeOrbPointerEntered()
+    {
+        if (ModeCandidate.Active && !ModeCandidate.FromTray)
+            ModeCandidate.OnPointerEntered(Environment.TickCount64);
     }
 
     internal void ConfirmModeCandidateNow()
@@ -719,6 +828,9 @@ public partial class App : Application
             return;
         CommitModeCandidate(targetMode, profileKey);
     }
+
+    internal void CommitModeCandidateFromUi(OutputMode chosen, string profileKey) =>
+        CommitModeCandidate(chosen, profileKey);
 
     internal void CancelModeCandidate()
     {
@@ -760,11 +872,11 @@ public partial class App : Application
         }
         quickView?.RefreshCandidateVisuals();
         string sub = chosen == OutputMode.Direct
-            ? "已切换至原生直连"
+            ? "原生直连已生效"
             : chosen == OutputMode.Keyboard
-                ? "已切换至键盘映射"
-                : Manage ? "已生效（启用了实体手柄隐藏）" : "模式切换已生效";
-        NotifyHud($"{target.Title} · {ProtocolTheme.OutputFullName(chosen)}", sub);
+                ? "键盘映射已生效"
+                : Manage ? "已生效 · 实体手柄已隐藏" : "切换已生效";
+        NotifyHud($"{target.Title} · {ProtocolTheme.OutputFullName(chosen)}", sub, modeOverride: chosen);
     }
 
     internal void Mode(OutputMode mode)
@@ -828,7 +940,7 @@ public partial class App : Application
     {
         dirty = true;
         saveAt = Environment.TickCount64 + 350;
-        quickView.SavedStatus.Text = "正在保存…";
+        quickView.ShowSaveFeedback(saving: true);
         companion?.RefreshDraftFooter();
     }
 
@@ -853,12 +965,12 @@ public partial class App : Application
         {
             if (!Testing) Config.Save(Settings.FileName);
             dirty = false; saveError = "";
-            quickView.SavedStatus.Text = "已保存";
+            quickView.ShowSaveFeedback(saving: false);
             companion?.RefreshDraftFooter();
         }
         catch (Exception e)
         {
-            quickView.SavedStatus.Text = "未保存";
+            quickView.ShowSaveFeedback(saving: false, error: true, customText: "未保存");
             saveError = "保存失败 · " + e.Message;
             saveAt = Environment.TickCount64 + 3000;
             companion?.RefreshDraftFooter();
@@ -902,7 +1014,8 @@ public partial class App : Application
         {
             lastHudActive = p;
             NotifyHud($"{p.Title} · {ProtocolTheme.OutputFullName(p.Mode)}",
-                p.Mode == OutputMode.Direct ? "自动切换 · 原生直连" : "自动切换方案已生效");
+                p.Mode == OutputMode.Direct ? "自动切换 · 原生直连" : "自动切换方案已生效",
+                modeOverride: p.Mode);
         }
     }
 
@@ -1097,7 +1210,7 @@ public partial class App : Application
             var target = radialTarget ?? active ?? Edited;
             bool waiting = !Paused && !s.Connected;
             int intensity = target.Mode == OutputMode.Direct ? target.Speaker : target.Rumble;
-            radial.SyncState(s.Model, target.Mode, target.Title, Paused, waiting, target.MuteMic, s.Managed, intensity);
+            radial.SyncState(s.Model, target.Mode, target.Title, Paused, waiting, s.Managed, intensity);
         }
     }
 }

@@ -45,6 +45,8 @@ internal sealed class AudioGuard : IDisposable
     static readonly AudioHealth Empty = new(false, false, false, 0, 0u, false, 0, false, false, false, false, "");
     static readonly AudioHealth Failed = new(false, false, false, 0, 0u, false, 0, false, false, false, false, "",
         EndpointState.Error, EndpointState.Error, false, false, true);
+    static readonly byte[] CachedQuadPulse48k = BuildQuadHapticPcm(48000);
+    static volatile string? cachedRenderId;
 
     MMDevice? renderDevice;
     MMDevice? captureDevice;
@@ -269,37 +271,29 @@ internal sealed class AudioGuard : IDisposable
         }
     }
 
+    // Snappy simultaneous dual-channel haptic pulse on ch3 + ch4 (front ch1/ch2 strictly zero).
+    // Uses DualSense actuator sweet-spot frequency (~78Hz + subtle 156Hz harmonic) for immediate, crisp rumble feedback.
     public static byte[] BuildQuadHapticPcm(int sampleRate = 48000)
     {
         if (sampleRate <= 0) throw new ArgumentOutOfRangeException(nameof(sampleRate));
-        int frames = (int)Math.Round(sampleRate * 0.42);
+        int frames = (int)Math.Round(sampleRate * 0.24);
         var pcm = new byte[frames * 8];
-        const double freq = 120.0;
-        const double amp = 18000.0;
-        const double pulseLen = 0.18;
-        const double rightStart = 0.22;
-        const double rightEnd = rightStart + pulseLen;
+        const double f1 = 78.0;
+        const double f2 = 156.0;
+        const double amp = 25500.0;
+        double dur = frames / (double)sampleRate;
 
         for (int i = 0; i < frames; i++)
         {
             double t = i / (double)sampleRate;
-            short left = 0, right = 0;
-            if (t <= pulseLen)
-            {
-                double u = t / pulseLen;
-                double w = 0.5 * (1.0 - Math.Cos(2.0 * Math.PI * u));
-                left = (short)Math.Round(amp * w * Math.Sin(2.0 * Math.PI * freq * t));
-            }
-            else if (t >= rightStart && t <= rightEnd)
-            {
-                double tr = t - rightStart;
-                double u = tr / pulseLen;
-                double w = 0.5 * (1.0 - Math.Cos(2.0 * Math.PI * u));
-                right = (short)Math.Round(amp * w * Math.Sin(2.0 * Math.PI * freq * tr));
-            }
+            double attack = Math.Min(1.0, t / 0.015);
+            double release = Math.Min(1.0, Math.Max(0.0, (dur - t) / 0.045));
+            double env = attack * release;
+            double wave = 0.80 * Math.Sin(2.0 * Math.PI * f1 * t) + 0.20 * Math.Sin(2.0 * Math.PI * f2 * t);
+            short val = (short)Math.Clamp(Math.Round(amp * env * wave), short.MinValue, short.MaxValue);
             int offset = i * 8;
-            BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(offset + 4, 2), left);
-            BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(offset + 6, 2), right);
+            BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(offset + 4, 2), val);
+            BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(offset + 6, 2), val);
         }
         return pcm;
     }
@@ -324,9 +318,22 @@ internal sealed class AudioGuard : IDisposable
         return pcm;
     }
 
-    static (MMDevice? Device, string? Error) FindUniqueRenderEndpoint()
+    static (MMDevice? Device, string? Error) FindUniqueRenderEndpoint(bool allowCache = false)
     {
         using var enumerator = new MMDeviceEnumerator();
+        if (allowCache && cachedRenderId is { Length: > 0 } id)
+        {
+            try
+            {
+                var fast = enumerator.GetDevice(id);
+                if (fast != null && fast.State == DeviceState.Active && IsDualSense(fast))
+                    return (fast, null);
+                fast?.Dispose();
+            }
+            catch { }
+            cachedRenderId = null;
+        }
+
         MMDevice? speaker = null;
         try
         {
@@ -337,12 +344,17 @@ internal sealed class AudioGuard : IDisposable
                 {
                     d.Dispose();
                     speaker.Dispose();
+                    cachedRenderId = null;
                     return (null, "发现多个 DualSense 播放设备，请只连接一只手柄。");
                 }
                 speaker = d;
             }
             if (speaker == null)
+            {
+                cachedRenderId = null;
                 return (null, "未找到 DualSense 播放设备，请用 USB 连接并检查 Windows 音频设置。");
+            }
+            cachedRenderId = speaker.ID;
             return (speaker, null);
         }
         catch
@@ -352,13 +364,45 @@ internal sealed class AudioGuard : IDisposable
         }
     }
 
+    static Exception? PlayWasapiLowLatency(MMDevice speaker, IWaveProvider provider, int timeoutMs)
+    {
+        WasapiOut? output = null;
+        try
+        {
+            try
+            {
+                output = new WasapiOut(speaker, AudioClientShareMode.Shared, useEventSync: true, latency: 20);
+                output.Init(provider);
+            }
+            catch
+            {
+                output?.Dispose();
+                output = new WasapiOut(speaker, AudioClientShareMode.Shared, useEventSync: false, latency: 25);
+                output.Init(provider);
+            }
+            var done = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            output.PlaybackStopped += (_, e) => done.TrySetResult(e.Exception);
+            output.Play();
+            if (!done.Task.Wait(timeoutMs))
+            {
+                output.Stop();
+                return new TimeoutException("触觉播放超时，请检查手柄音频设备。");
+            }
+            return done.Task.Result;
+        }
+        finally
+        {
+            output?.Dispose();
+        }
+    }
+
     public static string PlayQuadHapticsTest()
     {
         MMDevice? speaker = null;
         try
         {
             string? findError;
-            (speaker, findError) = FindUniqueRenderEndpoint();
+            (speaker, findError) = FindUniqueRenderEndpoint(allowCache: true);
             if (speaker == null) return findError!;
 
             int channels;
@@ -374,24 +418,15 @@ internal sealed class AudioGuard : IDisposable
 
             var vol = speaker.AudioEndpointVolume;
             if (vol.Mute || vol.MasterVolumeLevelScalar <= 0f)
-                return "手柄音频已静音或音量为零，请调高触觉音量。";
+                return "手柄音频已静音或音量为零，请调高音量。";
 
             uint playMask = (mask == 0u || (mask & 0x33u) == 0x33u) ? 0x33u : 0x603u;
             var waveFormat = new QuadPcmWaveFormat(48000, 16, 4, playMask);
-            using var memory = new MemoryStream(BuildQuadHapticPcm(48000));
+            using var memory = new MemoryStream(CachedQuadPulse48k, writable: false);
             using var stream = new RawSourceWaveStream(memory, waveFormat);
-            using var output = new WasapiOut(speaker, AudioClientShareMode.Shared, false, 60);
-            var done = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            output.PlaybackStopped += (_, e) => done.TrySetResult(e.Exception);
-            output.Init(stream);
-            output.Play();
-            if (!done.Task.Wait(2500))
-            {
-                output.Stop();
-                return "触觉播放超时，请检查手柄音频设备。";
-            }
-            var error = done.Task.Result;
-            return error == null ? "已发送，感到先左后右了吗？" : "振动测试出错 · " + error.Message;
+            var error = PlayWasapiLowLatency(speaker, stream, 1500);
+            if (error != null) cachedRenderId = null;
+            return error == null ? "已发送振动测试" : "振动测试出错 · " + error.Message;
         }
         finally
         {

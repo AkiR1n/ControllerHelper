@@ -11,22 +11,31 @@ internal enum CandidateStepKind
     RevertedToOrigin = 3
 }
 
-// Pure, clock-injectable state machine for A-tier 2.5-second delayed mode switching.
+// Pure, clock-injectable state machine for A-tier delayed mode switching:
+// - 1.0 s while pointer hovers over the Output Orb (or tray icon scroll)
+// - 0.2 s debounce once pointer leaves the Output Orb (smoothly accelerates fill without jumps)
 // Guarantees rapid scrolling never churns ViGEmBus / HidHide / HID handles, and guarantees
 // one-shot confirmation with cancellation on outside dismiss, Esc, pause, disconnect, or scroll-back.
 internal sealed class ModeCandidateController
 {
-    public const int DefaultDelayMs = 2500;
+    public const int HoverDelayMs = 1000;
+    public const int LeaveDelayMs = 200;
+    public const int DefaultDelayMs = HoverDelayMs;
+
+    double segStartProgress;
+    long segStartMs;
 
     public bool Active { get; private set; }
     public long Generation { get; private set; }
     public string ProfileKey { get; private set; } = "";
-    public OutputMode OriginMode { get; private set; } = OutputMode.XInput;
-    public OutputMode TargetMode { get; private set; } = OutputMode.XInput;
+    public OutputMode OriginMode { get; private set; } = OutputMode.Direct;
+    public OutputMode TargetMode { get; private set; } = OutputMode.Direct;
+    public int Direction { get; private set; } = 1;
     public long StartedAtMs { get; private set; }
     public long DeadlineMs { get; private set; }
     public int DurationMs { get; private set; } = DefaultDelayMs;
     public bool FromTray { get; private set; }
+    public bool PointerLeft { get; private set; }
 
     public static string KeyFor(Profile p) =>
         string.IsNullOrEmpty(p.Exe) ? "<default>" : p.Exe.ToLowerInvariant();
@@ -37,9 +46,10 @@ internal sealed class ModeCandidateController
         OutputMode candidateMode,
         long nowMs,
         int delayMs = DefaultDelayMs,
-        bool fromTray = false)
+        bool fromTray = false,
+        int direction = 1)
     {
-        int duration = Math.Clamp(delayMs, 250, 10000);
+        int duration = Math.Clamp(delayMs, 100, 10000);
         if (candidateMode == committedMode)
         {
             if (Active)
@@ -56,17 +66,64 @@ internal sealed class ModeCandidateController
         ProfileKey = profileKey;
         OriginMode = committedMode;
         TargetMode = candidateMode;
+        Direction = direction >= 0 ? 1 : -1;
         StartedAtMs = nowMs;
+        segStartMs = nowMs;
+        segStartProgress = 0.0;
         DurationMs = duration;
         DeadlineMs = nowMs + duration;
         FromTray = fromTray;
+        PointerLeft = false;
         return wasActive ? CandidateStepKind.Updated : CandidateStepKind.Started;
+    }
+
+    // Shortens pending commit deadline to 200 ms once pointer leaves the Output Orb/rail.
+    // Smoothly continues FillProgress from its current position to 1.0 without backward jump.
+    public bool OnPointerLeft(long nowMs, int leaveDelayMs = LeaveDelayMs)
+    {
+        if (!Active || FromTray || PointerLeft) return false;
+        int delay = Math.Clamp(leaveDelayMs, 50, 2000);
+        double cur = FillProgress(nowMs);
+        PointerLeft = true;
+        if (DeadlineMs - nowMs > delay)
+        {
+            segStartProgress = cur;
+            segStartMs = nowMs;
+            DeadlineMs = nowMs + delay;
+            DurationMs = delay;
+            return true;
+        }
+        return false;
+    }
+
+    // Re-entering the Output Orb/rail within the 200 ms anti-jitter window restores calm hover timing.
+    public bool OnPointerEntered(long nowMs, int hoverDelayMs = HoverDelayMs)
+    {
+        if (!Active || FromTray || !PointerLeft) return false;
+        int hover = Math.Clamp(hoverDelayMs, 200, 10000);
+        double cur = FillProgress(nowMs);
+        PointerLeft = false;
+        int remain = Math.Max(260, (int)Math.Round((1.0 - cur) * hover));
+        segStartProgress = cur;
+        segStartMs = nowMs;
+        DeadlineMs = nowMs + remain;
+        DurationMs = remain;
+        return true;
+    }
+
+    public double FillProgress(long nowMs)
+    {
+        if (!Active) return 0.0;
+        long span = DeadlineMs - segStartMs;
+        if (span <= 0) return 1.0;
+        double t = Math.Clamp((nowMs - segStartMs) / (double)span, 0.0, 1.0);
+        return Math.Clamp(segStartProgress + (1.0 - segStartProgress) * t, 0.0, 1.0);
     }
 
     public double RemainingFraction(long nowMs)
     {
-        if (!Active || DurationMs <= 0) return 0.0;
-        return Math.Clamp((DeadlineMs - nowMs) / (double)DurationMs, 0.0, 1.0);
+        if (!Active) return 0.0;
+        return Math.Clamp(1.0 - FillProgress(nowMs), 0.0, 1.0);
     }
 
     public double RemainingSeconds(long nowMs)
@@ -86,6 +143,7 @@ internal sealed class ModeCandidateController
         Active = false;
         Generation++;
         FromTray = false;
+        PointerLeft = false;
         return true;
     }
 
@@ -101,6 +159,7 @@ internal sealed class ModeCandidateController
         Active = false;
         Generation++;
         FromTray = false;
+        PointerLeft = false;
         return true;
     }
 
@@ -110,6 +169,7 @@ internal sealed class ModeCandidateController
         Active = false;
         Generation++;
         FromTray = false;
+        PointerLeft = false;
         return true;
     }
 }

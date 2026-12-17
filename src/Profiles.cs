@@ -294,8 +294,8 @@ sealed class Settings
     }
     public static Settings Load(string file)
     {
-        // Only a genuinely new installation starts in Xbox mode. Missing mode in legacy profiles still means direct.
-        if (!File.Exists(file)) return new(){Profiles=[new(){Mode=OutputMode.XInput}]};
+        // A fresh installation defaults to Direct mode (native DualSense passthrough).
+        if (!File.Exists(file)) return new(){Profiles=[new(){Mode=OutputMode.Direct}]};
         if (new FileInfo(file).Length > 4_000_000) throw new InvalidDataException("配置文件过大");
         var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(file)) ?? throw new InvalidDataException();
         if(s.Profiles is not { Count: >0 } || s.Profiles[0].Exe!="" ||

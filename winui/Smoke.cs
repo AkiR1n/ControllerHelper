@@ -76,52 +76,54 @@ public partial class App
         TrayAction(0); Check(!Coordinator.IsPrimaryVisible, "tray hide");
         TrayAction(0); Check(Coordinator.IsPrimaryVisible, "tray restore");
 
-        // ---- Context-Aware Protocol Modes & Vertical Rail ----
-        var ds5Modes = ProtocolTheme.ModesFor("DualSense", OutputMode.XInput);
-        var dseModes = ProtocolTheme.ModesFor("DualSense Edge", OutputMode.XInput);
-        Check(ds5Modes.Length == 4 && !ds5Modes.Contains(OutputMode.DS5) && !ds5Modes.Contains(OutputMode.DSE), "DS5 hides DS5 and DSE modes (4 modes)");
-        Check(dseModes.Length == 5 && dseModes.Contains(OutputMode.DS5) && !dseModes.Contains(OutputMode.DSE), "DSE offers DS5 downgrade without DSE output (5 modes)");
+        // ---- Context-Aware Protocol Modes & Exact User-Specified Order (Xbox / Direct / Keyboard / DS4 [/ DS5]) ----
+        var ds5Modes = ProtocolTheme.ModesFor("DualSense", OutputMode.Direct);
+        var dseModes = ProtocolTheme.ModesFor("DualSense Edge", OutputMode.Direct);
+        Check(ds5Modes.SequenceEqual([OutputMode.XInput, OutputMode.Direct, OutputMode.Keyboard, OutputMode.DS4]),
+            "DS5 mode order is Xbox -> Direct -> Keyboard -> DS4");
+        Check(dseModes.SequenceEqual([OutputMode.XInput, OutputMode.Direct, OutputMode.Keyboard, OutputMode.DS4, OutputMode.DS5]),
+            "DSE mode order is Xbox -> Direct -> Keyboard -> DS4 -> DS5");
 
-        // ---- Scheme B: Polar Radial Wheel Overlay (60ms Neutral Gate + 4/5-Mode Compass + HUD) ----
-        radial!.Open("DualSense", OutputMode.XInput, "艾尔登法环", false, false, false, true, 80, fromGamepad: true, epoch: 10);
+        // ---- Scheme B: Polar Radial Wheel Overlay (Right Stick Mode, Left Stick Intensity, △/□/×/R1/○) ----
+        radial!.Open("DualSense", OutputMode.XInput, "艾尔登法环", false, false, true, 80, fromGamepad: true, epoch: 10);
         await Task.Delay(180);
-        Check(radial.IsOpen && !radial.StickArmed, "radial overlay open (DS5 4-mode, waiting neutral)");
-        // Tilted walking stick before 60ms neutral must NOT select or close
-        radial.FeedGamepad(Demo.Raw!.Value with { LX = 245, LY = 128 }, 1000);
-        Check(radial.IsOpen && !radial.StickArmed && radial.PreviewMode == OutputMode.XInput, "radial ignores tilted walking stick before neutral");
-        // Hold neutral 60ms to arm stick
+        Check(radial.IsOpen && !radial.StickArmed, "radial overlay open (DS5 4-mode, waiting right-stick neutral)");
+        // Tilted right stick before 60ms neutral must NOT select or close
+        radial.FeedGamepad(Demo.Raw!.Value with { RX = 245, RY = 128 }, 1000);
+        Check(radial.IsOpen && !radial.StickArmed && radial.PreviewMode == OutputMode.XInput, "radial ignores tilted right stick before neutral");
+        // Hold neutral 60ms to arm right stick
         radial.FeedGamepad(Demo.Raw!.Value, 1010);
         radial.FeedGamepad(Demo.Raw!.Value, 1075);
-        Check(radial.StickArmed, "radial arms stick after 60ms neutral");
-        radial.FeedGamepad(Demo.Raw!.Value with { LX = 128, LY = 10 }, 1085); // Up -> Xbox (-90°)
-        Check(radial.PreviewMode == OutputMode.XInput, "radial DS5 stick up selects XInput");
-        radial.FeedGamepad(Demo.Raw!.Value with { LX = 245, LY = 128 }, 1095); // Right -> DS4 (0°)
-        Check(radial.PreviewMode == OutputMode.DS4, "radial DS5 stick right selects DS4");
-        radial.FeedGamepad(Demo.Raw!.Value with { LX = 128, LY = 245 }, 1105); // Down -> Direct (90°)
-        Check(radial.PreviewMode == OutputMode.Direct, "radial DS5 stick down selects Direct");
-        radial.FeedGamepad(Demo.Raw!.Value with { LX = 10, LY = 128 }, 1115); // Left -> Keyboard (180°)
-        Check(radial.PreviewMode == OutputMode.Keyboard, "radial DS5 stick left selects Keyboard");
+        Check(radial.StickArmed, "radial arms right stick after 60ms neutral");
+        radial.FeedGamepad(Demo.Raw!.Value with { RX = 128, RY = 10 }, 1085); // Up -> Xbox (-90°)
+        Check(radial.PreviewMode == OutputMode.XInput, "radial DS5 right stick up selects XInput");
+        radial.FeedGamepad(Demo.Raw!.Value with { RX = 245, RY = 128 }, 1095); // Right -> Direct (0°)
+        Check(radial.PreviewMode == OutputMode.Direct, "radial DS5 right stick right selects Direct");
+        radial.FeedGamepad(Demo.Raw!.Value with { RX = 128, RY = 245 }, 1105); // Down -> Keyboard (90°)
+        Check(radial.PreviewMode == OutputMode.Keyboard, "radial DS5 right stick down selects Keyboard");
+        radial.FeedGamepad(Demo.Raw!.Value with { RX = 10, RY = 128 }, 1115); // Left -> DS4 (180°)
+        Check(radial.PreviewMode == OutputMode.DS4, "radial DS5 right stick left selects DS4");
         radial.Close();
         Check(!radial.IsOpen, "radial overlay close (DS5)");
 
-        // Next test 5-mode regular pentagon for DualSense Edge
+        // Next test 5-mode regular pentagon for DualSense Edge (Right Stick)
         ToggleRadialOverlay(fromGamepad: false);
         await Task.Delay(180);
         Check(radial.IsOpen, "radial overlay open (DSE 5-mode)");
-        radial.Open("DualSense Edge", OutputMode.XInput, "艾尔登法环", false, false, false, true, 80, fromGamepad: true, epoch: 11);
+        radial.Open("DualSense Edge", OutputMode.XInput, "艾尔登法环", false, false, true, 80, fromGamepad: true, epoch: 11);
         radial.FeedGamepad(Demo.Raw!.Value, 2000);
         radial.FeedGamepad(Demo.Raw!.Value, 2070);
-        radial.FeedGamepad(Demo.Raw!.Value with { LX = 128, LY = 10 }, 2080); // Up -> Xbox (-90°)
-        Check(radial.PreviewMode == OutputMode.XInput, "radial DSE stick up selects XInput");
-        radial.FeedGamepad(Demo.Raw!.Value with { LX = 200, LY = 230 }, 2090); // Lower-right -> DS5 (54°)
-        Check(radial.PreviewMode == OutputMode.DS5, "radial DSE stick lower-right selects DS5");
-        radial.FeedGamepad(Demo.Raw!.Value with { LX = 50, LY = 230 }, 2100); // Lower-left -> Direct (126°)
-        Check(radial.PreviewMode == OutputMode.Direct, "radial DSE stick lower-left selects Direct");
+        radial.FeedGamepad(Demo.Raw!.Value with { RX = 128, RY = 10 }, 2080); // Up -> Xbox (-90°)
+        Check(radial.PreviewMode == OutputMode.XInput, "radial DSE right stick up selects XInput");
+        radial.FeedGamepad(Demo.Raw!.Value with { RX = 200, RY = 230 }, 2090); // Lower-right -> Keyboard (54°)
+        Check(radial.PreviewMode == OutputMode.Keyboard, "radial DSE right stick lower-right selects Keyboard");
+        radial.FeedGamepad(Demo.Raw!.Value with { RX = 50, RY = 230 }, 2100); // Lower-left -> DS4 (126°)
+        Check(radial.PreviewMode == OutputMode.DS4, "radial DSE right stick lower-left selects DS4");
         ToggleRadialOverlay(fromGamepad: false);
         Check(!radial.IsOpen, "radial overlay close (DSE)");
 
-        NotifyHud("测试 HUD 胶囊", "DualSense Edge · Xbox 360");
-        Check(hud is { IsVisible: true }, "overlay hud shown");
+        NotifyHud("测试 HUD 胶囊", "DualSense Edge · Xbox 360", modeOverride: OutputMode.XInput);
+        Check(hud is { IsVisible: true }, "overlay hud shown (bottom-center)");
         hud?.Hide();
         Check(hud is { IsVisible: false }, "overlay hud hidden");
 
@@ -154,7 +156,7 @@ public partial class App
         var legacy4 = GeneralOptions.Parse("{\"Silent\":false,\"Bindings\":[{\"Modifiers\":3,\"Key\":123},{\"Modifiers\":0,\"Key\":0},{\"Modifiers\":0,\"Key\":0},{\"Modifiers\":0,\"Key\":0}]}");
         Check(legacy4.Bindings.Length == 5 && legacy4.Bindings[0].Key == 123 && legacy4.TrayScroll, "legacy 4-slot general.json migration");
         var appParsed = Appearance.Parse("{\"Layout\":1,\"PointerLight\":true,\"Glass\":0}");
-        Check(appParsed.Layout == PanelLayout.Orbs && !appParsed.PointerLight && appParsed.Glass == GlassLevel.Ultra, "appearance PanelLayout and legacy PointerLight retirement");
+        Check(appParsed.Layout == PanelLayout.Standard && !appParsed.PointerLight && appParsed.Glass == GlassLevel.Ultra, "appearance legacy Layout & PointerLight retirement");
         Check(ChangeShortcut(4, default) == "" && !Bound(4), "unbind shortcut");
 
         // ---- Settings Popout Navigation (General / Drivers / About) ----
@@ -218,11 +220,14 @@ public partial class App
 
             if (isDark)
             {
-                // Hover/Scroll reveals vertical rail + 2.5s countdown inner ring + candidate bar
-                StepModeCandidate(OutputMode.DS4, +1, fromTray: false);
+                // Hover/Scroll reveals labeled protocol rail + directional 52% progressive fill across Output Orb
+                quickView.SetRailRevealForTesting(true);
+                StepModeCandidate(OutputMode.Keyboard, +1, fromTray: false);
                 quickView.Render(demoInput, "");
-                Check(ModeCandidate.Active && quickView.IsRailVisible, "2.5s candidate reveals rail and countdown");
+                quickView.RefreshCandidateVisuals(progressOverrideForTesting: 0.52);
+                Check(ModeCandidate.Active && quickView.IsRailVisible, "1.0s candidate reveals labeled rail and progressive directional fill");
                 await Capture(quickView, "tray-candidate-dark");
+                quickView.SetRailRevealForTesting(false);
                 CancelModeCandidate();
                 Check(!ModeCandidate.Active && !quickView.IsRailVisible, "cancel restores clean resting orb");
             }
@@ -270,10 +275,17 @@ public partial class App
             }
             Coordinator.CloseCompanion();
 
-            // Direct mode on Primary Tray Popover (compact 3-row audio card, real Hz, outer battery ring, HidHide hidden)
+            // Direct mode on Primary Tray Popover (frameless 2-row audio + vibration icon + mic icon + toggleable 跟随系统 + inline 1000Hz)
             Mode(OutputMode.Direct); Save();
-            quickView.Orb.TransitionOutputMode(OutputMode.Direct, +1);
-            quickView.Render(new Status("DualSense Edge", "直连", Rate: 1000)
+            quickView.SetAudioHealthForTesting(new AudioHealth(
+                Found: true, HasRender: true, HasCapture: true,
+                Channels: 4, ChannelMask: 0x33u, Quadraphonic: true,
+                VolumePercent: 85, RenderMuted: false, MicMuted: false,
+                DefaultRenderHijacked: false, DefaultCaptureHijacked: false,
+                DeviceName: "DualSense Wireless Controller",
+                RenderState: EndpointState.Unique, CaptureState: EndpointState.Unique,
+                VolumeValid: true, MicMuteValid: true));
+            quickView.Render(new Status("DualSense", "直连", Rate: 250)
             {
                 Released = true,
                 ProbedConnected = true,
@@ -284,54 +296,32 @@ public partial class App
             await Capture(quickView, "tray-direct" + (isDark ? "-dark" : ""));
 
             // Scheme B: Radial Wheel Overlay capture (dark & light)
-            radial!.Open(demoInput.Model, OutputMode.XInput, "极光远征", false, false, false, true, 80, fromGamepad: false, epoch: 20);
+            radial!.Open(demoInput.Model, OutputMode.XInput, "极光远征", false, false, true, 80, fromGamepad: false, epoch: 20);
             await Capture(radial.VisualRoot, "radial-wheel" + (isDark ? "-dark" : ""));
             radial.Close();
 
-            // Non-intrusive HUD Toast capture
-            hud!.Show("极光远征 · Xbox 360", "DualSense Edge · 已生效", demoInput, false, durationMs: 4000);
+            // Win11 Bottom-Center OSD Toast capture (explicit target mode color!)
+            hud!.Show("极光远征 · Xbox 360", "切换已生效", demoInput.Model, OutputMode.XInput, paused: false, waiting: false, direct: false, durationMs: 4000);
             await Capture(hud.VisualRoot, "overlay-hud" + (isDark ? "-dark" : ""));
             hud.Hide();
 
             if (isDark)
             {
-                // Standard DS5 connected -> 4-mode rail (reveal for verification)
+                // Standard DS5 connected -> 4-mode labeled rail (Xbox / 直连 / 键盘 / DS4) + inline 1000Hz overclock
                 Mode(OutputMode.XInput); Save();
-                quickView.Orb.TransitionOutputMode(OutputMode.XInput, -1);
                 var ds5Input = demoInput with { Model = "DualSense", Rate = 250 };
                 quickView.SetRailRevealForTesting(true);
                 quickView.Render(ds5Input, "");
-                Check(quickView.RailCount == 4 && quickView.IsRailVisible, "DS5 primary vertical rail has 4 nodes on hover");
+                Check(quickView.RailCount == 4 && quickView.IsRailVisible, "DS5 primary labeled protocol rail has 4 nodes on hover");
                 await Capture(quickView, "tray-primary-ds5-dark");
                 quickView.SetRailRevealForTesting(false);
 
-                // Pure-Orb Minimal Layout: resting (zero text), Input Drawer, Output Drawer!
-                Look.Layout = PanelLayout.Orbs;
-                ApplyAppearance(false);
-                quickView.Render(ds5Input, "");
-                Check(quickView.CurrentLayout == PanelLayout.Orbs && quickView.OpenDrawer == OrbDrawerKind.None, "pure-orb resting layout");
-                await Capture(quickView, "tray-pure-orbs-dark");
-
-                quickView.SetPureDrawer(OrbDrawerKind.Input);
-                quickView.Render(ds5Input, "");
-                Check(quickView.OpenDrawer == OrbDrawerKind.Input, "pure-orb input drawer expands");
-                await Capture(quickView, "tray-pure-input-dark");
-
-                quickView.SetPureDrawer(OrbDrawerKind.Output);
-                quickView.Render(ds5Input, "");
-                Check(quickView.OpenDrawer == OrbDrawerKind.Output, "pure-orb output drawer expands");
-                await Capture(quickView, "tray-pure-output-dark");
-
-                Look.Layout = PanelLayout.Standard;
-                ApplyAppearance(false);
-
-                radial!.Open("DualSense", OutputMode.XInput, "极光远征", false, false, false, true, 80, fromGamepad: false, epoch: 21);
+                radial!.Open("DualSense", OutputMode.Direct, "极光远征", false, false, false, 85, fromGamepad: false, epoch: 21);
                 await Capture(radial.VisualRoot, "radial-ds5-dark");
                 radial.Close();
 
                 // DS4 state
                 Mode(OutputMode.DS4); Save();
-                quickView.Orb.TransitionOutputMode(OutputMode.DS4, +1);
                 quickView.Render(demoInput with { Mode = OutputMode.DS4, Xbox = false, Note = "DS4 · 已连接" }, "");
                 await Capture(quickView, "tray-ds4-dark");
 
@@ -344,7 +334,7 @@ public partial class App
                 Coordinator.CloseCompanion();
 
                 // Waiting state
-                Mode(OutputMode.XInput); Save();
+                Mode(OutputMode.Direct); Save();
                 quickView.Render(new Status("", "等待 DualSense 接入"), "");
                 await Capture(quickView, "tray-waiting-dark");
             }

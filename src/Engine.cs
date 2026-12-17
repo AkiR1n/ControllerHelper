@@ -190,6 +190,7 @@ sealed class Engine : IDisposable
     readonly ManualResetEvent stop=new(false);
     readonly object radialGate=new();
     readonly RadialDetector radialDetector=new();
+    readonly MuteTapDetector muteTap=new();
     readonly PsChordGuard chordGuard=new();
     public readonly RadialReducer Radial=new();
 
@@ -200,6 +201,7 @@ sealed class Engine : IDisposable
     public volatile Action<long>? RadialOpenRequested;
     public volatile Action<long>? RadialCloseRequested;
     public volatile Action? RadialWakeUi;
+    public volatile Action? PhysicalMicTapRequested;
     public volatile bool Calibrate,Restart,GameBarFocused,TelemetryRequested,IsPaused;
 
     long radialEpochCounter;
@@ -207,6 +209,8 @@ sealed class Engine : IDisposable
     long radialOpeningAtMs;
     long deviceGenCounter;
     long manualMicGen;
+    long micLedGen;
+    int desiredMicLed = -1; // -1 = unset, 0 = LED off (unmuted), 1 = solid orange (muted)
     volatile bool radialOpening;
     volatile bool radialOpen;
     int lastObservedBits;
@@ -215,6 +219,11 @@ sealed class Engine : IDisposable
     public bool RadialOpen => radialOpen;
     public long ActiveRadialEpoch => Interlocked.Read(ref activeRadialEpoch);
     public void NotifyManualMicToggle() => Interlocked.Increment(ref manualMicGen);
+    public void SetMicLed(bool muted)
+    {
+        Volatile.Write(ref desiredMicLed, muted ? 1 : 0);
+        Interlocked.Increment(ref micLedGen);
+    }
 
     long suspendUntil;
     public void SuspendForRestart(int ms = 1200)
@@ -379,6 +388,7 @@ sealed class Engine : IDisposable
     void NotifyRadialDisconnect()
     {
         radialDetector.Reset(requireRelease: false);
+        muteTap.Reset();
         chordGuard.Reset();
         long closingEpoch = 0;
         lock (radialGate)
@@ -419,6 +429,7 @@ sealed class Engine : IDisposable
                 if(initial.Mode==OutputMode.Direct){
                     using var directAudio=new AudioGuard();
                     long seenMicGen = Interlocked.Read(ref manualMicGen);
+                    long seenLedGen = Interlocked.Read(ref micLedGen);
                     int lastSpeaker = initial.Speaker;
                     bool lastMuteMic = initial.MuteMic;
                     string directWarning="";
@@ -438,7 +449,11 @@ sealed class Engine : IDisposable
                         Interlocked.Increment(ref deviceGenCounter);
                     }
                     long devGen = Interlocked.Read(ref deviceGenCounter);
-                    if(probe.Connected)ApplyDirectAudio(initial);
+                    if(probe.Connected){
+                        ApplyDirectAudio(initial);
+                        if(Volatile.Read(ref desiredMicLed) is int initLed and >=0)
+                            Reports.TryWriteMicLed(probe.Path, initLed==1);
+                    }
 
                     rateMeter.Reset();
                     int passiveBat = -1;
@@ -450,10 +465,11 @@ sealed class Engine : IDisposable
 
                     bool WantRadial() => RadialMode != RadialTrigger.Disabled || radialOpen || radialOpening;
                     bool WantTelemetry() => !IsPaused && TelemetryRequested && probe.Connected;
+                    bool WantMuteButton() => !IsPaused && probe.Connected;
 
                     void SyncReceiver(long nowTick)
                     {
-                        bool need = WantRadial() || WantTelemetry();
+                        bool need = WantRadial() || WantTelemetry() || WantMuteButton();
                         if (need && !rawReceiver.IsActive)
                         {
                             if (nowTick < nextRetryAt) return;
@@ -533,6 +549,13 @@ sealed class Engine : IDisposable
                             seenMicGen = curMicGen;
                             directAudio.NoteManualMicOverride();
                         }
+                        long curLedGen = Interlocked.Read(ref micLedGen);
+                        if (curLedGen != seenLedGen)
+                        {
+                            seenLedGen = curLedGen;
+                            if (probe.Connected && Volatile.Read(ref desiredMicLed) is int ledVal and >= 0)
+                                Reports.TryWriteMicLed(probe.Path, ledVal == 1);
+                        }
                         if (!ReferenceEquals(desired, currentProfile))
                         {
                             bool audioChanged = desired.Speaker != lastSpeaker || desired.MuteMic != lastMuteMic;
@@ -552,6 +575,7 @@ sealed class Engine : IDisposable
                         {
                             bool wantRadial = WantRadial();
                             bool wantTelem = WantTelemetry();
+                            bool wantMute = WantMuteButton();
                             if (rawReceiver.DrainFrames(20, passiveBatch, out deviceChanged) > 0)
                             {
                                 long frameWall = Environment.TickCount64;
@@ -560,8 +584,11 @@ sealed class Engine : IDisposable
                                 for (int i = 0; i < passiveBatch.Count; i++)
                                 {
                                     var item = passiveBatch[i];
+                                    bool radialSup = false;
                                     if (wantRadial)
-                                        HandleRadialFrame(item.Frame, frameWall, out _, out _, out _, out _);
+                                        HandleRadialFrame(item.Frame, frameWall, out radialSup, out _, out _, out _);
+                                    if (wantMute && muteTap.Update(item.Frame, RadialMode, !radialSup && !radialOpen && !radialOpening, frameWall))
+                                        PhysicalMicTapRequested?.Invoke();
                                     if (wantTelem && probe.Path.Length > 0 &&
                                         item.DevicePath.Equals(probe.Path, StringComparison.OrdinalIgnoreCase))
                                     {
@@ -627,6 +654,8 @@ sealed class Engine : IDisposable
                             {
                                 directAudio.ClearManualMicOverride();
                                 ApplyDirectAudio(currentProfile);
+                                if (Volatile.Read(ref desiredMicLed) is int reconLed and >= 0)
+                                    Reports.TryWriteMicLed(updated.Path, reconLed == 1);
                                 forcePublish = true;
                             }
                             else if (!updated.Connected && probe.Connected)
@@ -688,9 +717,12 @@ sealed class Engine : IDisposable
         using var audio=new AudioGuard();
         var p = initialProfile;
         long seenMicGen = Interlocked.Read(ref manualMicGen);
+        long seenLedGen = -1;
         long devGen = Interlocked.Read(ref deviceGenCounter);
         string devPath = Reports.NormalizeDevicePath(d.DevicePath);
         string audioWarning="";
+        bool bt = d.GetMaxInputReportLength() > 64;
+        int kbSeq = 0;
         if (p.MuteMic)
         {
             try { audio.Apply(-1, true); }
@@ -723,6 +755,16 @@ sealed class Engine : IDisposable
                 seenMicGen = curMicGen;
                 audio.NoteManualMicOverride();
             }
+            long curLedGen = Interlocked.Read(ref micLedGen);
+            if (curLedGen != seenLedGen)
+            {
+                seenLedGen = curLedGen;
+                if (Volatile.Read(ref desiredMicLed) is int ledVal and >= 0)
+                {
+                    try { stream.Write(Reports.MakeMicLed(bt, kbSeq++, ledVal == 1)); }
+                    catch { }
+                }
+            }
             if (!ReferenceEquals(desired, p))
             {
                 bool keysChanged = !desired.SameMappingAs(p) || desired.Exe != p.Exe;
@@ -746,6 +788,8 @@ sealed class Engine : IDisposable
             }
             long now=Environment.TickCount64;
             HandleRadialFrame(frame,now,out bool radialSuppressed,out var guarded,out _,out _);
+            if(!radialSuppressed && muteTap.Update(frame,RadialMode,!IsPaused && p.KeyboardKeys[18]==0,now))
+                PhysicalMicTapRequested?.Invoke();
             if(radialSuppressed){
                 if(!wasRadialSuppressed){
                     wasRadialSuppressed=true;
@@ -801,6 +845,8 @@ sealed class Engine : IDisposable
         ITarget? target=null;
         using var audio=new AudioGuard();
         long seenMicGen = Interlocked.Read(ref manualMicGen);
+        long seenLedGen = -1;
+        bool pendingMicLed = Volatile.Read(ref desiredMicLed) >= 0;
         long devGen = Interlocked.Read(ref deviceGenCounter);
         string devPath = Reports.NormalizeDevicePath(d.DevicePath);
         var mapper=new Mapper();
@@ -816,10 +862,10 @@ sealed class Engine : IDisposable
         long start=0,ui=-100,feedback=-100,calEnd=0,prev=0;
         string warning="";
         bool lit=false,resist=false;
-        void Write(Profile p,int next,bool led,bool triggers,bool vib)
+        void Write(Profile p,int next,bool led,bool triggers,bool vib,bool micLed=false,bool micMuted=false)
         {
             try{
-                var bytes=Reports.Make(bt,seq++,p,next,led,triggers,vib);
+                var bytes=Reports.Make(bt,seq++,p,next,led,triggers,vib,micLed,micMuted);
                 stream.Write(bytes);
                 motors=next;lit=p.Light!=0;resist=p.HasResistance;
             }catch(Exception e){
@@ -887,6 +933,16 @@ sealed class Engine : IDisposable
                 {
                     seenMicGen = curMicGen;
                     audio.NoteManualMicOverride();
+                }
+                long curLedGen = Interlocked.Read(ref micLedGen);
+                if (curLedGen != seenLedGen)
+                {
+                    seenLedGen = curLedGen;
+                    if (Volatile.Read(ref desiredMicLed) >= 0)
+                    {
+                        pendingMicLed = true;
+                        pendingFeedback = true;
+                    }
                 }
                 bool change=!ReferenceEquals(desired, last);
                 bool liveOnlyDelta = false;
@@ -967,6 +1023,8 @@ sealed class Engine : IDisposable
                     }
                 }
                 HandleRadialFrame(f,wallNow,out bool radialSuppressed,out var guarded,out bool psSuppressed,out bool touchSuppressed);
+                if(!radialSuppressed && muteTap.Update(f,RadialMode,!IsPaused && p.Keys[18]==0,wallNow))
+                    PhysicalMicTapRequested?.Invoke();
                 if(radialSuppressed){
                     if(change)pendingFeedback=true;
                     if(!wasRadialSuppressed){
@@ -1062,11 +1120,14 @@ sealed class Engine : IDisposable
                     if(fbChange || now-feedback>=6){
                         bool led=fbChange && (p.Light!=0 || lit),triggers=fbChange && (p.HasResistance || resist || p.Adaptive!=null);
                         bool vib=motors!=next || (next!=0 && (fbChange || now-feedback>200));
-                        if((led || triggers || vib) && (!warning.StartsWith("手柄反馈") || now-feedback>1000)){
-                            Write(p,next,led,triggers,vib);
+                        int desiredLed = Volatile.Read(ref desiredMicLed);
+                        bool sendMicLed = pendingMicLed && desiredLed >= 0;
+                        if((led || triggers || vib || sendMicLed) && (!warning.StartsWith("手柄反馈") || now-feedback>1000)){
+                            Write(p,next,led,triggers,vib,sendMicLed,desiredLed==1);
                             feedback=now;
                             pendingFeedback=false;
-                        }else if(!led && !triggers && !vib){
+                            pendingMicLed=false;
+                        }else if(!led && !triggers && !vib && !sendMicLed){
                             pendingFeedback=false;
                         }
                     }

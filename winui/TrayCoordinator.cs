@@ -32,12 +32,10 @@ internal enum CompanionRoute
 internal sealed class TrayCoordinator : IDisposable
 {
     internal const int PrimaryWidthDip = 392;
-    internal const int PrimaryMinWidthDip = 256;
-    internal const int PrimaryBaseHeightDip = 528;
-    internal const int PrimaryMinHeightDip = 168;
-    internal const int PrimaryMaxHeightDip = 604;
-    internal const int PureOrbWidthDip = 272;
-    internal const int PureOrbRestHeightDip = 188;
+    internal const int PrimaryMinWidthDip = 320;
+    internal const int PrimaryBaseHeightDip = 440;
+    internal const int PrimaryMinHeightDip = 320;
+    internal const int PrimaryMaxHeightDip = 580;
     internal const int CompanionWidthDip = 448;
     internal const int CompanionHeightDip = 552;
     const int PairGapDip = 8;
@@ -78,6 +76,8 @@ internal sealed class TrayCoordinator : IDisposable
     bool recheckQueued;
     bool pinned;
     bool companionOwned;
+    bool userDragged;
+    bool darkChrome = true;
     bool disposed;
     long lastDismissedTick = -1000;
     int primaryWidthDip = PrimaryWidthDip;
@@ -159,6 +159,10 @@ internal sealed class TrayCoordinator : IDisposable
         if (!value && IsAnyVisible) ScheduleDismissCheck();
     }
 
+    internal void SetChromeDark(bool isDark) => darkChrome = isDark;
+
+    internal void MarkUserDragged() => userDragged = true;
+
     internal void SetPrimaryHeight(int heightDip) => SetPrimarySize(primaryWidthDip, heightDip);
 
     internal void SetPrimarySize(int widthDip, int heightDip)
@@ -170,7 +174,7 @@ internal sealed class TrayCoordinator : IDisposable
         primaryHeightDip = clampedH;
         if (IsPrimaryVisible)
         {
-            PlacePrimary(preservePosition: true);
+            PlacePrimary(preservePosition: userDragged);
             if (IsCompanionVisible) PlaceCompanion();
         }
     }
@@ -178,8 +182,13 @@ internal sealed class TrayCoordinator : IDisposable
     internal void ShowPrimary(bool activate = true)
     {
         using var _ = BeginTransfer();
-        if (!IsPrimaryVisible) PlacePrimary(preservePosition: false);
+        if (!IsPrimaryVisible)
+        {
+            userDragged = false;
+            PlacePrimary(preservePosition: false);
+        }
         primary.AppWindow.Show(!App.Testing && activate);
+        GlassBackdrop.ApplyChrome(primaryHwnd, darkChrome, GlassBackdrop.IsHighContrast());
         if (!App.Testing && activate)
         {
             primary.Activate();
@@ -203,9 +212,13 @@ internal sealed class TrayCoordinator : IDisposable
         }
 
         using var _ = BeginTransfer();
-        if (!IsPrimaryVisible) PlacePrimary(preservePosition: false);
         if (!IsPrimaryVisible)
+        {
+            userDragged = false;
+            PlacePrimary(preservePosition: false);
             primary.AppWindow.Show(!App.Testing);
+            GlassBackdrop.ApplyChrome(primaryHwnd, darkChrome, GlassBackdrop.IsHighContrast());
+        }
 
         EnsureOwnerLink();
         currentRoute = route;
@@ -213,6 +226,7 @@ internal sealed class TrayCoordinator : IDisposable
 
         PlaceCompanion();
         companion.AppWindow.Show(!App.Testing);
+        GlassBackdrop.ApplyChrome(companionHwnd, darkChrome, GlassBackdrop.IsHighContrast());
         if (!App.Testing)
         {
             companion.Activate();
@@ -239,6 +253,7 @@ internal sealed class TrayCoordinator : IDisposable
     {
         using var _ = BeginTransfer();
         CancelDismissCheck();
+        userDragged = false;
         if (recordDismissTime) lastDismissedTick = Environment.TickCount64;
         GroupDismissing?.Invoke();
         currentRoute = CompanionRoute.None;
@@ -262,6 +277,31 @@ internal sealed class TrayCoordinator : IDisposable
         }
 
         RectInt32 work;
+        if (!preservePosition)
+        {
+            if (IsPrimaryVisible)
+            {
+                var curPos = primary.AppWindow.Position;
+                var curSize = primary.AppWindow.Size;
+                work = DisplayArea.GetFromPoint(new PointInt32(curPos.X + curSize.Width / 2, curPos.Y + curSize.Height / 2), DisplayAreaFallback.Primary).WorkArea;
+            }
+            else
+            {
+                GetCursorPos(out var cursor);
+                work = DisplayArea.GetFromPoint(cursor, DisplayAreaFallback.Primary).WorkArea;
+                primary.AppWindow.Move(new PointInt32(work.X + 8, work.Y + 8));
+            }
+
+            double scale = Math.Max(1.0, GetDpiForWindow(primaryHwnd) / 96.0);
+            int margin = (int)Math.Round(EdgeMarginDip * scale);
+            int pw = Math.Min(Math.Max(160, work.Width - margin * 2), (int)Math.Ceiling(primaryWidthDip * scale));
+            int ph = Math.Min(Math.Max(160, work.Height - margin * 2), (int)Math.Ceiling(primaryHeightDip * scale));
+            int px = work.X + work.Width - pw - margin;
+            int py = work.Y + work.Height - ph - margin;
+            primary.AppWindow.MoveAndResize(new RectInt32(px, py, pw, ph));
+            return;
+        }
+
         if (preservePosition && IsPrimaryVisible)
         {
             var curPos = primary.AppWindow.Position;

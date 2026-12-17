@@ -150,9 +150,10 @@ internal sealed class RadialOverlay : IDisposable
     readonly List<ModeNode> modeNodes = new();
     OutputMode[] activeModes = [];
 
-    // Right satellites
-    readonly Button pauseBtn, micBtn, hidHideBtn, hapticBtn;
-    readonly FontIcon pauseGlyph, micGlyph, hidHideGlyph, hapticGlyph;
+    // Right satellites (△ Pause, □ HidHide, × Save game profile, R1 Button Remap)
+    readonly Button pauseBtn, hidHideBtn, saveGameBtn, remapBtn;
+    readonly FontIcon pauseGlyph, hidHideGlyph, saveGameGlyph, remapGlyph;
+    readonly TextBlock hintBar;
 
     // Local test reducer (used by --smoke synthetic feed)
     readonly RadialReducer testReducer = new();
@@ -164,11 +165,10 @@ internal sealed class RadialOverlay : IDisposable
     GlassLevel level;
     string model = "";
     string profileName = "全局默认";
-    OutputMode currentMode = OutputMode.XInput;
-    OutputMode previewMode = OutputMode.XInput;
+    OutputMode currentMode = OutputMode.Direct;
+    OutputMode previewMode = OutputMode.Direct;
     bool paused;
     bool waiting;
-    bool micMuted;
     bool managed;
     int intensity = 80; // -1 allowed in Direct mode ("保持")
     bool gamepadMode;
@@ -185,14 +185,15 @@ internal sealed class RadialOverlay : IDisposable
     internal long ActiveEpoch => activeEpoch;
     internal OutputMode PreviewMode => previewMode;
     internal bool StickArmed => stickArmed;
+    internal nint AnchorForegroundHwnd => anchorForegroundHwnd;
     internal FrameworkElement VisualRoot => shellBorder;
 
     internal event Action<long, OutputMode>? ModeChosen;
     internal event Action<long, int>? IntensityChanged;
     internal event Action<long>? PauseToggled;
-    internal event Action<long>? MicToggled;
     internal event Action<long>? HidHideToggled;
-    internal event Action<long>? HapticTestRequested;
+    internal event Action<long, OutputMode>? SaveGameProfileRequested;
+    internal event Action<long>? OpenMappingRequested;
     internal event Action<long>? Closed;
 
     internal RadialOverlay(bool dark = true, GlassLevel level = GlassLevel.Ultra)
@@ -282,7 +283,7 @@ internal sealed class RadialOverlay : IDisposable
             HorizontalAlignment = HorizontalAlignment.Center,
             Children = { meterTrackBg, meterFill, meterThumb }
         };
-        ToolTipService.SetToolTip(meterTrack, "拖动或滚轮调节震动 / 音量强度（右摇杆上下）");
+        ToolTipService.SetToolTip(meterTrack, "拖动或滚轮调节震动 / 音量强度（左摇杆上下）");
         meterTrack.PointerPressed += OnMeterPointerPressed;
         meterTrack.PointerMoved += OnMeterPointerMoved;
         meterTrack.PointerReleased += OnMeterPointerReleased;
@@ -393,24 +394,31 @@ internal sealed class RadialOverlay : IDisposable
 
         RebuildWheelNodes(ProtocolTheme.StandardModes);
 
-        // --- Right column: 4 circular glass satellite buttons ---
-        (pauseBtn, pauseGlyph) = CreateSatelliteButton("\uE769", "暂停 / 恢复 (L1)", () => { if (!gamepadMode) PauseToggled?.Invoke(activeEpoch); });
-        (micBtn, micGlyph) = CreateSatelliteButton("\uE720", "静音麦克风 (△)", () => { if (!gamepadMode) MicToggled?.Invoke(activeEpoch); });
-        (hidHideBtn, hidHideGlyph) = CreateSatelliteButton("\uE83D", "HidHide 全局接管 (□)", () => { if (!gamepadMode) HidHideToggled?.Invoke(activeEpoch); });
-        (hapticBtn, hapticGlyph) = CreateSatelliteButton("\uE945", "测试触觉 / 震动 (R1)", () => { if (!gamepadMode) HapticTestRequested?.Invoke(activeEpoch); });
+        // --- Right column: circular glass satellite buttons mapped to △ / □ / × / R1 ---
+        (pauseBtn, pauseGlyph) = CreateSatelliteButton("\uE769", "△", "暂停 / 恢复 (△)", () => { if (!gamepadMode) PauseToggled?.Invoke(activeEpoch); });
+        (hidHideBtn, hidHideGlyph) = CreateSatelliteButton("\uE83D", "□", "HidHide 全局接管 (□)", () => { if (!gamepadMode) HidHideToggled?.Invoke(activeEpoch); });
+        (saveGameBtn, saveGameGlyph) = CreateSatelliteButton("\uE74E", "×", "为当前游戏保存当前方案 (×)", () => { if (!gamepadMode) SaveGameProfileRequested?.Invoke(activeEpoch, previewMode); });
+        (remapBtn, remapGlyph) = CreateSatelliteButton("\uE765", "R1", "按键映射配置 (R1)", () =>
+        {
+            if (gamepadMode || currentMode == OutputMode.Direct) return;
+            long closing = activeEpoch;
+            HideInternal();
+            OpenMappingRequested?.Invoke(closing);
+            Closed?.Invoke(closing);
+        });
 
         var rightColumn = new StackPanel
         {
-            Spacing = 12,
+            Spacing = 10,
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center,
-            Children = { pauseBtn, micBtn, hidHideBtn, hapticBtn }
+            Children = { pauseBtn, hidHideBtn, saveGameBtn, remapBtn }
         };
 
         var mainColumns = new Grid();
         mainColumns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(54) });
         mainColumns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        mainColumns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) });
+        mainColumns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(60) });
 
         Grid.SetColumn(leftColumn, 0);
         Grid.SetColumn(wheelCanvas, 1);
@@ -419,12 +427,13 @@ internal sealed class RadialOverlay : IDisposable
         mainColumns.Children.Add(wheelCanvas);
         mainColumns.Children.Add(rightColumn);
 
-        var hintBar = new TextBlock
+        hintBar = new TextBlock
         {
-            Text = "左摇杆/十字键选协议 · 松手或 × 确认 · 右摇杆调强度 · ○ 关闭",
-            FontSize = 11,
+            Text = "左摇杆调音量/震动 · 右摇杆选模式松手确认 · △暂停 □接管 ×存方案 · R1改键 · ○退出",
+            FontSize = 10.5,
             Opacity = 0.68,
             HorizontalAlignment = HorizontalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
             Margin = new Thickness(0, 2, 0, 0)
         };
 
@@ -442,16 +451,17 @@ internal sealed class RadialOverlay : IDisposable
 
         rootGrid.PreviewKeyDown += OnKeyDown;
 
+        var corner = GlassBackdrop.WindowCornerRadius(8);
         bloomLayer = new Border
         {
-            CornerRadius = new CornerRadius(7),
+            CornerRadius = corner,
             IsHitTestVisible = false
         };
 
         shellBorder = new Border
         {
-            CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(1),
+            CornerRadius = corner,
+            BorderThickness = new Thickness(0),
             RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light,
             Child = new Grid { Children = { bloomLayer, rootGrid } }
         };
@@ -496,26 +506,41 @@ internal sealed class RadialOverlay : IDisposable
         catch { }
     }
 
-    static (Button Button, FontIcon Glyph) CreateSatelliteButton(string glyphCode, string tooltip, Action onClick)
+    static (Button Button, FontIcon Glyph) CreateSatelliteButton(string glyphCode, string keyTag, string tooltip, Action onClick)
     {
         var icon = new FontIcon
         {
             Glyph = glyphCode,
             FontFamily = IconFont,
-            FontSize = 15
+            FontSize = 14
+        };
+        var badge = new TextBlock
+        {
+            Text = keyTag,
+            FontSize = 9.5,
+            FontWeight = FontWeights.SemiBold,
+            Opacity = 0.74,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, -1, 0, 0)
         };
         var btn = new Button
         {
-            Width = 40,
-            Height = 40,
+            Width = 44,
+            Height = 44,
             MinWidth = 0,
             MinHeight = 0,
             Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(20),
-            BorderThickness = new Thickness(1.2),
+            CornerRadius = new CornerRadius(22),
+            BorderThickness = new Thickness(1),
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
-            Content = icon
+            Content = new StackPanel
+            {
+                Spacing = 1,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { icon, badge }
+            }
         };
         AutomationProperties.SetName(btn, tooltip);
         ToolTipService.SetToolTip(btn, tooltip);
@@ -540,7 +565,6 @@ internal sealed class RadialOverlay : IDisposable
         string? profileName,
         bool paused,
         bool waiting,
-        bool micMuted,
         bool managed,
         int intensity)
     {
@@ -555,7 +579,6 @@ internal sealed class RadialOverlay : IDisposable
             this.profileName == nextProfile &&
             this.paused == paused &&
             this.waiting == waiting &&
-            this.micMuted == micMuted &&
             this.managed == managed &&
             this.intensity == nextIntensity)
         {
@@ -568,7 +591,6 @@ internal sealed class RadialOverlay : IDisposable
         this.profileName = nextProfile;
         this.paused = paused;
         this.waiting = waiting;
-        this.micMuted = micMuted;
         this.managed = managed;
         this.intensity = nextIntensity;
 
@@ -582,7 +604,6 @@ internal sealed class RadialOverlay : IDisposable
         string? profileName,
         bool paused,
         bool waiting,
-        bool micMuted,
         bool managed,
         int intensity,
         bool fromGamepad = false,
@@ -607,7 +628,6 @@ internal sealed class RadialOverlay : IDisposable
         this.profileName = string.IsNullOrWhiteSpace(profileName) ? "全局默认" : profileName;
         this.paused = paused;
         this.waiting = waiting;
-        this.micMuted = micMuted;
         this.managed = managed;
         this.intensity = currentMode == OutputMode.Direct ? Math.Clamp(intensity, -1, 100) : Math.Clamp(intensity, 0, 100);
 
@@ -624,6 +644,7 @@ internal sealed class RadialOverlay : IDisposable
 
         RefreshVisuals();
         ApplyExStyles(noActivate: fromGamepad);
+        GlassBackdrop.ApplyChrome(hwnd, dark, GlassBackdrop.IsHighContrast(), round: true);
         PositionCentered(anchorForegroundHwnd);
 
         IsOpen = true;
@@ -718,15 +739,22 @@ internal sealed class RadialOverlay : IDisposable
                 case RadialActionKind.TogglePause:
                     PauseToggled?.Invoke(activeEpoch);
                     break;
-                case RadialActionKind.ToggleMic:
-                    MicToggled?.Invoke(activeEpoch);
-                    break;
                 case RadialActionKind.ToggleHidHide:
                     if (!paused && !waiting && currentMode is not (OutputMode.Direct or OutputMode.Keyboard))
                         HidHideToggled?.Invoke(activeEpoch);
                     break;
-                case RadialActionKind.TestHaptics:
-                    HapticTestRequested?.Invoke(activeEpoch);
+                case RadialActionKind.SaveGameProfile:
+                    SaveGameProfileRequested?.Invoke(activeEpoch, act.Mode);
+                    break;
+                case RadialActionKind.OpenMapping:
+                    if (!paused && currentMode != OutputMode.Direct)
+                    {
+                        long closingEpoch = activeEpoch;
+                        HideInternal();
+                        OpenMappingRequested?.Invoke(closingEpoch);
+                        Closed?.Invoke(closingEpoch);
+                        return;
+                    }
                     break;
                 case RadialActionKind.SetIntensity:
                     if (currentMode != OutputMode.Keyboard)
@@ -998,9 +1026,13 @@ internal sealed class RadialOverlay : IDisposable
     void RefreshVisuals()
     {
         double scale = shellBorder.XamlRoot?.RasterizationScale ?? 1.0;
+        bool hc = GlassBackdrop.IsHighContrast();
+        var corner = GlassBackdrop.WindowCornerRadius(8);
+        shellBorder.CornerRadius = corner;
+        bloomLayer.CornerRadius = corner;
         shellBorder.Background = GlassBackdrop.WindowFallbackFill(dark, level, backdrop.Supported);
-        shellBorder.BorderThickness = GlassBackdrop.HairlineThickness(scale);
-        shellBorder.BorderBrush = GlassBackdrop.WindowHairlineBrush(dark);
+        shellBorder.BorderThickness = GlassBackdrop.WindowBorderThickness(hc, scale);
+        shellBorder.BorderBrush = GlassBackdrop.WindowBorderBrush(dark, hc);
 
         Color inColor = ProtocolTheme.InputColor(model, paused, waiting);
         Color previewColor = ProtocolTheme.OutputColor(previewMode, model, false, false);
@@ -1052,9 +1084,9 @@ internal sealed class RadialOverlay : IDisposable
         coreModeName.Text = ProtocolTheme.OutputFullName(previewMode);
         coreModeName.Foreground = new SolidColorBrush(previewText);
         coreSubCaption.Text = gamepadMode && !stickArmed
-            ? "回中后选择"
+            ? "右摇杆回中选模式"
             : previewMode != currentMode
-                ? "松手或按 × 确认"
+                ? "松开右摇杆确认"
                 : profileName;
 
         foreach (var node in modeNodes)
@@ -1124,14 +1156,23 @@ internal sealed class RadialOverlay : IDisposable
         pauseGlyph.Glyph = paused ? "\uE768" : "\uE769";
         StyleSatellite(pauseBtn, paused, ProtocolTheme.Keyboard);
 
-        micGlyph.Glyph = micMuted ? "\uF781" : "\uE720";
-        StyleSatellite(micBtn, micMuted, ProtocolTheme.DS4);
-
         bool showHidHide = !paused && !waiting && currentMode is not (OutputMode.Direct or OutputMode.Keyboard);
         hidHideBtn.Visibility = showHidHide ? Visibility.Visible : Visibility.Collapsed;
         hidHideBtn.IsEnabled = showHidHide;
         if (showHidHide) StyleSatellite(hidHideBtn, managed, ProtocolTheme.DS5);
-        StyleSatellite(hapticBtn, false, ProtocolTheme.XInput);
+
+        StyleSatellite(saveGameBtn, false, ProtocolTheme.XInput);
+
+        bool showRemap = !paused && currentMode != OutputMode.Direct;
+        remapBtn.Visibility = showRemap ? Visibility.Visible : Visibility.Collapsed;
+        remapBtn.IsEnabled = showRemap;
+        if (showRemap) StyleSatellite(remapBtn, false, ProtocolTheme.DS4);
+
+        hintBar.Text = currentMode == OutputMode.Direct
+            ? "左摇杆调音量 · 右摇杆选模式松手确认 · △暂停 ×存方案 · ○退出"
+            : currentMode == OutputMode.Keyboard
+                ? "右摇杆选模式松手确认 · △暂停 ×存方案 · R1改键 · ○退出"
+                : "左摇杆调震动 · 右摇杆选模式松手确认 · △暂停 □接管 ×存方案 · R1改键 · ○退出";
     }
 
     void StyleSatellite(Button btn, bool active, Color activeColor)

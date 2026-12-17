@@ -482,13 +482,17 @@ internal sealed class DualCircleOrb : Grid
     readonly Canvas stage;
     readonly Ellipse? rearShadowEllipse, frontShadowEllipse;
     readonly XamlPath? batteryTrackPath, batteryValuePath;
+    readonly StackPanel? batteryBadgePanel;
     readonly FontIcon? batteryChargeIcon;
+    readonly TextBlock? batteryPercentText;
     readonly TextBlock? batteryAlertText;
     readonly XamlPath inBodyPath;
     readonly XamlPath? inContactPath, inGlintPath, inGlintPulsePath;
     readonly XamlPath outBodyPath;
     readonly XamlPath? outGlintPath, outGlintPulsePath;
-    readonly XamlPath? countdownTrackPath, countdownValuePath;
+    readonly Canvas? pendingFillLayer;
+    readonly RectangleGeometry? pendingFillClip;
+    readonly XamlPath? pendingBodyPath, pendingGlintPath, pendingEdgeGlowPath;
     readonly Canvas? outGlyphLayer;
     readonly XamlPath? outGlyphFillPath, outGlyphStrokePath;
     readonly Canvas? outIncomingGlyphLayer;
@@ -502,11 +506,19 @@ internal sealed class DualCircleOrb : Grid
     bool wipeActive;
     (OutputMode Mode, int Direction)? queuedWipe;
 
+    // Progressive directional fill state (1.0s hover / 0.2s leave pending mode transition)
+    bool pendingFillActive;
+    OutputMode pendingFromMode = OutputMode.Direct;
+    OutputMode pendingTargetMode = OutputMode.Direct;
+    int pendingDirection = 1;
+    double pendingProgress;
+    (OutputMode From, OutputMode To, bool Dark, bool IsEdge)? lastPendingPaintKey;
+
     readonly StageHitOverlay? hitOverlay;
 
     // State
     string model = "";
-    OutputMode mode = OutputMode.XInput;
+    OutputMode mode = OutputMode.Direct;
     bool paused;
     bool waiting = true;
     bool direct;
@@ -515,8 +527,6 @@ internal sealed class DualCircleOrb : Grid
     bool managed;
     bool dark = true;
     bool stateApplied;
-    bool countdownActive;
-    double countdownRemaining;
 
     (bool IsEdge, OutputMode Mode, OrbState State, bool Dark, bool HighContrast, double Scale)? lastPaletteKey;
     (int Battery, bool Charging, bool ShowBattery, bool IsEdge, bool Dark, bool HighContrast)? lastBatteryKey;
@@ -576,16 +586,34 @@ internal sealed class DualCircleOrb : Grid
             stage.Children.Add(rearShadowEllipse);
             stage.Children.Add(frontShadowEllipse);
 
-            // Layer 2: Sole Hero outer battery halo around the input orb (240°, 3.5 DIP)
+            // Layer 2: Sole Hero outer battery halo around the input orb (240°, 3.5 DIP) + subtle numeric % badge
             batteryTrackPath = MakeStrokedLayer(3.5);
             batteryValuePath = MakeStrokedLayer(3.5);
             batteryChargeIcon = new FontIcon
             {
                 Glyph = "\uE945",
                 FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-                FontSize = 11,
+                FontSize = 9.5,
+                VerticalAlignment = VerticalAlignment.Center,
                 IsHitTestVisible = false,
                 Visibility = Visibility.Collapsed
+            };
+            batteryPercentText = new TextBlock
+            {
+                Text = "",
+                FontSize = 10.5,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
+                IsHitTestVisible = false
+            };
+            batteryBadgePanel = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 2,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                IsHitTestVisible = false,
+                Visibility = Visibility.Collapsed,
+                Children = { batteryChargeIcon, batteryPercentText }
             };
             batteryAlertText = new TextBlock
             {
@@ -597,7 +625,7 @@ internal sealed class DualCircleOrb : Grid
             };
             stage.Children.Add(batteryTrackPath);
             stage.Children.Add(batteryValuePath);
-            stage.Children.Add(batteryChargeIcon);
+            stage.Children.Add(batteryBadgePanel);
             stage.Children.Add(batteryAlertText);
         }
 
@@ -666,12 +694,24 @@ internal sealed class DualCircleOrb : Grid
                 };
                 stage.Children.Add(wipeOverlayHost);
 
-                countdownTrackPath = MakeStrokedLayer(2.0);
-                countdownValuePath = MakeStrokedLayer(2.0);
-                countdownTrackPath.Visibility = Visibility.Collapsed;
-                countdownValuePath.Visibility = Visibility.Collapsed;
-                stage.Children.Add(countdownTrackPath);
-                stage.Children.Add(countdownValuePath);
+                // Progressive directional fill overlay (tracks 1.0s hover / 0.2s leave pending mode switch)
+                pendingBodyPath = MakeFilledLayer();
+                pendingGlintPath = MakeFilledLayer();
+                pendingFillClip = new RectangleGeometry { Rect = new Rect(0, 0, 0, 0) };
+                pendingFillLayer = new Canvas
+                {
+                    Width = canvasW,
+                    Height = canvasH,
+                    UseLayoutRounding = false,
+                    IsHitTestVisible = false,
+                    Visibility = Visibility.Collapsed,
+                    Clip = pendingFillClip,
+                    Children = { pendingBodyPath, pendingGlintPath }
+                };
+                pendingEdgeGlowPath = MakeFilledLayer();
+                pendingEdgeGlowPath.Visibility = Visibility.Collapsed;
+                stage.Children.Add(pendingFillLayer);
+                stage.Children.Add(pendingEdgeGlowPath);
             }
 
             // Layer 8: Crisp geometric vector inlays (primary + incoming for smooth vertical roll)
@@ -803,6 +843,7 @@ internal sealed class DualCircleOrb : Grid
             subscribedRoot.Changed -= OnXamlRootChanged;
             subscribedRoot = null;
         }
+        ClearPendingFillInternal(restoreVisual: false);
         CancelWipe(restoreFinal: true);
         StopAllMotion();
     }
@@ -910,12 +951,15 @@ internal sealed class DualCircleOrb : Grid
             batteryFullValueGeo = OrbGeometry.OpenArc(inPt, 40.0, phiDeg + 60.0, 240.0);
             batteryTrackPath!.Data = batteryTrackGeo;
 
-            // Position subtle static charging / critical-low micro-indicator at upper-left outside the battery arc.
+            // Position subtle numeric battery readout tucked neatly below the lower-left end of the battery arc.
+            if (batteryBadgePanel != null)
+            {
+                Canvas.SetLeft(batteryBadgePanel, 14.0);
+                Canvas.SetTop(batteryBadgePanel, 102.0);
+            }
             double badgeRad = (phiDeg + 180.0) * Math.PI / 180.0;
             double bx = ix + 48.0 * Math.Cos(badgeRad);
             double by = iy + 48.0 * Math.Sin(badgeRad);
-            Canvas.SetLeft(batteryChargeIcon!, bx - 5.5);
-            Canvas.SetTop(batteryChargeIcon!, by - 6.0);
             Canvas.SetLeft(batteryAlertText!, bx - 3.0);
             Canvas.SetTop(batteryAlertText!, by - 7.5);
         }
@@ -989,10 +1033,12 @@ internal sealed class DualCircleOrb : Grid
             return;
         }
 
-        // If theme/pause/waiting changed mid-wipe, abort wipe immediately so colors never desync.
+        // If theme/pause/waiting changed mid-wipe or mid-fill, abort overlay immediately so colors never desync.
         bool structuralChange = this.dark != dark || this.paused != paused || this.waiting != waiting || this.model != nextModel;
         if (wipeActive && structuralChange)
             CancelWipe(restoreFinal: false);
+        if (pendingFillActive && structuralChange)
+            ClearPendingFillInternal(restoreVisual: false);
 
         stateApplied = true;
         this.model = nextModel;
@@ -1005,9 +1051,9 @@ internal sealed class DualCircleOrb : Grid
         this.managed = managed;
         this.dark = dark;
 
-        if (wipeActive)
+        if (wipeActive || pendingFillActive)
         {
-            // Keep telemetry updated without clobbering the active output wipe visuals.
+            // Keep telemetry updated without clobbering the active output wipe or progressive fill visuals.
             if (size == OrbSize.Hero) UpdateTelemetryOnly();
             return;
         }
@@ -1340,13 +1386,163 @@ internal sealed class DualCircleOrb : Grid
         : direct || mode == OutputMode.Direct ? OrbState.Direct
         : OrbState.Connected;
 
-    internal void SetCountdown(double remainingFraction, bool active)
+    // Progressively fills the Output Orb along the scroll direction (+1 = top->bottom, -1 = bottom->top)
+    // synced 1:1 to ModeCandidateController's 1.0s hover / 0.2s leave transition.
+    internal void SetPendingFill(OutputMode fromMode, OutputMode targetMode, int direction, double progress)
     {
-        if (size != OrbSize.Hero || countdownTrackPath == null || countdownValuePath == null) return;
-        double clamped = Math.Clamp(remainingFraction, 0.0, 1.0);
-        countdownActive = active && clamped > 0.001 && !paused;
-        countdownRemaining = clamped;
-        ApplyCountdownVisual();
+        if (size != OrbSize.Hero || pendingFillLayer == null || pendingFillClip == null || pendingBodyPath == null || pendingGlintPath == null)
+            return;
+        if (paused || waiting || fromMode == targetMode)
+        {
+            ClearPendingFill();
+            return;
+        }
+
+        if (wipeActive) CancelWipe(restoreFinal: false);
+
+        int dir = direction >= 0 ? 1 : -1;
+        double p = Math.Clamp(progress, 0.0, 1.0);
+        pendingFillActive = true;
+        pendingFromMode = fromMode;
+        pendingTargetMode = targetMode;
+        pendingDirection = dir;
+        pendingProgress = p;
+        this.mode = targetMode;
+        this.direct = targetMode == OutputMode.Direct;
+
+        bool isEdge = ProtocolTheme.IsEdge(model);
+        var paintKey = (fromMode, targetMode, dark, isEdge);
+        bool fromDirect = fromMode == OutputMode.Direct;
+        bool toDirect = targetMode == OutputMode.Direct;
+        bool eraseMode = !fromDirect && toDirect;
+        var outPt = new Point(ox, oy);
+
+        if (lastPendingPaintKey != paintKey)
+        {
+            lastPendingPaintKey = paintKey;
+            OutputMode baseMode = eraseMode ? targetMode : fromMode;
+            OutputMode fgMode = eraseMode ? fromMode : targetMode;
+
+            // Paint stationary base layer underneath
+            if (baseMode == OutputMode.Direct)
+            {
+                Color inBase = ProtocolTheme.InputColor(model, false, false);
+                Color inHi = ProtocolTheme.InputHiColor(model, false, false);
+                outBodyPath.Data = outDirectGeo;
+                outBodyPath.Fill = ProtocolTheme.CreateDirectBandBrush(outPt, orbR, inBase, inHi, dark);
+                outGlintPath!.Visibility = Visibility.Visible;
+                outGlintPath.Data = outDirectGlintGeo;
+                outGlintPath.Fill = ProtocolTheme.CreateGlintBrush(inHi, CompensateRestingAlpha(dark ? (byte)90 : (byte)70));
+            }
+            else
+            {
+                Color bCol = ProtocolTheme.OutputColor(baseMode, model, false, false);
+                Color bHi = ProtocolTheme.OutputHiColor(baseMode, model, false, false);
+                outBodyPath.Data = outSolidGeo;
+                outBodyPath.Fill = ProtocolTheme.CreateFaceBrush(outPt, orbR, bCol, false, dark);
+                outGlintPath!.Visibility = Visibility.Visible;
+                outGlintPath.Data = outSolidGlintGeo;
+                outGlintPath.Fill = ProtocolTheme.CreateGlintBrush(bHi, CompensateRestingAlpha(dark ? (byte)112 : (byte)88));
+            }
+
+            // Paint directional progressive overlay disc
+            Color fgCol = ProtocolTheme.OutputColor(fgMode, model, false, false);
+            Color fgHi = ProtocolTheme.OutputHiColor(fgMode, model, false, false);
+            pendingBodyPath.Data = outSolidGeo;
+            pendingBodyPath.Fill = ProtocolTheme.CreateFaceBrush(outPt, orbR, fgCol, false, dark);
+            pendingGlintPath.Data = outSolidGlintGeo;
+            pendingGlintPath.Fill = ProtocolTheme.CreateGlintBrush(fgHi, dark ? (byte)112 : (byte)88);
+
+            // Show target mode glyph clearly while filling so user immediately sees the chosen target
+            ApplyGlyphs(toDirect ? OrbState.Direct : OrbState.Connected, new SolidColorBrush(Color.FromArgb(255, 255, 255, 255)));
+
+            if (frontShadowEllipse != null)
+            {
+                frontShadowEllipse.Visibility = toDirect ? Visibility.Collapsed : Visibility.Visible;
+                if (!toDirect)
+                    frontShadowEllipse.Fill = ProtocolTheme.CreateLocalShadowBrush(ProtocolTheme.OutputColor(targetMode, model, false, false), isFront: true, dark);
+            }
+        }
+
+        double diam = orbR * 2.0;
+        double top = oy - orbR;
+        double left = ox - orbR - 2.0;
+        double width = diam + 4.0;
+        double yEdge;
+
+        if (!eraseMode)
+        {
+            // Reveal incoming solid orb progressively along scroll direction
+            double fillH = p * diam;
+            if (dir > 0)
+            {
+                pendingFillClip.Rect = new Rect(left, top, width, fillH);
+                yEdge = top + fillH;
+            }
+            else
+            {
+                yEdge = top + diam - fillH;
+                pendingFillClip.Rect = new Rect(left, yEdge, width, fillH);
+            }
+        }
+        else
+        {
+            // Drain outgoing solid orb along scroll direction to reveal translucent Direct ring underneath
+            double remH = (1.0 - p) * diam;
+            if (dir > 0)
+            {
+                yEdge = top + p * diam;
+                pendingFillClip.Rect = new Rect(left, yEdge, width, remH);
+            }
+            else
+            {
+                yEdge = top + remH;
+                pendingFillClip.Rect = new Rect(left, top, width, remH);
+            }
+        }
+
+        pendingFillLayer.Visibility = Visibility.Visible;
+
+        if (pendingEdgeGlowPath != null)
+        {
+            if (p > 0.03 && p < 0.97 && !AccessSettings.HighContrast)
+            {
+                Color hi = ProtocolTheme.OutputHiColor(targetMode, model, false, false);
+                var sheen = new LinearGradientBrush
+                {
+                    MappingMode = BrushMappingMode.Absolute,
+                    StartPoint = new Point(ox, yEdge - 6.0),
+                    EndPoint = new Point(ox, yEdge + 6.0)
+                };
+                sheen.GradientStops.Add(new GradientStop { Offset = 0.0, Color = Color.FromArgb(0, hi.R, hi.G, hi.B) });
+                sheen.GradientStops.Add(new GradientStop { Offset = 0.5, Color = ProtocolTheme.WithAlpha(ProtocolTheme.Mix(hi, Color.FromArgb(255, 255, 255, 255), 0.55), dark ? (byte)115 : (byte)85) });
+                sheen.GradientStops.Add(new GradientStop { Offset = 1.0, Color = Color.FromArgb(0, hi.R, hi.G, hi.B) });
+                pendingEdgeGlowPath.Data = outSolidGeo;
+                pendingEdgeGlowPath.Fill = sheen;
+                pendingEdgeGlowPath.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                pendingEdgeGlowPath.Visibility = Visibility.Collapsed;
+            }
+        }
+    }
+
+    internal void ClearPendingFill() => ClearPendingFillInternal(restoreVisual: true);
+
+    void ClearPendingFillInternal(bool restoreVisual)
+    {
+        bool was = pendingFillActive;
+        pendingFillActive = false;
+        pendingProgress = 0.0;
+        lastPendingPaintKey = null;
+        if (pendingFillLayer != null) pendingFillLayer.Visibility = Visibility.Collapsed;
+        if (pendingEdgeGlowPath != null) pendingEdgeGlowPath.Visibility = Visibility.Collapsed;
+        if (was && restoreVisual)
+        {
+            lastPaletteKey = null;
+            ApplyAll(force: true);
+        }
     }
 
     internal void ResetPointerState()
@@ -1359,47 +1555,6 @@ internal sealed class DualCircleOrb : Grid
         wheelRemainder = 0;
         hitOverlay?.SetHandCursor(false);
         if (wasOut) OutputHoverChanged?.Invoke(false);
-    }
-
-    void ApplyCountdownVisual()
-    {
-        if (countdownTrackPath == null || countdownValuePath == null) return;
-        if (!countdownActive || paused)
-        {
-            countdownTrackPath.Visibility = Visibility.Collapsed;
-            countdownValuePath.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        double r = direct || mode == OutputMode.Direct ? orbR - directBandW - 2.6 : orbR - 3.6;
-        var outPt = new Point(ox, oy);
-        bool hc = AccessSettings.HighContrast;
-
-        countdownTrackPath.Visibility = Visibility.Visible;
-        countdownValuePath.Visibility = Visibility.Visible;
-        countdownTrackPath.Data = OrbGeometry.OpenArc(outPt, r, -90.0, 359.5);
-        countdownValuePath.Data = OrbGeometry.OpenArc(outPt, r, -90.0, Math.Max(4.0, 359.5 * countdownRemaining));
-
-        if (hc)
-        {
-            var fg = (Brush)Application.Current.Resources["SystemControlForegroundBaseHighBrush"];
-            countdownTrackPath.Stroke = fg;
-            countdownTrackPath.Opacity = 0.35;
-            countdownValuePath.Stroke = fg;
-        }
-        else if (direct || mode == OutputMode.Direct)
-        {
-            Color accent = ProtocolTheme.InputColor(model, false, false);
-            countdownTrackPath.Opacity = 1.0;
-            countdownTrackPath.Stroke = new SolidColorBrush(ProtocolTheme.WithAlpha(accent, dark ? (byte)64 : (byte)54));
-            countdownValuePath.Stroke = new SolidColorBrush(ProtocolTheme.WithAlpha(accent, 230));
-        }
-        else
-        {
-            countdownTrackPath.Opacity = 1.0;
-            countdownTrackPath.Stroke = new SolidColorBrush(Color.FromArgb(62, 255, 255, 255));
-            countdownValuePath.Stroke = new SolidColorBrush(Color.FromArgb(232, 255, 255, 255));
-        }
     }
 
     void UpdateTelemetryOnly()
@@ -1415,7 +1570,6 @@ internal sealed class DualCircleOrb : Grid
             lastBatteryKey = batKey;
             ApplyBatteryTelemetry(showBat, hc);
         }
-        ApplyCountdownVisual();
     }
 
     void ApplyAll(bool force)
@@ -1442,7 +1596,6 @@ internal sealed class DualCircleOrb : Grid
                 lastBatteryKey = batKey;
                 ApplyBatteryTelemetry(showBat, hc);
             }
-            ApplyCountdownVisual();
         }
     }
 
@@ -1616,6 +1769,7 @@ internal sealed class DualCircleOrb : Grid
         {
             batteryTrackPath.Visibility = Visibility.Collapsed;
             batteryValuePath.Visibility = Visibility.Collapsed;
+            if (batteryBadgePanel != null) batteryBadgePanel.Visibility = Visibility.Collapsed;
             if (batteryChargeIcon != null) batteryChargeIcon.Visibility = Visibility.Collapsed;
             if (batteryAlertText != null) batteryAlertText.Visibility = Visibility.Collapsed;
             return;
@@ -1633,6 +1787,7 @@ internal sealed class DualCircleOrb : Grid
             batteryTrackPath.StrokeDashArray = new DoubleCollection { 2.0, 2.0 };
             batteryValuePath.Stroke = fg;
             if (batteryChargeIcon != null) batteryChargeIcon.Foreground = fg;
+            if (batteryPercentText != null) batteryPercentText.Foreground = fg;
             if (batteryAlertText != null) batteryAlertText.Foreground = fg;
         }
         else
@@ -1655,15 +1810,21 @@ internal sealed class DualCircleOrb : Grid
             var valBrush = new SolidColorBrush(valColor);
             batteryValuePath.Stroke = valBrush;
             if (batteryChargeIcon != null) batteryChargeIcon.Foreground = valBrush;
+            if (batteryPercentText != null) batteryPercentText.Foreground = valBrush;
             if (batteryAlertText != null) batteryAlertText.Foreground = new SolidColorBrush(criticalColor);
         }
 
+        int pct = Math.Clamp(battery, 0, 100);
+        if (batteryBadgePanel != null && batteryPercentText != null)
+        {
+            batteryPercentText.Text = pct + "%";
+            batteryBadgePanel.Visibility = Visibility.Visible;
+        }
         if (batteryChargeIcon != null)
             batteryChargeIcon.Visibility = charging ? Visibility.Visible : Visibility.Collapsed;
         if (batteryAlertText != null)
             batteryAlertText.Visibility = criticalLow ? Visibility.Visible : Visibility.Collapsed;
 
-        int pct = Math.Clamp(battery, 0, 100);
         if (pct <= 0)
         {
             batteryValuePath.Visibility = Visibility.Collapsed;
@@ -1705,7 +1866,7 @@ internal sealed class DualCircleOrb : Grid
 
     internal void FireSignalPulse(bool forwardOutput = true)
     {
-        if (!MotionAllowed || wipeActive) return;
+        if (!MotionAllowed || wipeActive || pendingFillActive) return;
         long now = Environment.TickCount64;
         if (now - lastPulseTick < 120) return;
         lastPulseTick = now;
@@ -1718,7 +1879,7 @@ internal sealed class DualCircleOrb : Grid
 
     internal void TriggerRumbleShake(int durationMs = 180)
     {
-        if (!MotionAllowed || wipeActive) return;
+        if (!MotionAllowed || wipeActive || pendingFillActive) return;
         if (outGlintPulsePath is { Visibility: Visibility.Visible })
             PlayGlintPulse(outGlintPulsePath, delayMs: 0, durationMs: Math.Clamp(durationMs, 100, 260));
     }
@@ -1781,10 +1942,22 @@ internal sealed class DualCircleOrb : Grid
             return HitZone.Output;
 
         double idx = pos.X - ix, idy = pos.Y - iy;
-        if (idx * idx + idy * idy <= orbR * orbR && odx * odx + ody * ody >= cutR * cutR)
+        // Include the 40 DIP outer battery ring + numeric badge so hovering the battery ring reliably reveals tooltip!
+        double inHitR = battery >= 0 ? 45.0 : orbR;
+        if (idx * idx + idy * idy <= inHitR * inHitR && odx * odx + ody * ody >= cutR * cutR)
+            return HitZone.Input;
+        if (battery >= 0 && pos.X is >= 10 and <= 64 && pos.Y is >= 96 and <= 122)
             return HitZone.Input;
 
         return HitZone.None;
+    }
+
+    string BuildInputTooltip()
+    {
+        string head = string.IsNullOrEmpty(model)
+            ? "等待手柄接入"
+            : $"{model}{(battery >= 0 ? $" · 电量 {battery}%{(charging ? "（充电中）" : "")}" : "")}";
+        return string.IsNullOrEmpty(InputTooltip) ? head : $"{head}\n{InputTooltip}";
     }
 
     void OnStagePointerMoved(object sender, PointerRoutedEventArgs e)
@@ -1800,10 +1973,8 @@ internal sealed class DualCircleOrb : Grid
 
         ToolTipService.SetToolTip(hitOverlay, zone switch
         {
-            HitZone.Output => OutputTooltip ?? "滚轮上下滚动预选模式（2.5 秒后切换）",
-            HitZone.Input => InputTooltip ?? (string.IsNullOrEmpty(model)
-                ? "等待手柄接入"
-                : $"{model}{(battery >= 0 ? $" · 约 {battery}%{(charging ? " 正在充电" : "")}" : "")}"),
+            HitZone.Output => OutputTooltip ?? "滚轮切换输出模式（停留 1 秒 / 移开 0.2 秒生效）",
+            HitZone.Input => BuildInputTooltip(),
             _ => null
         });
 

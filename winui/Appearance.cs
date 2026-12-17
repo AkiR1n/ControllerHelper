@@ -35,8 +35,8 @@ internal sealed class Appearance
     public int Dim{get;set;}=42;
     public static Appearance Parse(string json){
         var a=JsonSerializer.Deserialize<Appearance>(json)??new();
-        if(!Enum.IsDefined(a.Glass))a.Glass=GlassLevel.High;
-        if(!Enum.IsDefined(a.Layout))a.Layout=PanelLayout.Standard;
+        a.Glass = Enum.IsDefined(a.Glass) ? a.Glass : GlassLevel.High;
+        a.Layout = PanelLayout.Standard;
         a.Picture??="";a.Font??="";a.Palette=Math.Clamp(a.Palette,0,3);
         a.Transparency=Math.Clamp(a.Transparency,0,100);
         a.Frost=Math.Clamp(a.Frost,0,100);
@@ -156,7 +156,8 @@ public partial class App
         if(save && !Testing)themeDue=Environment.TickCount64+350;
         var family=Look.Font==""?FontFamily.XamlAutoFontFamily:new FontFamily(Look.Font);
         var brush=ThemeSurface.Panel(Look,dark,BackgroundPhoto!=null);
-        quickView?.ApplyLook(dark,Look.Glass,Look.Layout);
+        quickView?.ApplyLook(dark,Look.Glass);
+        Coordinator?.SetChromeDark(dark);
         companion?.ApplyLook(Look,dark,BackgroundPhoto,family,brush);
         hud?.SetTheme(dark,Look.Glass);
         radial?.SetTheme(dark,Look.Glass);
@@ -182,8 +183,12 @@ public sealed partial class Dashboard
             ?new SolidColorBrush(Microsoft.UI.Colors.Transparent)
             :GlassBackdrop.WindowFallbackFill(dark,a.Glass,backdrop?.Supported==true);
         double scale = XamlRoot?.RasterizationScale ?? 1.0;
-        ShellBorder.BorderThickness = GlassBackdrop.HairlineThickness(scale);
-        ShellBorder.BorderBrush=GlassBackdrop.WindowHairlineBrush(dark);
+        bool hc = GlassBackdrop.IsHighContrast();
+        var corner = GlassBackdrop.WindowCornerRadius(8);
+        ShellBorder.CornerRadius = corner;
+        BloomLayer.CornerRadius = corner;
+        ShellBorder.BorderThickness = GlassBackdrop.WindowBorderThickness(hc, scale);
+        ShellBorder.BorderBrush = GlassBackdrop.WindowBorderBrush(dark, hc);
         Surface.Apply(a,dark,image);
         embeddedLog?.ApplyLook(a,dark,image,family,brush);
         if(componentRows!=null && lastComponents!=null)ApplyComponents(componentRows,lastComponents);
@@ -222,18 +227,6 @@ public sealed partial class Dashboard
             app.ApplyAppearance();
         };
         Row(card,"亚克力透度",128,glass);
-
-        var layout=new PageComboBox{ItemsSource=new[]{"标准面板（默认）","纯双圆极简"},
-            SelectedIndex=(int)look.Layout,HorizontalAlignment=HorizontalAlignment.Stretch};
-        layout.SelectionChanged+=(_,_)=>{
-            if(layout.SelectedIndex<0)return;
-            var next=(PanelLayout)layout.SelectedIndex;
-            if(look.Layout==next)return;
-            look.Layout=next;
-            app.ApplyAppearance();
-        };
-        Row(card,"主面板形态",128,layout);
-        Hint(card,"纯双圆极简模式默认只显示双球与电量环；点后圆看设备，点前圆看输出，滚动前圆预选模式。");
 
         PaletteControls(card);
 

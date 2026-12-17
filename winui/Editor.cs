@@ -844,29 +844,29 @@ public sealed partial class Dashboard
 
     void AddOverclockSection()
     {
-        Header(Page, "DualSense USB 1000Hz 超频（免关内存完整性）");
-        var statusText = new TextBlock { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, Text = "正在检测 DualSense USB 与内存完整性状态…" };
-        var detailText = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.76 };
+        Header(Page, "USB 1000Hz 超频");
+        var statusText = new TextBlock { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, Text = "正在检测…" };
+        var detailText = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.72 };
         var feedbackText = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.86, Visibility = Visibility.Collapsed };
 
-        var primaryBtn = new Button { Content = "开启 USB 1000Hz 超频", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
-        var uninstallBtn = new Button { Content = "卸载超频驱动" };
-        var refreshBtn = new Button { Content = "刷新检测" };
+        var primaryBtn = new Button { Content = "开启 1000Hz", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+        var uninstallBtn = new Button { Content = "卸载驱动" };
+        var refreshBtn = new Button { Content = "刷新" };
         var actionRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { primaryBtn, uninstallBtn, refreshBtn } };
 
         Page.Children.Add(statusText);
         Page.Children.Add(detailText);
         Page.Children.Add(actionRow);
         Page.Children.Add(feedbackText);
-        Hint(Page, "采用微软签名且符合 Windows 11 内存完整性（HVCI）的 HIDUSBF NoPatch 驱动（SweetLow / Battle Beaver）。仅重写标准 DualSense 的 USB 中断端点（bInterval=4 精确 1000Hz，不动等时 4ch 音频与鼠键），若系统拦截将自动回滚至原生 250Hz。提示：极少数游戏反作弊可能审查第三方 USB 过滤驱动，可随时一键还原或卸载。");
+        Hint(Page, "使用微软签名 HIDUSBF NoPatch（免关内存完整性），仅作用于标准 DualSense USB，异常自动回滚。");
 
         OverclockHealth? latest = null;
         async Task RefreshOc()
         {
             if (App.Testing)
             {
-                statusText.Text = "检测到标准 DualSense USB（默认 250 Hz · HVCI 内存完整性已开启 · 免关闭支持）";
-                detailText.Text = "驱动版本：HIDUSBF NoPatch（HVCI 兼容） · 仅需管理员权限，无需关闭核心隔离";
+                statusText.Text = "标准 DualSense · 当前 250 Hz";
+                detailText.Text = "内存完整性已开启 · 支持免关闭 1000Hz";
                 uninstallBtn.Visibility = Visibility.Collapsed;
                 return;
             }
@@ -874,28 +874,32 @@ public sealed partial class Dashboard
             try
             {
                 latest = await Task.Run(Overclock.Inspect);
-                statusText.Text = latest.Summary;
-                string hvciLabel = latest.MemoryIntegrityOn ? "已开启（免关闭兼容）" : "未开启";
+                statusText.Text = latest.DualSenseEdgeFound && !latest.DualSenseUsbFound
+                    ? "DualSense Edge 原生 1000 Hz（无需超频）"
+                    : !latest.DualSenseUsbFound
+                        ? "未检测到 USB 连接的标准 DualSense"
+                        : latest.FilterEnabled ? "已开启 USB 1000 Hz" : "标准 DualSense · 默认 250 Hz";
+                string hvciLabel = latest.MemoryIntegrityOn ? "HVCI 已开（兼容）" : "HVCI 未开";
                 string drvLabel = !latest.ServiceInstalled && !latest.DriverFileExists
-                    ? "未安装（开启时自动部署内置 NoPatch 驱动）"
-                    : latest.DriverIsNoPatch ? "已就绪 · NoPatch（HVCI 兼容）" : "检测到旧版或 Patch 驱动（开启时自动升级为 NoPatch）";
-                detailText.Text = $"内存完整性：{hvciLabel}   ·   驱动：{drvLabel}";
+                    ? "驱动待部署"
+                    : latest.DriverIsNoPatch ? "NoPatch 已就绪" : "需升级 NoPatch";
+                detailText.Text = $"{hvciLabel}  ·  {drvLabel}";
 
                 bool canToggle = latest.DualSenseUsbFound || latest.FilterEnabled;
                 if (!VirtualSense.Elevated)
                 {
-                    primaryBtn.Content = latest.FilterEnabled ? "以管理员重启并恢复 250Hz" : "以管理员重启并开启 1000Hz";
+                    primaryBtn.Content = latest.FilterEnabled ? "管理员恢复 250Hz" : "管理员开启 1000Hz";
                     primaryBtn.IsEnabled = canToggle;
                 }
                 else
                 {
-                    primaryBtn.Content = latest.FilterEnabled ? "恢复默认 250Hz" : "开启 USB 1000Hz 超频";
+                    primaryBtn.Content = latest.FilterEnabled ? "恢复 250Hz" : "开启 1000Hz";
                     primaryBtn.IsEnabled = canToggle;
                 }
                 uninstallBtn.Visibility = latest.ServiceInstalled || latest.DriverFileExists ? Visibility.Visible : Visibility.Collapsed;
                 uninstallBtn.IsEnabled = VirtualSense.Elevated && (latest.ServiceInstalled || latest.DriverFileExists);
             }
-            catch (Exception ex) { statusText.Text = "超频状态检测失败：" + ex.Message; }
+            catch (Exception ex) { statusText.Text = "检测失败：" + ex.Message; }
             finally { refreshBtn.IsEnabled = true; }
         }
 
@@ -904,27 +908,26 @@ public sealed partial class Dashboard
             if (App.Testing) return;
             if (!VirtualSense.Elevated)
             {
-                if (!await Confirm("需要管理员权限", "配置 DualSense USB 1000Hz 过滤驱动需要管理员权限，是否以管理员重启本程序？")) return;
+                if (!await Confirm("需要管理员权限", "配置 1000Hz 超频需要管理员权限，是否重启本程序？")) return;
                 app.RequestAdmin(settings: true);
                 return;
             }
             bool turningOn = latest?.FilterEnabled != true;
             if (turningOn)
             {
-                if (!await Confirm("开启 DualSense USB 1000Hz 超频",
-                    "将为标准 DualSense 的 USB HID 接口绑定微软签名 HIDUSBF NoPatch 过滤驱动（不关闭内存完整性），并短暂重启手柄 USB 接口约 1 秒。继续？"))
+                if (!await Confirm("开启 USB 1000Hz", "将部署微软签名 HIDUSBF NoPatch 并重启手柄 USB 约 1 秒。继续？"))
                     return;
             }
             primaryBtn.IsEnabled = uninstallBtn.IsEnabled = false;
             feedbackText.Visibility = Visibility.Visible;
-            feedbackText.Text = turningOn ? "正在校验 HVCI 驱动并重启手柄 USB 接口…" : "正在清除 DualSense 滤镜并恢复默认 250Hz…";
+            feedbackText.Text = turningOn ? "正在开启 1000Hz…" : "正在恢复 250Hz…";
             try
             {
                 string msg = await Task.Run(() => turningOn
                     ? Overclock.Enable1000Hz(() => app.engine?.SuspendForRestart(1200))
                     : Overclock.RestoreDefault(() => app.engine?.SuspendForRestart(1200)));
                 feedbackText.Text = msg;
-                app.NotifyHud(turningOn ? "DualSense 1000Hz 已开启" : "已恢复默认 250Hz", msg);
+                app.NotifyHud(turningOn ? "USB 1000Hz 已开启" : "已恢复默认 250Hz", msg);
                 RefreshComponents(false);
             }
             catch (Exception ex) { feedbackText.Text = "操作未完成：" + ex.Message; }
@@ -934,16 +937,16 @@ public sealed partial class Dashboard
         uninstallBtn.Click += async (_, _) => await Guard(async () =>
         {
             if (App.Testing) return;
-            if (!await Confirm("卸载超频驱动", "将先移除所有 DualSense USB 口上的超频滤镜并恢复原生 250Hz；若本机无其他外设使用 hidusbf，还会同时卸载驱动服务。继续？"))
+            if (!await Confirm("卸载超频驱动", "将恢复 250Hz；若无其他外设使用 hidusbf，同时卸载驱动服务。继续？"))
                 return;
             primaryBtn.IsEnabled = uninstallBtn.IsEnabled = false;
             feedbackText.Visibility = Visibility.Visible;
-            feedbackText.Text = "正在安全清除滤镜并卸载驱动…";
+            feedbackText.Text = "正在卸载…";
             try
             {
                 string msg = await Task.Run(() => Overclock.UninstallDriver(() => app.engine?.SuspendForRestart(1200)));
                 feedbackText.Text = msg;
-                app.NotifyHud("超频驱动已清理", msg);
+                app.NotifyHud("超频驱动已卸载", msg);
                 RefreshComponents(false);
             }
             catch (Exception ex) { feedbackText.Text = "卸载未完成：" + ex.Message; }
@@ -957,48 +960,56 @@ public sealed partial class Dashboard
     void DiagnosticsPage(Profile p)
     {
         var cur = app.engine?.Current ?? new Status();
-        diag = new() { TextWrapping = TextWrapping.Wrap, Text = $"{app.Audio}\n实体手柄    {cur.Note}\n当前方案    {cur.Name}\n{cur.Warning}".Trim() };
-        readings = new() { TextWrapping = TextWrapping.Wrap, Text = cur.Released ? "已停止采集" : "等待输入" };
+        diag = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.84, Text = $"{app.Audio}\n实体手柄    {cur.Note}\n当前方案    {cur.Name}\n{cur.Warning}".Trim() };
+        readings = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.84, Text = cur.Released ? "已停止采集" : "等待输入" };
+
         ComponentPanel();
-        Header(Page, "全局接管（HidHide 防双输入）");
-        managedState = new() { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, Text = FormatManagedState(cur) };
-        Page.Children.Add(managedState);
-        Hint(Page, "虚拟手柄连接后隐藏实体手柄。连接失败时尝试 XInput。直连、键盘、暂停或退出时自动恢复。");
-        ButtonRow(Page, app.Manage ? "关闭全局接管" : "开启全局接管", ToggleHidHideAsync);
-        ButtonRow(Page, "获取 HidHide 官方安装程序 ↗", () =>
-        {
-            if (!App.Testing) Process.Start(new ProcessStartInfo("https://github.com/nefarius/HidHide/releases/latest") { UseShellExecute = true });
-        });
 
         AddOverclockSection();
 
-        Header(Page, "虚拟 DS5 手柄（DSE 兼容旧游戏）");
-        Hint(Page, "部分旧游戏仅识别标准 DualSense（PID 0CE6），DualSense Edge 玩家可安装 HIDMaestro 将手柄虚拟为标准 DS5。安装需管理员权限并添加受信任证书。");
+        Header(Page, "全局接管（HidHide）");
+        managedState = new() { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, Text = FormatManagedState(cur) };
+        Page.Children.Add(managedState);
+        Hint(Page, "虚拟输出时隐藏实体手柄，避免游戏双输入。直连与退出自动恢复。");
+        var hidBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var toggleHid = new Button { Content = app.Manage ? "关闭接管" : "开启接管", Style = (Style)Application.Current.Resources[app.Manage ? "DefaultButtonStyle" : "AccentButtonStyle"] };
+        toggleHid.Click += async (_, _) => await ToggleHidHideAsync();
+        var openHid = new Button { Content = "配置 / 下载 ↗" };
+        openHid.Click += (_, _) =>
+        {
+            if (App.Testing) return;
+            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Nefarius Software Solutions\HidHide\x64\HidHideClient.exe");
+            Process.Start(new ProcessStartInfo(File.Exists(path) ? path : "https://github.com/nefarius/HidHide/releases/latest") { UseShellExecute = true });
+        };
+        hidBtns.Children.Add(toggleHid);
+        hidBtns.Children.Add(openHid);
+        Page.Children.Add(hidBtns);
+
+        Header(Page, "虚拟 DS5（Edge 兼容）");
+        Hint(Page, "DualSense Edge 需虚拟为标准 DS5 兼容旧游戏时安装 HIDMaestro。");
         ButtonRow(Page, "安装 HIDMaestro 驱动…", async () =>
         {
             if (App.Testing) return;
-            if (!await Confirm("安装虚拟手柄驱动", "继续将请求管理员权限，安装 HIDMaestro 驱动和本机受信任签名证书？")) return;
+            if (!await Confirm("安装驱动", "将请求管理员权限安装 HIDMaestro 虚拟手柄驱动？")) return;
             using var setup = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--install-sony") { UseShellExecute = true, Verb = "runas" });
         });
+
+        var advPanel = new StackPanel { Spacing = 8 };
         if (!app.Manage)
-        {
-            Header(Page, "输入与兼容性");
-            Toggle(Page, "虚拟输出时尝试独占实体手柄", p.Exclusive, v => { p.Exclusive = v; app.RefreshInfo(); }, 240);
-            Hint(Page, "独占可减少重复输入。已被占用时自动退回共享读取，暂停或退出会释放独占。");
-        }
-        Header(Page, "设备状态");
-        Page.Children.Add(diag);
-        Header(Page, "原始数值监控");
-        Page.Children.Add(readings);
-        ButtonRow(Page, "打开配置与日志目录", () =>
+            Toggle(advPanel, "虚拟输出时尝试独占实体手柄", p.Exclusive, v => { p.Exclusive = v; app.RefreshInfo(); }, 220);
+        advPanel.Children.Add(diag);
+        advPanel.Children.Add(readings);
+        ButtonRow(advPanel, "打开配置与日志目录", () =>
         {
             Directory.CreateDirectory(Settings.Folder);
             Process.Start(new ProcessStartInfo(Settings.Folder) { UseShellExecute = true });
         });
-        ButtonRow(Page, "打开 HidHide 配置或官方说明", () =>
+        Page.Children.Add(new Expander
         {
-            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Nefarius Software Solutions\HidHide\x64\HidHideClient.exe");
-            Process.Start(new ProcessStartInfo(File.Exists(path) ? path : "https://docs.nefarius.at/projects/HidHide/Simple-Setup-Guide/") { UseShellExecute = true });
+            Header = "诊断信息与日志目录",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = advPanel
         });
     }
 }

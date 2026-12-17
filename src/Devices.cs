@@ -22,7 +22,7 @@ static class Reports
         foreach(byte b in bytes)Add(b);
         return ~c;
     }
-    public static byte[] Make(bool bt,int seq,Profile p,int motors,bool light,bool triggers,bool vibration)
+    public static byte[] Make(bool bt,int seq,Profile p,int motors,bool light,bool triggers,bool vibration,bool micLed=false,bool micMuted=false)
     {
         byte[] data=new byte[bt?78:48];
         data[0]=(byte)(bt?0x31:2);
@@ -44,6 +44,10 @@ static class Reports
                 b[12]=b[23]=(byte)(p.Resistance*60);
             }
         }
+        if(micLed){
+            b[1]|=1;
+            b[8]=(byte)(micMuted?1:0);
+        }
         if(light){
             if(p.Light==0)b[1]|=8;
             else {
@@ -54,6 +58,39 @@ static class Reports
         }
         if(bt)BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(74),Crc(0xa2,data.AsSpan(0,74)));
         return data;
+    }
+
+    public static byte[] MakeMicLed(bool bt,int seq,bool muted) =>
+        Make(bt,seq,new Profile(),0,light:false,triggers:false,vibration:false,micLed:true,micMuted:muted);
+
+    public static bool TryWriteMicLed(string? devicePath,bool muted)
+    {
+        try
+        {
+            string norm=NormalizeDevicePath(devicePath);
+            HidDevice? target=null;
+            foreach(var d in DeviceList.Local.GetHidDevices(0x054c))
+            {
+                if(d.ProductID is not (0x0ce6 or 0x0df2))continue;
+                int len;
+                try{len=d.GetMaxInputReportLength();}catch{continue;}
+                if(len<64)continue;
+                if(!IsPhysical(d.DevicePath))continue;
+                if(norm.Length==0 || NormalizeDevicePath(d.DevicePath).Equals(norm,StringComparison.OrdinalIgnoreCase))
+                {
+                    target=d;
+                    break;
+                }
+            }
+            if(target==null)return false;
+            bool bt=target.GetMaxInputReportLength()>64;
+            using var s=target.Open();
+            s.WriteTimeout=120;
+            var pkt=MakeMicLed(bt,0,muted);
+            s.Write(pkt,0,pkt.Length);
+            return true;
+        }
+        catch{return false;}
     }
     [DllImport("cfgmgr32.dll",CharSet=CharSet.Unicode)]
     static extern int CM_Locate_DevNodeW(out uint node,string id,int flags);
@@ -295,10 +332,12 @@ static class Native
         if(hwnd==IntPtr.Zero || GetWindowThreadProcessId(hwnd,out int id)==0 || id==Environment.ProcessId)return 0;
         return id;
     }
-    public static string Foreground(){
-        var hwnd=GetForegroundWindow();
+    public static string WindowImagePath(nint hwnd){
         if(hwnd==IntPtr.Zero || GetWindowThreadProcessId(hwnd,out int id)==0 || id==Environment.ProcessId)return "";
         return ImagePath(id);
+    }
+    public static string Foreground(){
+        return WindowImagePath(GetForegroundWindow());
     }
     [StructLayout(LayoutKind.Sequential)]
     internal struct State {public uint Packet;public ushort Buttons;public byte LT,RT;public short LX,LY,RX,RY;}

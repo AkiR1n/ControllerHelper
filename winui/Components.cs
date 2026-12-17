@@ -56,7 +56,7 @@ internal static class Components
         return h.DriverIsNoPatch?"已安装 · NoPatch":"已安装 · 非 NoPatch";
     }
     internal static readonly (string Name,string Feature)[] Names=[
-        ("ViGEmBus","XInput / DS4"),("HidHide","全局接管"),("HIDUSBF","DS5 1000Hz 超频 · 免关 HVCI"),("HIDMaestro","虚拟 DS5 · 可选"),
+        ("ViGEmBus","Xbox / DS4"),("HidHide","隐藏实体手柄"),("HIDUSBF","USB 1000Hz"),("HIDMaestro","虚拟 DS5（可选）"),
         ("HIDMaestro.Core","虚拟手柄组件"),("ViGEm Client","Xbox / DS4 组件"),
         ("HidSharp","手柄读取"),("NAudio","音频控制"),(".NET","运行时"),("WinUI 3","界面运行库")];
     internal static string[] Read(bool forceSony=false){
@@ -87,25 +87,44 @@ public sealed partial class Dashboard
     }
     void ComponentPanel(){
         var title=new Grid();
-        Header(title,"驱动与组件");
-        var refresh=new Button{Content="刷新",HorizontalAlignment=HorizontalAlignment.Right};
+        Header(title,"驱动状态");
+        var refresh=new Button{Content="刷新",Height=28,Padding=new(10,0,10,0),FontSize=12,HorizontalAlignment=HorizontalAlignment.Right};
         refresh.Click+=(_,_)=>RefreshComponents(true);
         title.Children.Add(refresh);Page.Children.Add(title);
-        var panel=new Grid{RowSpacing=7,ColumnSpacing=8};
-        panel.ColumnDefinitions.Add(new(){Width=new(150)});
+        var panel=new Grid{RowSpacing=6,ColumnSpacing=8};
+        panel.ColumnDefinitions.Add(new(){Width=new(112)});
         panel.ColumnDefinitions.Add(new());
         panel.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
         componentRows=new TextBlock[Components.Names.Length];
-        for(int i=0;i<componentRows.Length;i++){
+        // Show the 4 core drivers prominently; keep the 6 runtime library versions tucked cleanly inside an Expander.
+        for(int i=0;i<4;i++){
             panel.RowDefinitions.Add(new(){Height=GridLength.Auto});
             var item=Components.Names[i];
             void Cell(TextBlock t,int col){Grid.SetRow(t,i);Grid.SetColumn(t,col);panel.Children.Add(t);}
-            Cell(new(){Text=item.Name},0);
-            Cell(new(){Text=item.Feature,Opacity=.72,TextTrimming=TextTrimming.CharacterEllipsis},1);
-            Cell(componentRows[i]=new(){Text="检测中…",HorizontalAlignment=HorizontalAlignment.Right},2);
+            Cell(new(){Text=item.Name,FontSize=13},0);
+            Cell(new(){Text=item.Feature,FontSize=12,Opacity=.68,TextTrimming=TextTrimming.CharacterEllipsis},1);
+            Cell(componentRows[i]=new(){Text="检测中…",FontSize=12.5,HorizontalAlignment=HorizontalAlignment.Right},2);
         }
         Page.Children.Add(panel);
-        Hint(Page,(VirtualSense.Elevated?"管理员权限":"标准权限")+"   ·   虚拟 DS5 与 USB 1000Hz 超频需管理员权限，直连无需虚拟驱动。");
+        var libPanel=new Grid{RowSpacing=5,ColumnSpacing=8};
+        libPanel.ColumnDefinitions.Add(new(){Width=new(124)});
+        libPanel.ColumnDefinitions.Add(new());
+        libPanel.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        for(int i=4;i<componentRows.Length;i++){
+            int r=i-4;
+            libPanel.RowDefinitions.Add(new(){Height=GridLength.Auto});
+            var item=Components.Names[i];
+            void Cell(TextBlock t,int col){Grid.SetRow(t,r);Grid.SetColumn(t,col);libPanel.Children.Add(t);}
+            Cell(new(){Text=item.Name,FontSize=12},0);
+            Cell(new(){Text=item.Feature,FontSize=11.5,Opacity=.66,TextTrimming=TextTrimming.CharacterEllipsis},1);
+            Cell(componentRows[i]=new(){Text="—",FontSize=12,HorizontalAlignment=HorizontalAlignment.Right},2);
+        }
+        Page.Children.Add(new Expander{
+            Header=VirtualSense.Elevated?"组件版本 · 管理员权限":"组件版本 · 标准权限",
+            HorizontalAlignment=HorizontalAlignment.Stretch,
+            HorizontalContentAlignment=HorizontalAlignment.Stretch,
+            Content=libPanel
+        });
         if(lastComponents!=null)ApplyComponents(componentRows,lastComponents);
         RefreshComponents();
     }

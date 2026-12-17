@@ -97,14 +97,88 @@ sealed class PsChordGuard
     }
 }
 
+// Single-tap physical DualSense Mute button (bit 18) detector.
+// Fires immediately on press unless RadialTrigger.MuteHold is active, in which case it fires
+// on short release (<360 ms) so holding >=420 ms cleanly opens the radial overlay without toggling mic.
+sealed class MuteTapDetector
+{
+    const int MuteBit = 1 << 18;
+    public const int ShortTapMaxMs = 360;
+
+    bool primed;
+    bool prevDown;
+    bool holdConsumed;
+    long downAtMs = -1;
+
+    public void Reset()
+    {
+        primed = false;
+        prevDown = false;
+        holdConsumed = false;
+        downAtMs = -1;
+    }
+
+    public bool Update(Frame f, RadialTrigger radialMode, bool enabled, long nowMs)
+    {
+        bool down = (f.Bits & MuteBit) != 0;
+        if (!enabled)
+        {
+            primed = true;
+            prevDown = down;
+            holdConsumed = true;
+            downAtMs = -1;
+            return false;
+        }
+        if (!primed)
+        {
+            primed = true;
+            prevDown = down;
+            holdConsumed = down;
+            return false;
+        }
+
+        if (radialMode != RadialTrigger.MuteHold)
+        {
+            bool fired = down && !prevDown;
+            prevDown = down;
+            downAtMs = -1;
+            holdConsumed = false;
+            return fired;
+        }
+
+        if (down && !prevDown)
+        {
+            prevDown = true;
+            downAtMs = nowMs;
+            holdConsumed = false;
+            return false;
+        }
+        if (down)
+        {
+            if (downAtMs >= 0 && nowMs - downAtMs >= ShortTapMaxMs)
+                holdConsumed = true;
+            return false;
+        }
+        if (prevDown)
+        {
+            prevDown = false;
+            bool tap = !holdConsumed && downAtMs >= 0 && nowMs >= downAtMs && nowMs - downAtMs < ShortTapMaxMs;
+            downAtMs = -1;
+            holdConsumed = false;
+            return tap;
+        }
+        return false;
+    }
+}
+
 enum RadialActionKind
 {
     Confirm,
     Cancel,
     TogglePause,
-    ToggleMic,
     ToggleHidHide,
-    TestHaptics,
+    SaveGameProfile,
+    OpenMapping,
     SetIntensity
 }
 
@@ -118,15 +192,18 @@ readonly record struct RadialVisualSnapshot(
     long LastActivityMs);
 
 // Pure report-rate state reducer for RadialOverlay gamepad navigation.
-// Runs at 250-1000 Hz on the engine thread without flooding DispatcherQueue,
-// enforces a 60 ms neutral-stick gate so in-game movement never accidentally closes the wheel,
-// suppresses opening chord buttons until released, and delivers discrete actions in order.
+// Runs at 250-1000 Hz on the engine thread without flooding DispatcherQueue:
+// - Right Stick: 60 ms neutral gate -> tilt selects output mode -> release confirms
+// - Left Stick Y: adjusts volume / rumble intensity
+// - Face buttons: △ Pause, □ HidHide, × Save game profile, ○ Exit
+// - R1: Open button remapping (in mapped modes)
 sealed class RadialReducer
 {
     static readonly double[] FourModeAngles = [-90, 0, 90, 180];
     static readonly double[] FiveModeAngles = [-90, -18, 54, 126, 198];
-    public const int LeftNeutralGateMs = 60;
-    const int RightStickRepeatMs = 50;
+    public const int ModeNeutralGateMs = 60;
+    public const int LeftNeutralGateMs = ModeNeutralGateMs;
+    const int IntensityStickRepeatMs = 50;
     const int MaxQueuedActions = 32;
 
     readonly object gate = new();
@@ -135,7 +212,7 @@ sealed class RadialReducer
     long epoch;
     bool active;
     OutputMode[] modes = [];
-    OutputMode previewMode = OutputMode.XInput;
+    OutputMode previewMode = OutputMode.Direct;
     int intensity = 80;
     bool intensityEditable = true;
 
@@ -143,12 +220,14 @@ sealed class RadialReducer
     int prevBits;
     bool primed;
 
+    // Right stick -> output mode selection
     bool stickArmed;
     long neutralSinceMs = -1;
     bool stickTilted;
 
-    bool rightArmed;
-    long lastRightTickMs;
+    // Left stick Y -> volume / rumble intensity
+    bool intensityArmed;
+    long lastIntensityTickMs;
     long lastActivityMs;
 
     int wakePending;
@@ -170,7 +249,7 @@ sealed class RadialReducer
         {
             epoch = nextEpoch;
             active = true;
-            modes = availableModes.Length > 0 ? availableModes : [OutputMode.XInput, OutputMode.DS4, OutputMode.Direct, OutputMode.Keyboard];
+            modes = availableModes.Length > 0 ? availableModes : [OutputMode.XInput, OutputMode.Direct, OutputMode.Keyboard, OutputMode.DS4];
             previewMode = currentMode;
             intensity = Math.Clamp(initialIntensity, 0, 100);
             intensityEditable = allowIntensity;
@@ -180,8 +259,8 @@ sealed class RadialReducer
             stickArmed = false;
             neutralSinceMs = -1;
             stickTilted = false;
-            rightArmed = false;
-            lastRightTickMs = 0;
+            intensityArmed = false;
+            lastIntensityTickMs = 0;
             lastActivityMs = nowMs;
             actions.Clear();
             Interlocked.Exchange(ref wakePending, 0);
@@ -228,7 +307,7 @@ sealed class RadialReducer
             int newlyPressed = effectiveBits & ~prevBits;
             prevBits = effectiveBits;
 
-            // Cancel (○) always beats confirm on the same frame.
+            // Cancel (○ / B) always beats every other input on the same frame.
             if ((newlyPressed & (1 << 2)) != 0)
             {
                 EnqueueLocked(new RadialAction(epoch, RadialActionKind.Cancel));
@@ -238,16 +317,16 @@ sealed class RadialReducer
                 return true;
             }
 
-            // Left stick: require 60 ms continuous neutral (<= 0.25) before arming tilt -> release confirm.
-            double dx = (frame.LX - 127.5) / 127.5;
-            double dy = (frame.LY - 127.5) / 127.5;
-            double mag = Math.Sqrt(dx * dx + dy * dy);
+            // Right stick: require 60 ms continuous neutral (<= 0.25) before arming tilt -> release confirm.
+            double rdx = (frame.RX - 127.5) / 127.5;
+            double rdy = (frame.RY - 127.5) / 127.5;
+            double rMag = Math.Sqrt(rdx * rdx + rdy * rdy);
             if (!stickArmed)
             {
-                if (mag <= 0.25)
+                if (rMag <= 0.25)
                 {
                     if (neutralSinceMs < 0 || nowMs < neutralSinceMs) neutralSinceMs = nowMs;
-                    else if (nowMs - neutralSinceMs >= LeftNeutralGateMs)
+                    else if (nowMs - neutralSinceMs >= ModeNeutralGateMs)
                     {
                         stickArmed = true;
                         changed = true;
@@ -260,10 +339,10 @@ sealed class RadialReducer
             }
             else
             {
-                if (mag >= 0.50)
+                if (rMag >= 0.50)
                 {
                     stickTilted = true;
-                    double angleDeg = Math.Atan2(dy, dx) * 180.0 / Math.PI;
+                    double angleDeg = Math.Atan2(rdy, rdx) * 180.0 / Math.PI;
                     var picked = NearestModeLocked(angleDeg);
                     if (picked != previewMode)
                     {
@@ -272,7 +351,7 @@ sealed class RadialReducer
                     }
                     lastActivityMs = nowMs;
                 }
-                else if (stickTilted && mag <= 0.25)
+                else if (stickTilted && rMag <= 0.25)
                 {
                     stickTilted = false;
                     EnqueueLocked(new RadialAction(epoch, RadialActionKind.Confirm, previewMode));
@@ -283,21 +362,21 @@ sealed class RadialReducer
                 }
             }
 
-            // Right stick Y: independent center gate before rate-limited intensity adjustment.
+            // Left stick Y: independent center gate before rate-limited volume / rumble intensity adjustment.
             if (intensityEditable)
             {
-                double ry = (frame.RY - 127.5) / 127.5;
-                if (!rightArmed)
+                double ly = (frame.LY - 127.5) / 127.5;
+                if (!intensityArmed)
                 {
-                    if (Math.Abs(ry) <= 0.25) rightArmed = true;
+                    if (Math.Abs(ly) <= 0.25) intensityArmed = true;
                 }
-                else if (Math.Abs(ry) > 0.35)
+                else if (Math.Abs(ly) > 0.35)
                 {
-                    if (nowMs - lastRightTickMs >= RightStickRepeatMs || nowMs < lastRightTickMs)
+                    if (nowMs - lastIntensityTickMs >= IntensityStickRepeatMs || nowMs < lastIntensityTickMs)
                     {
-                        lastRightTickMs = nowMs;
-                        int step = Math.Abs(ry) > 0.78 ? 4 : 2;
-                        int next = Math.Clamp(intensity + (ry < 0 ? step : -step), 0, 100);
+                        lastIntensityTickMs = nowMs;
+                        int step = Math.Abs(ly) > 0.78 ? 4 : 2;
+                        int next = Math.Clamp(intensity + (ly < 0 ? step : -step), 0, 100);
                         if (next != intensity)
                         {
                             intensity = next;
@@ -309,38 +388,38 @@ sealed class RadialReducer
                 }
             }
 
-            // Discrete buttons (usable immediately even before left stick neutralizes).
-            if ((newlyPressed & (1 << 1)) != 0) // × confirm
+            // Face buttons map directly to right-side actions (usable immediately even before right stick neutralizes).
+            if ((newlyPressed & (1 << 3)) != 0) // △ (Y) -> Pause / Resume
+            {
+                EnqueueLocked(new RadialAction(epoch, RadialActionKind.TogglePause));
+                lastActivityMs = nowMs;
+                changed = true;
+            }
+            if ((newlyPressed & (1 << 0)) != 0) // □ (X) -> HidHide Global Takeover
+            {
+                EnqueueLocked(new RadialAction(epoch, RadialActionKind.ToggleHidHide));
+                lastActivityMs = nowMs;
+                changed = true;
+            }
+            if ((newlyPressed & (1 << 1)) != 0) // × (A) -> Save current config for foreground game
+            {
+                EnqueueLocked(new RadialAction(epoch, RadialActionKind.SaveGameProfile, previewMode));
+                lastActivityMs = nowMs;
+                changed = true;
+            }
+            if ((newlyPressed & (1 << 11)) != 0) // R1 (RB) -> Open Button Mapping (mapped modes only)
+            {
+                EnqueueLocked(new RadialAction(epoch, RadialActionKind.OpenMapping, previewMode));
+                lastActivityMs = nowMs;
+                changed = true;
+            }
+            if ((newlyPressed & ((1 << 13) | (1 << 9))) != 0) // R3 or Options -> confirm D-pad preview
             {
                 EnqueueLocked(new RadialAction(epoch, RadialActionKind.Confirm, previewMode));
                 lastActivityMs = nowMs;
                 active = false;
                 shouldWake = Interlocked.Exchange(ref wakePending, 1) == 0;
                 return true;
-            }
-            if ((newlyPressed & (1 << 3)) != 0) // △ Mic
-            {
-                EnqueueLocked(new RadialAction(epoch, RadialActionKind.ToggleMic));
-                lastActivityMs = nowMs;
-                changed = true;
-            }
-            if ((newlyPressed & (1 << 0)) != 0) // □ HidHide
-            {
-                EnqueueLocked(new RadialAction(epoch, RadialActionKind.ToggleHidHide));
-                lastActivityMs = nowMs;
-                changed = true;
-            }
-            if ((newlyPressed & (1 << 10)) != 0) // L1 Pause
-            {
-                EnqueueLocked(new RadialAction(epoch, RadialActionKind.TogglePause));
-                lastActivityMs = nowMs;
-                changed = true;
-            }
-            if ((newlyPressed & (1 << 11)) != 0) // R1 Haptics / Rumble test
-            {
-                EnqueueLocked(new RadialAction(epoch, RadialActionKind.TestHaptics));
-                lastActivityMs = nowMs;
-                changed = true;
             }
 
             // D-pad steps around modes

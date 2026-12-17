@@ -136,10 +136,10 @@ public sealed partial class Dashboard
         LoginToggle.IsEnabled=app.LoginAvailable;
         SilentToggle=GeneralSwitch("静默启动（仅显示托盘双圆）",app.General.Silent,v=>app.SaveGeneral(app.General with {Silent=v}));
         TrayScrollToggle=GeneralSwitch("滚轮滚动托盘图标切换模式",app.General.TrayScroll,v=>app.SaveGeneral(app.General with {TrayScroll=v}));
-        Hint(Page,"托盘图标支持左键呼出主面板、中键暂停/恢复；开启滚轮切换后，在托盘图标上滚动会预选模式并在 2.5 秒后自动切换。");
+        Hint(Page,"托盘图标支持左键呼出、中键暂停/恢复；开启滚轮切换后，在托盘图标上滚动会预选模式并在 1 秒后生效。");
 
         Header(Page,"叠加浮层与轮盘");
-        HudToggle=GeneralSwitch("切游戏 / 切模式时显示高透 HUD 胶囊",app.General.HudEnabled,v=>app.SaveGeneral(app.General with {HudEnabled=v}));
+        HudToggle=GeneralSwitch("切游戏 / 切模式时显示底部 HUD 提示",app.General.HudEnabled,v=>app.SaveGeneral(app.General with {HudEnabled=v}));
         var radialChoice=new PageComboBox{
             ItemsSource=RadialTriggers.Labels,
             SelectedIndex=(int)app.General.RadialTrigger,
@@ -171,7 +171,7 @@ public sealed partial class Dashboard
             radialSaveBtn.Visibility=Visibility.Collapsed;
         };
         Row(Page,"手柄呼出轮盘组合键",168,radialRow);
-        Hint(Page,"游戏中按组合键呼出无焦点置顶极坐标轮盘：左摇杆回中后选协议、松手或 × 确认、右摇杆调强度、○ 收起。原生直连模式通过系统被动监听（不占用独占 HID），但无法拦截游戏自身收到按键，推荐触板+选项或 L1+R1+选项。");
+        Hint(Page,"轮盘操作：左摇杆调音量/震动、右摇杆选模式松手确认、△ 暂停、□ 接管、× 保存当前游戏方案、R1 改键、○ 退出。单击手柄静音键可直接开关麦克风并同步橙灯。");
 
         Header(Page,"全局快捷键");
         for(int i=0;i<Shortcut.Count;i++){

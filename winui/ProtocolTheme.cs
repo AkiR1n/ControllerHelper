@@ -104,18 +104,18 @@ internal static class ProtocolTheme
     internal static readonly OutputMode[] StandardModes =
     [
         OutputMode.XInput,
-        OutputMode.DS4,
         OutputMode.Direct,
-        OutputMode.Keyboard
+        OutputMode.Keyboard,
+        OutputMode.DS4
     ];
 
     internal static readonly OutputMode[] EdgeModes =
     [
         OutputMode.XInput,
-        OutputMode.DS4,
-        OutputMode.DS5,
         OutputMode.Direct,
-        OutputMode.Keyboard
+        OutputMode.Keyboard,
+        OutputMode.DS4,
+        OutputMode.DS5
     ];
 
     // Context-aware output modes:

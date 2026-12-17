@@ -310,13 +310,23 @@ static class Tests
             string temp=Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".json");
             try{
                 var fresh=Settings.Load(temp).Profiles[0];
-                Check(fresh.Xbox && fresh.Guide==GuideMethod.Disabled && !fresh.Managed && !fresh.Exclusive,"first run Xbox without takeover or Guide");
+                Check(fresh.Mode==OutputMode.Direct && fresh.Guide==GuideMethod.Disabled && !fresh.Managed && !fresh.Exclusive,"first run Direct without takeover or Guide");
                 s.Save(temp);
                 var loaded=Settings.Load(temp);
                 Check(!loaded.Profiles[0].Virtual && loaded.Profiles[1].Xbox,"settings roundtrip preserves direct and Xbox");
             }finally{File.Delete(temp);}
+            // DualSense hardware Mic Mute LED output report encoding (USB + BT CRC32)
+            {
+                var usbOn=Reports.MakeMicLed(false,0,true);
+                var usbOff=Reports.MakeMicLed(false,0,false);
+                var btOn=Reports.MakeMicLed(true,3,true);
+                Check(usbOn.Length==48 && usbOn[0]==2 && usbOn[1]==0 && (usbOn[2]&1)==1 && usbOn[9]==1,"USB mic mute LED on packet");
+                Check(usbOff.Length==48 && (usbOff[2]&1)==1 && usbOff[9]==0,"USB mic mute LED off packet");
+                Check(btOn.Length==78 && btOn[0]==0x31 && btOn[1]==0x30 && (btOn[4]&1)==1 && btOn[11]==1 &&
+                      Reports.Crc(0xa2,btOn.AsSpan(0,74))==BitConverter.ToUInt32(btOn,74),"BT mic mute LED framing and CRC32");
+            }
             p.Keys[0]=19;try{p.Validate();throw new Exception("bad map accepted");}catch(InvalidDataException){output.Add("PASS invalid map rejected");}
-            // AudioGuard quadraphonic detection & 4-channel haptic PCM
+            // AudioGuard quadraphonic detection & snappy simultaneous 4-channel haptic PCM
             Check(!AudioGuard.IsQuadraphonic(2,0x03u) && !AudioGuard.IsQuadraphonic(2,0u) &&
                   AudioGuard.IsQuadraphonic(4,0x33u) && !AudioGuard.IsQuadraphonic(4,0x03u) &&
                   !AudioGuard.IsQuadraphonic(4,0x0Fu) && AudioGuard.IsQuadraphonic(4,0u) &&
@@ -328,11 +338,10 @@ static class Tests
             _ = AudioGuard.Inspect();
             {
                 var quadPcm=AudioGuard.BuildQuadHapticPcm(48000);
-                int quadFrames=(int)Math.Round(48000*0.42);
-                int halfFrames=quadFrames/2;
+                int quadFrames=(int)Math.Round(48000*0.24);
                 Check(quadPcm.Length==quadFrames*8,"quad haptic PCM length");
                 bool frontSilent=true;
-                int peakL1=0,peakR1=0,peakL2=0,peakR2=0;
+                int peakL=0,peakR=0;
                 for(int i=0;i<quadFrames;i++){
                     int pcmOff=i*8;
                     short fl=System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(quadPcm.AsSpan(pcmOff,2));
@@ -341,11 +350,11 @@ static class Tests
                     short br=System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(quadPcm.AsSpan(pcmOff+6,2));
                     if(fl!=0 || fr!=0)frontSilent=false;
                     int al=Math.Abs((int)bl),ar=Math.Abs((int)br);
-                    if(i<halfFrames){if(al>peakL1)peakL1=al;if(ar>peakR1)peakR1=ar;}
-                    else{if(al>peakL2)peakL2=al;if(ar>peakR2)peakR2=ar;}
+                    if(al>peakL)peakL=al;
+                    if(ar>peakR)peakR=ar;
                 }
-                Check(frontSilent && peakL1>15000 && peakR1==0 && peakL2==0 && peakR2>15000,
-                    $"quad haptic PCM channel isolation L1={peakL1} R1={peakR1} L2={peakL2} R2={peakR2}");
+                Check(frontSilent && peakL>20000 && peakR>20000,
+                    $"quad haptic PCM dual-channel simultaneous pulse L={peakL} R={peakR}");
             }
             // RadialDetector immediate chord fire, full-release re-arm, PsChordGuard 90ms window, RadialReducer 60ms neutral gate, and batched RAWHID extraction
             {
@@ -408,46 +417,76 @@ static class Tests
                 var sup4=guard.Filter(optOnly,RadialTrigger.PsOptions,3030,out _,out _);
                 Check(!sup1.Held(16) && !sup1.Held(9) && psSup3 && !sup2.Held(9) && !sup3.Held(9) && sup4.Held(9),"PsChordGuard suppresses consumed chord until release");
 
-                // RadialReducer: suppresses opening chord buttons, requires 60ms neutral stick before arming, cancel beats confirm, 1000Hz bounded backlog
+                // MuteTapDetector: immediate single-tap toggle, plus short-tap vs long-hold arbitration under MuteHold
+                var mt=new MuteTapDetector();
+                Check(!mt.Update(muteKey,RadialTrigger.PsOptions,true,100) && // held on startup must not fire
+                      !mt.Update(neutral,RadialTrigger.PsOptions,true,120) &&
+                      mt.Update(muteKey,RadialTrigger.PsOptions,true,140) &&
+                      !mt.Update(muteKey,RadialTrigger.PsOptions,true,160) &&
+                      !mt.Update(neutral,RadialTrigger.PsOptions,true,180),"MuteTapDetector single-click edge detection");
+                mt.Reset();
+                Check(!mt.Update(neutral,RadialTrigger.MuteHold,true,200) &&
+                      !mt.Update(muteKey,RadialTrigger.MuteHold,true,220) &&
+                      mt.Update(neutral,RadialTrigger.MuteHold,true,350) && // short tap < 360ms fires on release
+                      !mt.Update(muteKey,RadialTrigger.MuteHold,true,400) &&
+                      !mt.Update(muteKey,RadialTrigger.MuteHold,true,850) &&
+                      !mt.Update(neutral,RadialTrigger.MuteHold,true,900),"MuteTapDetector short tap vs long hold under MuteHold");
+
+                // RadialReducer: right stick selects mode (60ms neutral gate), left stick adjusts intensity,
+                // △ Pause, □ HidHide, × SaveGameProfile, R1 OpenMapping, ○ Cancel beats everything.
                 var red=new RadialReducer();
-                OutputMode[] ds5Modes=[OutputMode.XInput,OutputMode.DS4,OutputMode.Direct,OutputMode.Keyboard];
+                OutputMode[] ds5Modes=[OutputMode.XInput,OutputMode.Direct,OutputMode.Keyboard,OutputMode.DS4];
                 var actions=new System.Collections.Generic.List<RadialAction>();
                 red.Begin(7,ds5Modes,OutputMode.XInput,80,true,(1<<10)|(1<<11)|(1<<9),1000);
-                // Walking right (LX=245) while opening must NOT arm or confirm on release
-                red.Feed(neutral with{LX=245,LY=128,Bits=(1<<10)|(1<<11)|(1<<9)},1005,out _);
-                red.Feed(neutral with{LX=128,LY=128,Bits=0},1010,out _); // release stick before 60ms neutral -> must NOT confirm!
+                // Tilted right stick while opening must NOT arm or confirm on release
+                red.Feed(neutral with{RX=245,RY=128,Bits=(1<<10)|(1<<11)|(1<<9)},1005,out _);
+                red.Feed(neutral with{RX=128,RY=128,Bits=0},1010,out _);
                 red.Drain(actions);
-                Check(actions.Count==0 && red.Active && !red.Snapshot().StickArmed,"RadialReducer ignores walking stick before 60ms neutral gate");
-                // Hold neutral for 60ms -> arms stick!
+                Check(actions.Count==0 && red.Active && !red.Snapshot().StickArmed,"RadialReducer ignores tilted right stick before 60ms neutral gate");
+                // Hold neutral for 60ms -> arms right stick!
                 red.Feed(neutral,1070,out _);
-                Check(red.Snapshot().StickArmed,"RadialReducer arms stick after 60ms continuous neutral");
-                // Tilt right (DS4 at 0 deg) then release -> confirms DS4!
-                red.Feed(neutral with{LX=245,LY=128},1080,out _);
-                Check(red.Snapshot().PreviewMode==OutputMode.DS4,"RadialReducer selects DS4 on right tilt");
+                Check(red.Snapshot().StickArmed,"RadialReducer arms right stick after 60ms continuous neutral");
+                // Tilt right stick right (Direct at 0 deg in [Xbox, Direct, Keyboard, DS4]) then release -> confirms Direct!
+                red.Feed(neutral with{RX=245,RY=128},1080,out _);
+                Check(red.Snapshot().PreviewMode==OutputMode.Direct,"RadialReducer right stick right selects Direct");
                 red.Feed(neutral,1090,out _);
                 actions.Clear();
                 red.Drain(actions);
-                Check(actions.Count==1 && actions[0].Kind==RadialActionKind.Confirm && actions[0].Mode==OutputMode.DS4 && !red.Active,"RadialReducer confirms DS4 on stick release");
+                Check(actions.Count==1 && actions[0].Kind==RadialActionKind.Confirm && actions[0].Mode==OutputMode.Direct && !red.Active,"RadialReducer confirms Direct on right stick release");
 
-                // Cancel (○) beats confirm (×) on the same frame
+                // Face buttons & R1 dispatch exact actions; ○ Cancel beats × on same frame
                 red.Begin(8,ds5Modes,OutputMode.XInput,80,true,0,2000);
                 red.Feed(neutral,2005,out _);
-                red.Feed(neutral with{Bits=(1<<1)|(1<<2)},2010,out _);
+                red.Feed(neutral with{Bits=(1<<3)},2010,out _); // △ Pause
+                red.Feed(neutral with{Bits=(1<<0)},2015,out _); // □ HidHide
+                red.Feed(neutral with{Bits=(1<<1)},2020,out _); // × SaveGameProfile
+                red.Feed(neutral with{Bits=(1<<11)},2025,out _); // R1 OpenMapping
                 actions.Clear();
                 red.Drain(actions);
-                Check(actions.Count==1 && actions[0].Kind==RadialActionKind.Cancel,"RadialReducer cancel beats confirm on same frame");
+                Check(actions.Count==4 &&
+                      actions[0].Kind==RadialActionKind.TogglePause &&
+                      actions[1].Kind==RadialActionKind.ToggleHidHide &&
+                      actions[2].Kind==RadialActionKind.SaveGameProfile &&
+                      actions[3].Kind==RadialActionKind.OpenMapping,"RadialReducer face buttons △/□/× and R1 actions");
 
-                // 1000Hz report burst keeps queue bounded and coalesces wake notifications
+                red.Begin(81,ds5Modes,OutputMode.XInput,80,true,0,2100);
+                red.Feed(neutral,2105,out _);
+                red.Feed(neutral with{Bits=(1<<1)|(1<<2)},2110,out _);
+                actions.Clear();
+                red.Drain(actions);
+                Check(actions.Count==1 && actions[0].Kind==RadialActionKind.Cancel,"RadialReducer ○ cancel beats × on same frame");
+
+                // Left stick Y adjusts intensity at 1000Hz with bounded backlog and coalesced wake notifications
                 red.Begin(9,ds5Modes,OutputMode.XInput,50,true,0,3000);
                 int wakes=0;
                 for(int k=0;k<1000;k++){
-                    var burstFrame=neutral with{RY=(byte)(k<10?128:10)};
+                    var burstFrame=neutral with{LY=(byte)(k<10?128:10)};
                     red.Feed(burstFrame,3000+k,out bool wake);
                     if(wake)wakes++;
                 }
                 actions.Clear();
                 red.Drain(actions);
-                Check(wakes==1 && actions.Count<=32 && actions.Count>0,"RadialReducer coalesces 1000Hz wakes and bounds backlog");
+                Check(wakes==1 && actions.Count<=32 && actions.Count>0 && actions[^1].Intensity>50,"RadialReducer left stick adjusts intensity with coalesced 1000Hz wakes");
 
                 // Batched RAWHID packet with 3 USB 64-byte reports where chord occurs only in report #2
                 var batch=new byte[8+64*3];
@@ -523,21 +562,38 @@ static class Tests
                 var ocHealth=Overclock.Inspect();
                 Check(ocHealth.Summary.Length>0,"Overclock.Inspect succeeds");
             }
-            // ModeCandidateController (2.5s A-tier delayed switch), PassiveRateMeter, and ProfileDraftSession (B-tier merge)
+            // ModeCandidateController (1.0s hover / 0.2s leave with monotonic fill progress), PassiveRateMeter, and ProfileDraftSession
             {
                 var mc = new ModeCandidateController();
-                // 21 rapid scroll steps: timer resets on every step and never commits before 2500ms after last step
-                OutputMode[] seq = [OutputMode.DS4, OutputMode.DS5, OutputMode.Direct, OutputMode.Keyboard];
+                // 21 rapid scroll steps: timer resets on every step and commits at 1000ms after last step while hovered
+                OutputMode[] seq = [OutputMode.Direct, OutputMode.Keyboard, OutputMode.DS4, OutputMode.XInput];
                 long t = 1000;
                 for (int i = 0; i < 21; i++)
                 {
                     t += 50;
-                    mc.StartOrStep("<default>", OutputMode.XInput, seq[i % seq.Length], t);
+                    mc.StartOrStep("<default>", OutputMode.XInput, seq[i % seq.Length], t, ModeCandidateController.HoverDelayMs, fromTray: false, direction: +1);
                 }
-                Check(mc.Active && mc.TargetMode == OutputMode.DS4, "21-step rapid scroll targets final step");
-                Check(!mc.TryConsumeDue(t + 2499, out _, out _, out _), "candidate does not commit at 2499ms");
-                Check(mc.TryConsumeDue(t + 2500, out var dueMode, out var dueKey, out _) && dueMode == OutputMode.DS4 && dueKey == "<default>", "candidate commits once at 2500ms");
-                Check(!mc.Active && !mc.TryConsumeDue(t + 3000, out _, out _, out _), "candidate is strictly one-shot");
+                Check(mc.Active && mc.TargetMode == OutputMode.Direct, "21-step rapid scroll targets final step");
+                Check(!mc.TryConsumeDue(t + 999, out _, out _, out _), "hovered candidate does not commit at 999ms");
+                Check(mc.TryConsumeDue(t + 1000, out var dueMode, out var dueKey, out _) && dueMode == OutputMode.Direct && dueKey == "<default>", "hovered candidate commits once at 1000ms");
+                Check(!mc.Active && !mc.TryConsumeDue(t + 1500, out _, out _, out _), "candidate is strictly one-shot");
+
+                // Leaving orb at 350ms shortens deadline to +200ms (550ms) and keeps FillProgress monotonic
+                mc.StartOrStep("<default>", OutputMode.Direct, OutputMode.Keyboard, 4000, ModeCandidateController.HoverDelayMs, fromTray: false, direction: +1);
+                double pBefore = mc.FillProgress(4350);
+                Check(Math.Abs(pBefore - 0.35) < 0.02, $"fill progress at 350ms is ~0.35 ({pBefore:0.00})");
+                Check(mc.OnPointerLeft(4350), "leaving orb accelerates remaining commit to 200ms");
+                double pAfter = mc.FillProgress(4350);
+                double pMid = mc.FillProgress(4450);
+                Check(Math.Abs(pAfter - pBefore) < 0.001 && pMid > pBefore && pMid < 1.0, "leave acceleration is monotonic with no jump");
+                Check(!mc.TryConsumeDue(4549, out _, out _, out _), "leave debounce waits full 200ms");
+                Check(mc.TryConsumeDue(4550, out var leftMode, out _, out _) && leftMode == OutputMode.Keyboard, "leave commits at +200ms");
+
+                // Anti-jitter: re-entering orb within 200ms cancels premature leave commit
+                mc.StartOrStep("<default>", OutputMode.Direct, OutputMode.DS4, 4800, ModeCandidateController.HoverDelayMs, fromTray: false, direction: -1);
+                mc.OnPointerLeft(4900);
+                Check(mc.OnPointerEntered(4980) && !mc.TryConsumeDue(5120, out _, out _, out _), "re-entering orb cancels 200ms leave debounce");
+                mc.Cancel();
 
                 // Scroll back to origin cancels cleanly
                 mc.StartOrStep("<default>", OutputMode.XInput, OutputMode.Direct, 5000);

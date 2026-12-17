@@ -26,8 +26,16 @@ internal sealed class OverlayHud : IDisposable
     const uint SwpNoMove = 0x0002;
     const uint SwpNoActivate = 0x0010;
     const uint SwpFrameChanged = 0x0020;
-    const int HudWidthDip = 304;
-    const int HudHeightDip = 62;
+    const uint MonitorDefaultToNearest = 2;
+    const int HudWidthDip = 264;
+    const int HudHeightDip = 52;
+    const int BottomLiftDip = 48;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct WinRect { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MonitorInfo { public uint Size; public WinRect Monitor; public WinRect Work; public uint Flags; }
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     static extern nint GetWindowLongPtrW(nint hwnd, int index);
@@ -46,6 +54,16 @@ internal sealed class OverlayHud : IDisposable
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     static extern bool GetCursorPos(out PointInt32 point);
+
+    [DllImport("user32.dll")]
+    static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    static extern nint MonitorFromWindow(nint hwnd, uint flags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfo info);
 
     [DllImport("user32.dll")]
     static extern uint GetDpiForWindow(nint hwnd);
@@ -129,8 +147,8 @@ internal sealed class OverlayHud : IDisposable
 
         var contentGrid = new Grid
         {
-            ColumnSpacing = 11,
-            Padding = new Thickness(14, 9, 16, 9),
+            ColumnSpacing = 10,
+            Padding = new Thickness(14, 7, 16, 7),
             VerticalAlignment = VerticalAlignment.Center
         };
         contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -140,9 +158,10 @@ internal sealed class OverlayHud : IDisposable
         contentGrid.Children.Add(orb);
         contentGrid.Children.Add(labels);
 
+        var corner = GlassBackdrop.WindowCornerRadius(10);
         bloomLayer = new Border
         {
-            CornerRadius = new CornerRadius(7),
+            CornerRadius = corner,
             IsHitTestVisible = false
         };
 
@@ -150,8 +169,8 @@ internal sealed class OverlayHud : IDisposable
 
         shellBorder = new Border
         {
-            CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(1),
+            CornerRadius = corner,
+            BorderThickness = new Thickness(0),
             RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light,
             Child = layers
         };
@@ -192,9 +211,10 @@ internal sealed class OverlayHud : IDisposable
     void ApplySurfaceTheme()
     {
         double scale = shellBorder.XamlRoot?.RasterizationScale ?? 1.0;
+        bool hc = GlassBackdrop.IsHighContrast();
         shellBorder.Background = GlassBackdrop.WindowFallbackFill(dark, level, backdrop.Supported);
-        shellBorder.BorderThickness = GlassBackdrop.HairlineThickness(scale);
-        shellBorder.BorderBrush = GlassBackdrop.WindowHairlineBrush(dark);
+        shellBorder.BorderThickness = GlassBackdrop.WindowBorderThickness(hc, scale);
+        shellBorder.BorderBrush = GlassBackdrop.WindowBorderBrush(dark, hc);
     }
 
     internal void Show(string title, string subtitle, Status s, bool paused = false, int durationMs = 1800)
@@ -229,8 +249,9 @@ internal sealed class OverlayHud : IDisposable
         var outColor = ProtocolTheme.OutputColor(mode, model, paused, waiting);
         bloomLayer.Background = GlassBackdrop.AmbientBloom(inColor, outColor, dark, paused || waiting);
 
-        PositionTopRight();
+        PositionBottomCenter();
         ApplyOverlayExStyles();
+        GlassBackdrop.ApplyChrome(hwnd, dark, GlassBackdrop.IsHighContrast(), round: true);
 
         if (!App.Testing)
         {
@@ -261,10 +282,31 @@ internal sealed class OverlayHud : IDisposable
         catch { }
     }
 
-    void PositionTopRight()
+    static RectInt32 ResolveTargetWorkArea()
     {
+        nint fg = GetForegroundWindow();
+        if (fg != 0)
+        {
+            nint mon = MonitorFromWindow(fg, MonitorDefaultToNearest);
+            if (mon != 0)
+            {
+                var info = new MonitorInfo { Size = (uint)Marshal.SizeOf<MonitorInfo>() };
+                if (GetMonitorInfoW(mon, ref info))
+                {
+                    int mw = info.Work.Right - info.Work.Left;
+                    int mh = info.Work.Bottom - info.Work.Top;
+                    if (mw > 200 && mh > 200)
+                        return new RectInt32(info.Work.Left, info.Work.Top, mw, mh);
+                }
+            }
+        }
         GetCursorPos(out var cursor);
-        var area = DisplayArea.GetFromPoint(cursor, DisplayAreaFallback.Primary).WorkArea;
+        return DisplayArea.GetFromPoint(cursor, DisplayAreaFallback.Primary).WorkArea;
+    }
+
+    void PositionBottomCenter()
+    {
+        var area = ResolveTargetWorkArea();
 
         if (!App.Testing && !IsVisible)
             window.AppWindow.Move(new PointInt32(area.X + 8, area.Y + 8));
@@ -272,9 +314,9 @@ internal sealed class OverlayHud : IDisposable
         double scale = Math.Max(1.0, GetDpiForWindow(hwnd) / 96.0);
         int w = Math.Min(area.Width - 16, (int)Math.Ceiling(HudWidthDip * scale));
         int h = Math.Min(area.Height - 16, (int)Math.Ceiling(HudHeightDip * scale));
-        int margin = (int)Math.Round(16 * scale);
-        int x = area.X + area.Width - w - margin;
-        int y = area.Y + margin;
+        int lift = (int)Math.Round(BottomLiftDip * scale);
+        int x = area.X + (area.Width - w) / 2;
+        int y = Math.Max(area.Y + 8, area.Y + area.Height - h - lift);
 
         window.AppWindow.MoveAndResize(new RectInt32(
             App.Testing ? -22000 : x,
@@ -292,15 +334,15 @@ internal sealed class OverlayHud : IDisposable
         var fade = compositor.CreateScalarKeyFrameAnimation();
         fade.InsertKeyFrame(0.0f, 0.0f);
         fade.InsertKeyFrame(1.0f, 1.0f);
-        fade.Duration = TimeSpan.FromMilliseconds(160);
+        fade.Duration = TimeSpan.FromMilliseconds(150);
         visual.StartAnimation("Opacity", fade);
 
         ElementCompositionPreview.SetIsTranslationEnabled(shellBorder, true);
         var slide = compositor.CreateVector3KeyFrameAnimation();
-        slide.InsertKeyFrame(0.0f, new Vector3(14f, 0f, 0f));
+        slide.InsertKeyFrame(0.0f, new Vector3(0f, 10f, 0f));
         slide.InsertKeyFrame(1.0f, Vector3.Zero,
             compositor.CreateCubicBezierEasingFunction(new Vector2(0.18f, 0.9f), new Vector2(0.24f, 1f)));
-        slide.Duration = TimeSpan.FromMilliseconds(190);
+        slide.Duration = TimeSpan.FromMilliseconds(180);
         visual.StartAnimation("Translation", slide);
     }
 

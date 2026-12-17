@@ -35,12 +35,12 @@
    <Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
  </UserControl.Resources>
- <Border x:Name="ShellBorder" CornerRadius="8" BorderThickness="1">
+ <Border x:Name="ShellBorder" CornerRadius="0" BorderThickness="0">
   <Grid>
    <Image x:Name="OldTheme" Stretch="Fill" IsHitTestVisible="False"/>
    <Grid x:Name="Root" x:FieldModifier="public" Background="Transparent">
     <local:ThemeSurface x:Name="Surface" IsHitTestVisible="False"/>
-    <Border x:Name="BloomLayer" CornerRadius="7" IsHitTestVisible="False"/>
+    <Border x:Name="BloomLayer" CornerRadius="0" IsHitTestVisible="False"/>
 
     <Grid RowSpacing="8" Padding="16,12,16,12">
      <Grid.RowDefinitions>

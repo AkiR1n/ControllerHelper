@@ -28,6 +28,27 @@ internal sealed class GlassBackdrop : IDisposable
     [DllImport("dwmapi.dll")]
     static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
 
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    static extern nint GetWindowLongPtrW(nint hwnd, int index);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    static extern nint SetWindowLongPtrW(nint hwnd, int index, nint value);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool SetWindowPos(nint hwnd, nint insertAfter, int x, int y, int cx, int cy, uint flags);
+
+    const int GwlStyle = -16;
+    const nint WsBorder = 0x00800000;
+    const nint WsDlgFrame = 0x00400000;
+    const nint WsThickFrame = 0x00040000;
+    const nint WsFrameMask = WsBorder | WsDlgFrame | WsThickFrame;
+    const uint SwpNoSize = 0x0001;
+    const uint SwpNoMove = 0x0002;
+    const uint SwpNoZOrder = 0x0004;
+    const uint SwpNoActivate = 0x0010;
+    const uint SwpFrameChanged = 0x0020;
+
     static nint dispatcherQueueController;
 
     static void EnsureDispatcherQueue()
@@ -237,17 +258,42 @@ internal sealed class GlassBackdrop : IDisposable
         return new SolidColorBrush(fill);
     }
 
-    // Native Windows 11 single 1-physical-pixel window surface hairline (replaces bright white outer borders).
+    internal static Thickness WindowBorderThickness(bool highContrast, double scale) =>
+        highContrast ? HairlineThickness(scale) : new Thickness(0);
+
+    internal static Brush? WindowBorderBrush(bool dark, bool highContrast)
+    {
+        if (!highContrast) return null;
+        try { return (Brush)Application.Current.Resources["SystemControlForegroundBaseHighBrush"]; }
+        catch { return WindowHairlineBrush(dark); }
+    }
+
+    internal static CornerRadius WindowCornerRadius(double testingRadius = 8.0) =>
+        App.Testing ? new CornerRadius(testingRadius) : new CornerRadius(0);
+
+    internal static bool IsHighContrast()
+    {
+        try { return new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast; }
+        catch { return false; }
+    }
+
+    // Native Windows 11 single 1-physical-pixel fallback hairline (used only for high-contrast/accessibility).
     internal static Brush WindowHairlineBrush(bool dark) =>
         new SolidColorBrush(dark
-            ? Color.FromArgb(0x22, 255, 255, 255)
-            : Color.FromArgb(0x1A, 0, 0, 0));
+            ? Color.FromArgb(0x18, 255, 255, 255)
+            : Color.FromArgb(0x16, 0, 0, 0));
 
     // Native Windows 11 subtle card border (Fluent 2 CardStrokeColorDefault).
     internal static Brush CardStroke(bool dark) =>
         new SolidColorBrush(dark
             ? Color.FromArgb(0x18, 255, 255, 255)
             : Color.FromArgb(0x12, 0, 0, 0));
+
+    // Ultra-delicate horizontal section separator for frameless acrylic flyout surfaces.
+    internal static Brush SubtleDividerBrush(bool dark) =>
+        new SolidColorBrush(dark
+            ? Color.FromArgb(0x14, 255, 255, 255)
+            : Color.FromArgb(0x14, 0, 0, 0));
 
     internal static Thickness HairlineThickness(double scale)
     {
@@ -286,33 +332,53 @@ internal sealed class GlassBackdrop : IDisposable
         return brush;
     }
 
-    internal static void ApplyChrome(nint hwnd, bool dark, bool highContrast = false, bool round = true)
+    internal static string ApplyChrome(nint hwnd, bool dark, bool highContrast = false, bool round = true)
     {
-        if (hwnd == 0) return;
+        if (hwnd == 0) return "hwnd=0";
+
+        nint styleAfter = 0;
+        try
+        {
+            // WindowsAppSDK 1.6-1.8 OverlappedPresenter.SetBorderAndTitleBar(false, false) can retain
+            // WS_BORDER / WS_DLGFRAME / WS_THICKFRAME on non-resizable windows, producing a white outer rim.
+            nint style = GetWindowLongPtrW(hwnd, GwlStyle);
+            nint cleaned = style & ~WsFrameMask;
+            if (cleaned != style)
+            {
+                SetWindowLongPtrW(hwnd, GwlStyle, cleaned);
+                SetWindowPos(hwnd, 0, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpFrameChanged);
+            }
+            styleAfter = GetWindowLongPtrW(hwnd, GwlStyle);
+        }
+        catch { }
+
+        int hrDark = -1, hrCorner = -1, hrBorder = -1;
         try
         {
             int darkVal = dark ? 1 : 0;
-            _ = DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref darkVal, sizeof(int));
+            hrDark = DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref darkVal, sizeof(int));
         }
         catch { }
 
         try
         {
             int pref = round ? 2 : 1; // DWMWCP_ROUND = 2, DWMWCP_DONOTROUND = 1
-            _ = DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref pref, sizeof(int));
+            hrCorner = DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref pref, sizeof(int));
         }
         catch { }
 
         try
         {
-            // Suppress Windows 11's default bright/accent DWM outer frame on borderless flyouts;
+            // Suppress Windows 11's default bright/accent DWM outer border on borderless acrylic flyouts;
             // restore OS default border under High Contrast for accessibility.
             int border = highContrast ? DwmwaColorDefault : DwmwaColorNone;
-            _ = DwmSetWindowAttribute(hwnd, DwmwaBorderColor, ref border, sizeof(int));
+            hrBorder = DwmSetWindowAttribute(hwnd, DwmwaBorderColor, ref border, sizeof(int));
         }
         catch { }
+
+        return $"style=0x{styleAfter:X} hrDark=0x{hrDark:X} hrCorner=0x{hrCorner:X} hrBorder=0x{hrBorder:X}";
     }
 
     internal static void ApplyWindowCorners(nint hwnd, bool round = true) =>
-        ApplyChrome(hwnd, dark: true, highContrast: false, round: round);
+        _ = ApplyChrome(hwnd, dark: true, highContrast: false, round: round);
 }
