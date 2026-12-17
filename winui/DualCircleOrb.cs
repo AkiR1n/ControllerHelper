@@ -471,6 +471,7 @@ internal sealed class DualCircleOrb : Grid
     PathGeometry outDirectGeo = null!;
     PathGeometry outWaitingGeo = null!;
     PathGeometry? wipeSolidGeo, wipeGlintGeo;
+    PathGeometry? pendingSolidGeo, pendingGlintGeo, pendingEdgeGlowGeo;
     PathGeometry? inContactGeo, inGlintGeo, inGlintPulseGeo, outSolidGlintGeo, outDirectGlintGeo, outSolidPulseGlintGeo, outDirectPulseGlintGeo;
     PathGeometry? batteryTrackGeo, batteryFullValueGeo;
     readonly PathGeometry?[] outGlyphFills = new PathGeometry?[6];
@@ -919,6 +920,13 @@ internal sealed class DualCircleOrb : Grid
             wipeGlintGeo = OrbGeometry.Glint(outPt, orbR - 0.58, 1.25, 48.0);
             wipeBodyPath!.Data = wipeSolidGeo;
             wipeGlintPath!.Data = wipeGlintGeo;
+
+            pendingSolidGeo = OrbGeometry.FullCircle(ox, oy, orbR, filled: true);
+            pendingGlintGeo = OrbGeometry.Glint(outPt, orbR - 0.58, 1.25, 48.0);
+            pendingEdgeGlowGeo = OrbGeometry.FullCircle(ox, oy, orbR, filled: true);
+            pendingBodyPath!.Data = pendingSolidGeo;
+            pendingGlintPath!.Data = pendingGlintGeo;
+            pendingEdgeGlowPath!.Data = pendingEdgeGlowGeo;
 
             double rRx = 0.45 * orbR, rRy = 0.45 * orbR;
             double rCx = ix - 0.62 * orbR, rCy = iy + 0.48 * orbR;
@@ -1445,12 +1453,10 @@ internal sealed class DualCircleOrb : Grid
                 outGlintPath.Fill = ProtocolTheme.CreateGlintBrush(bHi, CompensateRestingAlpha(dark ? (byte)112 : (byte)88));
             }
 
-            // Paint directional progressive overlay disc
+            // Paint directional progressive overlay disc (dedicated PathGeometry instances, never shared with outBodyPath)
             Color fgCol = ProtocolTheme.OutputColor(fgMode, model, false, false);
             Color fgHi = ProtocolTheme.OutputHiColor(fgMode, model, false, false);
-            pendingBodyPath.Data = outSolidGeo;
             pendingBodyPath.Fill = ProtocolTheme.CreateFaceBrush(outPt, orbR, fgCol, false, dark);
-            pendingGlintPath.Data = outSolidGlintGeo;
             pendingGlintPath.Fill = ProtocolTheme.CreateGlintBrush(fgHi, dark ? (byte)112 : (byte)88);
 
             // Show target mode glyph clearly while filling so user immediately sees the chosen target
@@ -1517,7 +1523,6 @@ internal sealed class DualCircleOrb : Grid
                 sheen.GradientStops.Add(new GradientStop { Offset = 0.0, Color = Color.FromArgb(0, hi.R, hi.G, hi.B) });
                 sheen.GradientStops.Add(new GradientStop { Offset = 0.5, Color = ProtocolTheme.WithAlpha(ProtocolTheme.Mix(hi, Color.FromArgb(255, 255, 255, 255), 0.55), dark ? (byte)115 : (byte)85) });
                 sheen.GradientStops.Add(new GradientStop { Offset = 1.0, Color = Color.FromArgb(0, hi.R, hi.G, hi.B) });
-                pendingEdgeGlowPath.Data = outSolidGeo;
                 pendingEdgeGlowPath.Fill = sheen;
                 pendingEdgeGlowPath.Visibility = Visibility.Visible;
             }
