@@ -33,7 +33,7 @@ internal sealed class TrayCoordinator : IDisposable
 {
     internal const int PrimaryWidthDip = 392;
     internal const int PrimaryMinWidthDip = 320;
-    internal const int PrimaryBaseHeightDip = 440;
+    internal const int PrimaryBaseHeightDip = 496;
     internal const int PrimaryMinHeightDip = 320;
     internal const int PrimaryMaxHeightDip = 580;
     internal const int CompanionWidthDip = 448;
@@ -272,7 +272,8 @@ internal sealed class TrayCoordinator : IDisposable
     {
         if (App.Testing)
         {
-            primary.AppWindow.MoveAndResize(new RectInt32(-22000, -22000, primaryWidthDip, primaryHeightDip));
+            double testScale = Math.Max(1.0, GetDpiForWindow(primaryHwnd) / 96.0);
+            primary.AppWindow.MoveAndResize(new RectInt32(-22000, -22000, (int)Math.Ceiling(primaryWidthDip * testScale), (int)Math.Ceiling(primaryHeightDip * testScale)));
             return;
         }
 
@@ -332,7 +333,8 @@ internal sealed class TrayCoordinator : IDisposable
     {
         if (App.Testing)
         {
-            companion.AppWindow.MoveAndResize(new RectInt32(-22500, -22000, CompanionWidthDip, CompanionHeightDip));
+            double testScale = Math.Max(1.0, GetDpiForWindow(companionHwnd) / 96.0);
+            companion.AppWindow.MoveAndResize(new RectInt32(-22500, -22000, (int)Math.Ceiling(CompanionWidthDip * testScale), (int)Math.Ceiling(CompanionHeightDip * testScale)));
             return;
         }
 

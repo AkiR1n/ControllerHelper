@@ -830,13 +830,13 @@ public sealed partial class Dashboard
 
     string FormatManagedState(Status s, string? currentLabel = null)
     {
-        if (!app.Manage) return "当前状态：已关闭（虚拟手柄生效时不会自动隐藏实体手柄）";
+        if (!app.Manage) return "已关闭";
         string cur = currentLabel ?? (app.Paused ? "已暂停" : !s.Connected ? "未连接" : s.Released ? "原生直连" :
             s.Mode == OutputMode.Direct ? "转换未就绪" : s.Note);
         return !s.Connected ? "等待连接"
-            : s.Released ? "已释放 · " + cur
-            : s.Mode == OutputMode.Keyboard ? "键盘模式 · 不隐藏实体手柄"
-            : s.Managed ? "已隐藏实体手柄 · " + s.Mode
+            : s.Released ? "已释放（" + cur + "）"
+            : s.Mode == OutputMode.Keyboard ? "键盘模式（无需隐藏）"
+            : s.Managed ? "已隐藏实体手柄"
             : s.Raw == null ? s.Note
             : s.Warning == "" ? "正在隐藏…"
             : "未隐藏 · " + s.Warning;
@@ -858,7 +858,7 @@ public sealed partial class Dashboard
         Page.Children.Add(detailText);
         Page.Children.Add(actionRow);
         Page.Children.Add(feedbackText);
-        Hint(Page, "使用微软签名 HIDUSBF NoPatch（免关内存完整性），仅作用于标准 DualSense USB，异常自动回滚。");
+        Hint(Page, "免关内存完整性（HIDUSBF NoPatch），也可在主面板直接点击 USB 频率切换。");
 
         OverclockHealth? latest = null;
         async Task RefreshOc()
@@ -967,14 +967,13 @@ public sealed partial class Dashboard
 
         AddOverclockSection();
 
-        Header(Page, "全局接管（HidHide）");
+        Header(Page, "隐藏实体手柄（HidHide）");
         managedState = new() { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, Text = FormatManagedState(cur) };
         Page.Children.Add(managedState);
-        Hint(Page, "虚拟输出时隐藏实体手柄，避免游戏双输入。直连与退出自动恢复。");
         var hidBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var toggleHid = new Button { Content = app.Manage ? "关闭接管" : "开启接管", Style = (Style)Application.Current.Resources[app.Manage ? "DefaultButtonStyle" : "AccentButtonStyle"] };
+        var toggleHid = new Button { Content = app.Manage ? "关闭隐藏" : "开启隐藏", Style = (Style)Application.Current.Resources[app.Manage ? "DefaultButtonStyle" : "AccentButtonStyle"] };
         toggleHid.Click += async (_, _) => await ToggleHidHideAsync();
-        var openHid = new Button { Content = "配置 / 下载 ↗" };
+        var openHid = new Button { Content = "打开 HidHide ↗" };
         openHid.Click += (_, _) =>
         {
             if (App.Testing) return;
@@ -984,17 +983,16 @@ public sealed partial class Dashboard
         hidBtns.Children.Add(toggleHid);
         hidBtns.Children.Add(openHid);
         Page.Children.Add(hidBtns);
+        Hint(Page, "虚拟输出时隐藏实体手柄防双输入；直连或退出自动恢复。");
 
-        Header(Page, "虚拟 DS5（Edge 兼容）");
-        Hint(Page, "DualSense Edge 需虚拟为标准 DS5 兼容旧游戏时安装 HIDMaestro。");
-        ButtonRow(Page, "安装 HIDMaestro 驱动…", async () =>
+        var advPanel = new StackPanel { Spacing = 8 };
+        ButtonRow(advPanel, "安装虚拟 DS5 驱动（HIDMaestro）…", async () =>
         {
             if (App.Testing) return;
             if (!await Confirm("安装驱动", "将请求管理员权限安装 HIDMaestro 虚拟手柄驱动？")) return;
             using var setup = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--install-sony") { UseShellExecute = true, Verb = "runas" });
         });
-
-        var advPanel = new StackPanel { Spacing = 8 };
+        Hint(advPanel, "仅 DualSense Edge 需虚拟为标准 DS5 时使用。");
         if (!app.Manage)
             Toggle(advPanel, "虚拟输出时尝试独占实体手柄", p.Exclusive, v => { p.Exclusive = v; app.RefreshInfo(); }, 220);
         advPanel.Children.Add(diag);
@@ -1006,7 +1004,7 @@ public sealed partial class Dashboard
         });
         Page.Children.Add(new Expander
         {
-            Header = "诊断信息与日志目录",
+            Header = "高级驱动与诊断",
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Content = advPanel

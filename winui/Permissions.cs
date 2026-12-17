@@ -110,23 +110,28 @@ public sealed partial class Dashboard
     void PermissionPage(){
         bool elevated=VirtualSense.Elevated;
         Header(Page,"运行权限");
-        var row=new StackPanel{Orientation=Orientation.Horizontal,Spacing=10,Margin=new(0,5,0,5)};
-        row.Children.Add(new FontIcon{Glyph="\uEA18",FontSize=21});
-        row.Children.Add(new TextBlock{Text=elevated?"已使用管理员权限运行":"正在使用标准权限",VerticalAlignment=VerticalAlignment.Center});
-        Page.Children.Add(row);
-        Hint(Page,"虚拟 DS5（HIDMaestro）与 DualSense USB 1000Hz 超频需要管理员权限。");
-        var once=new Button{Content=elevated?"已获得管理员权限":"申请管理员权限并重启",IsEnabled=!elevated};
-        Page.Children.Add(once);
-        var note=new TextBlock{TextWrapping=TextWrapping.Wrap,Opacity=.76,FontSize=13,
-            Text="确认后会保存方案并重启，手柄连接会短暂中断。"};
+        var statusRow=new Grid{ColumnSpacing=8,MinHeight=30};
+        statusRow.ColumnDefinitions.Add(new());
+        statusRow.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        var label=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8,VerticalAlignment=VerticalAlignment.Center};
+        label.Children.Add(new FontIcon{Glyph="\uEA18",FontSize=15,VerticalAlignment=VerticalAlignment.Center});
+        label.Children.Add(new TextBlock{Text=elevated?"当前：管理员权限":"当前：标准权限",VerticalAlignment=VerticalAlignment.Center});
+        statusRow.Children.Add(label);
+        var note=new TextBlock{TextWrapping=TextWrapping.Wrap,Opacity=.76,FontSize=12,Visibility=Visibility.Collapsed};
+        if(!elevated){
+            var once=new Button{Content="以管理员重启",Height=30,Padding=new(10,0,10,0),FontSize=12};
+            once.Click+=(_,_)=>{
+                if(app.Busy)return;
+                app.Busy=true;
+                try{if(!app.RequestAdmin(settings:true)){note.Text="本次未提权，当前连接保持不变。";note.Visibility=Visibility.Visible;}}
+                finally{app.Busy=false;}
+            };
+            Grid.SetColumn(once,1);
+            statusRow.Children.Add(once);
+        }
+        Page.Children.Add(statusRow);
         Page.Children.Add(note);
-        once.Click+=(_,_)=>{
-            if(app.Busy)return;
-            app.Busy=true;
-            try{if(!app.RequestAdmin(settings:true))note.Text="本次未提升权限，当前连接保持不变。";}
-            finally{app.Busy=false;}
-        };
-        AdminToggle=GeneralSwitch("每次启动申请管理员权限",app.AlwaysAdmin==true,app.SetPermission);
-        Hint(Page,"下次启动生效。取消授权后会以普通权限运行。");
+        AdminToggle=GeneralSwitch("每次启动以管理员运行",app.AlwaysAdmin==true,app.SetPermission);
+        Hint(Page,"仅虚拟 DS5 与 USB 1000Hz 超频需要管理员权限。");
     }
 }

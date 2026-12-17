@@ -56,7 +56,7 @@ internal static class Components
         return h.DriverIsNoPatch?"已安装 · NoPatch":"已安装 · 非 NoPatch";
     }
     internal static readonly (string Name,string Feature)[] Names=[
-        ("ViGEmBus","Xbox / DS4"),("HidHide","隐藏实体手柄"),("HIDUSBF","USB 1000Hz"),("HIDMaestro","虚拟 DS5（可选）"),
+        ("ViGEmBus","Xbox / DS4"),("HidHide","隐藏实体手柄"),("HIDUSBF","USB 1000Hz"),("HIDMaestro","虚拟 DS5"),
         ("HIDMaestro.Core","虚拟手柄组件"),("ViGEm Client","Xbox / DS4 组件"),
         ("HidSharp","手柄读取"),("NAudio","音频控制"),(".NET","运行时"),("WinUI 3","界面运行库")];
     internal static string[] Read(bool forceSony=false){
@@ -92,7 +92,7 @@ public sealed partial class Dashboard
         refresh.Click+=(_,_)=>RefreshComponents(true);
         title.Children.Add(refresh);Page.Children.Add(title);
         var panel=new Grid{RowSpacing=6,ColumnSpacing=8};
-        panel.ColumnDefinitions.Add(new(){Width=new(112)});
+        panel.ColumnDefinitions.Add(new(){Width=new(96)});
         panel.ColumnDefinitions.Add(new());
         panel.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
         componentRows=new TextBlock[Components.Names.Length];
@@ -120,7 +120,7 @@ public sealed partial class Dashboard
             Cell(componentRows[i]=new(){Text="—",FontSize=12,HorizontalAlignment=HorizontalAlignment.Right},2);
         }
         Page.Children.Add(new Expander{
-            Header=VirtualSense.Elevated?"组件版本 · 管理员权限":"组件版本 · 标准权限",
+            Header="运行库版本",
             HorizontalAlignment=HorizontalAlignment.Stretch,
             HorizontalContentAlignment=HorizontalAlignment.Stretch,
             Content=libPanel

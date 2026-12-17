@@ -120,12 +120,12 @@ public sealed partial class Dashboard
         var look=app.Look;
         var panel=new Grid{ColumnSpacing=8};
         panel.ColumnDefinitions.Add(new());panel.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
-        var choice=new PageComboBox{ItemsSource=new[]{"Windows 主题色","桌面壁纸取色","软件背景图取色","自选颜色"},SelectedIndex=look.Palette,HorizontalAlignment=HorizontalAlignment.Stretch};
+        var choice=new PageComboBox{ItemsSource=new[]{"跟随系统","桌面壁纸","背景图取色","自选颜色"},SelectedIndex=look.Palette,HorizontalAlignment=HorizontalAlignment.Stretch};
         swatch=new Border{Width=28,Height=18,CornerRadius=new(4),Background=new SolidColorBrush(app.Accent)};
         var custom=new Button{Content=swatch};
         ToolTipService.SetToolTip(custom,"选择自定义主题色");
         Grid.SetColumn(custom,1);panel.Children.Add(choice);panel.Children.Add(custom);
-        Row(target,"交互主题色",128,panel);
+        Row(target,"主题色",108,panel);
         choice.SelectionChanged+=async (_,_)=>{
             if(choice.SelectedIndex<0)return;
             look.Palette=choice.SelectedIndex;app.ApplyAppearance();await app.RefreshPalette();
@@ -137,6 +137,5 @@ public sealed partial class Dashboard
             var c=picker.Color;look.Custom=(uint)(c.R<<16|c.G<<8|c.B);
             look.Palette=3;choice.SelectedIndex=3;app.ApplyAppearance();
         });
-        Hint(target,"交互主题色仅用于滑块与选中焦点，不改变双圆协议语义色。");
     }
 }

@@ -59,13 +59,11 @@ public sealed partial class Dashboard
     void SupportPage(){
         ThemePage();
         UpdateControls();
-        var feedback=SupportGroup("GitHub 反馈","\uE8F2");
+        var feedback=SupportGroup("反馈与调试","\uE8F2");
         var copy=new Button{Content="复制环境信息",Style=(Style)Application.Current.Resources["AccentButtonStyle"]};
-        var copied=new TextBlock{VerticalAlignment=VerticalAlignment.Center,Opacity=.8};
-        Hint(feedback,"提交问题时，请粘贴环境信息并说明复现步骤。环境信息不含应用名、路径和操作记录。");
+        var copied=new TextBlock{VerticalAlignment=VerticalAlignment.Center,FontSize=12,Opacity=.8,Visibility=Visibility.Collapsed};
         feedback.Children.Add(new StackPanel{Orientation=Orientation.Horizontal,Spacing=8,Children={
             copy,ProjectLink("提交问题",NewIssue),ProjectLink("项目主页",Repository)}});
-        copied.Visibility=Visibility.Collapsed;
         feedback.Children.Add(copied);
         copy.Click+=async (_,_)=>await Guard(async ()=>{
             copy.IsEnabled=false;
@@ -77,26 +75,24 @@ public sealed partial class Dashboard
                 data.SetText(summary);
                 Clipboard.SetContent(data);
                 Clipboard.Flush();
-                copied.Text="已复制，可粘贴到 Issue";
+                copied.Text="已复制，不含路径与按键记录";
             }catch{copied.Text="无法复制，请重试。";}
             finally{copy.IsEnabled=true;}
         });
-        var bundle=SupportGroup("导出调试包","\uE8B7");
-        Hint(bundle,"ZIP 包含环境、设备和驱动信息、运行状态、全部方案设置，以及程序和安装日志。");
-        var events=new CheckBox{Content="附带手柄操作和映射输出",IsChecked=true,HorizontalAlignment=HorizontalAlignment.Left};
-        var original=new CheckBox{Content="保留日志原文（含个人信息）",HorizontalAlignment=HorizontalAlignment.Left};
+
+        var bundle=new StackPanel{Spacing=6};
+        var events=new CheckBox{Content="附带手柄按键记录",IsChecked=true,HorizontalAlignment=HorizontalAlignment.Left};
+        var original=new CheckBox{Content="保留日志原文（含路径与设备标识）",HorizontalAlignment=HorizontalAlignment.Left};
         bundle.Children.Add(events);
-        bundle.Children.Add(new TextBlock{Margin=new(28,-6,0,0),FontSize=12,Opacity=.75,TextWrapping=TextWrapping.Wrap,
-            Text="最多 10,000 条，含精确时间与映射的键盘按键。清空日志或收起所有面板后删除。"});
         bundle.Children.Add(original);
-        var note=new TextBlock{Margin=new(28,-6,0,2),TextWrapping=TextWrapping.Wrap,FontSize=12,Opacity=.8};
+        var note=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=12,Opacity=.76};
         void Privacy()=>note.Text=original.IsChecked==true?
-            "原文可能包含用户名、文件路径和设备标识。请勿直接上传到公开 Issue。":
-            "默认遮盖日志中的常见路径和设备标识。文件只保存在本机，请检查后再分享。";
+            "原文含用户名与路径，请勿直接发到公开页面。":
+            "默认遮盖常见路径与设备标识，仅保存到本机。";
         Privacy();original.Click+=(_,_)=>Privacy();
         bundle.Children.Add(note);
-        var export=DebugExport=new Button{Content="选择文件夹并导出…"};
-        var result=new TextBlock{TextWrapping=TextWrapping.Wrap,IsTextSelectionEnabled=true,Visibility=Visibility.Collapsed};
+        var export=DebugExport=new Button{Content="导出调试包（ZIP）…"};
+        var result=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=12,IsTextSelectionEnabled=true,Visibility=Visibility.Collapsed};
         export.Click+=async (_,_)=>await Guard(async ()=>{
             export.IsEnabled=events.IsEnabled=original.IsEnabled=false;
             result.Visibility=Visibility.Collapsed;result.Text="";
@@ -109,5 +105,11 @@ public sealed partial class Dashboard
             finally{result.Visibility=result.Text.Length==0?Visibility.Collapsed:Visibility.Visible;export.IsEnabled=events.IsEnabled=original.IsEnabled=true;}
         });
         bundle.Children.Add(export);bundle.Children.Add(result);
+        feedback.Children.Add(new Expander{
+            Header="导出调试包",
+            HorizontalAlignment=HorizontalAlignment.Stretch,
+            HorizontalContentAlignment=HorizontalAlignment.Stretch,
+            Content=bundle
+        });
     }
 }

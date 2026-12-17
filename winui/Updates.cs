@@ -266,7 +266,7 @@ public sealed partial class Dashboard
         updateText.Text=app.UpdateStatus;
     }
     void AddChannelSelector(Panel host,int expectedTab,int labelWidth,bool alignRight,Action? onChanged=null){
-        var channel=UpdateChannel=new PageComboBox{ItemsSource=new[]{"正式版","预览版（含正式版）"},SelectedIndex=app.Updates.Preview?1:0,MinWidth=175,
+        var channel=UpdateChannel=new PageComboBox{ItemsSource=new[]{"正式版","预览版"},SelectedIndex=app.Updates.Preview?1:0,MinWidth=132,
             HorizontalAlignment=alignRight?HorizontalAlignment.Right:HorizontalAlignment.Left};
         Row(host,"更新渠道",labelWidth,channel);
         var feedback=new TextBlock{TextWrapping=TextWrapping.Wrap,Opacity=.8,Visibility=Visibility.Collapsed};
@@ -284,7 +284,7 @@ public sealed partial class Dashboard
         };
     }
     void UpdateControls(){
-        var group=SupportGroup("版本与更新   ·   "+DebugReport.Version,"\uE895");
+        var group=SupportGroup("更新 · "+DebugReport.Version,"\uE895");
         CheckUpdate=new Button{Content="检查更新"};
         InstallUpdate=new Button{Content="更新并重启"};
         CheckUpdate.Click+=async (_,_)=>await app.RunUpdate(false);
@@ -292,14 +292,14 @@ public sealed partial class Dashboard
             if(App.Testing || await app.ConfirmAsync(XamlRoot,RequestedTheme,"更新并重启","安装时会短暂断开手柄并重启到托盘，确定现在更新？"))
                 await app.RunUpdate(true);
         };
-        updateText=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=13,Opacity=.8};
+        updateText=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=12.5,Opacity=.76};
         group.Children.Add(updateText);
         group.Children.Add(new StackPanel{Orientation=Orientation.Horizontal,Spacing=8,Children={
             CheckUpdate,InstallUpdate,ProjectLink("发布记录",Release.Latest)}});
-        GeneralSwitch("启动时检查更新",app.Updates.Startup,v=>app.SetUpdates(app.Updates with{Startup=v}),group,140);
-        AutoUpdate=GeneralSwitch("自动更新",app.Automatic,v=>app.SetUpdates(app.Updates with{Automatic=v}),group,140);
-        AddChannelSelector(group,6,140,true,RefreshUpdate);
-        Hint(group,"从 GitHub 获取安装包。自动更新每 12 小时检查一次，收起面板且处于直连或暂停、没有应用方案生效时安装。");
+        GeneralSwitch("启动时检查",app.Updates.Startup,v=>app.SetUpdates(app.Updates with{Startup=v}),group,120);
+        AutoUpdate=GeneralSwitch("空闲自动更新",app.Automatic,v=>app.SetUpdates(app.Updates with{Automatic=v}),group,120);
+        AddChannelSelector(group,6,120,true,RefreshUpdate);
+        Hint(group,"收起面板且直连或暂停时自动安装。");
         RefreshUpdate();
     }
 }

@@ -210,23 +210,23 @@ public sealed partial class Dashboard
     internal static readonly string[] PictureTypes=[".jpg",".jpeg",".png",".bmp",".webp"];
     void ThemePage(){
         var look=app.Look;
-        var card=SupportGroup("外观与高透玻璃","\uE790");
-        var mode=new PageComboBox{ItemsSource=new[]{"浅色","深色","跟随 Windows"},SelectedIndex=look.FollowSystem?2:RequestedTheme==ElementTheme.Dark?1:0,HorizontalAlignment=HorizontalAlignment.Stretch};
+        var card=SupportGroup("外观","\uE790");
+        var mode=new PageComboBox{ItemsSource=new[]{"浅色","深色","跟随系统"},SelectedIndex=look.FollowSystem?2:RequestedTheme==ElementTheme.Dark?1:0,HorizontalAlignment=HorizontalAlignment.Stretch};
         mode.SelectionChanged+=async (_,_)=>{
             if(mode.SelectedIndex<0)return;
             look.FollowSystem=mode.SelectedIndex==2;app.ApplyAppearance();
             await app.SwitchTheme(look.FollowSystem?app.SystemDark:mode.SelectedIndex==1);
         };
-        Row(card,"明暗模式",128,mode);
+        Row(card,"明暗模式",108,mode);
 
-        var glass=new PageComboBox{ItemsSource=new[]{"极透玻璃（Ultra Acrylic）","高透玻璃（推荐）","高对比实底"},
+        var glass=new PageComboBox{ItemsSource=new[]{"极透","高透（推荐）","实底"},
             SelectedIndex=(int)look.Glass,HorizontalAlignment=HorizontalAlignment.Stretch};
         glass.SelectionChanged+=(_,_)=>{
             if(glass.SelectedIndex<0)return;
             look.Glass=(GlassLevel)glass.SelectedIndex;
             app.ApplyAppearance();
         };
-        Row(card,"亚克力透度",128,glass);
+        Row(card,"玻璃透度",108,glass);
 
         PaletteControls(card);
 
@@ -234,7 +234,7 @@ public sealed partial class Dashboard
         var names=Fonts.Value;
         var font=new PageComboBox{ItemsSource=names,SelectedIndex=Math.Max(0,Array.IndexOf(names,look.Font)),HorizontalAlignment=HorizontalAlignment.Stretch};
         font.SelectionChanged+=(_,_)=>{look.Font=font.SelectedIndex<=0?"":names[font.SelectedIndex];app.ApplyAppearance();};
-        Row(advancedContent,"界面字体",128,font);
+        Row(advancedContent,"字体",108,font);
 
         var buttons=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};
         var choose=new Button{Content="选择背景图…"};
@@ -245,21 +245,22 @@ public sealed partial class Dashboard
         });
         remove.Click+=async (_,_)=>await app.LoadPicture("");
         buttons.Children.Add(choose);buttons.Children.Add(remove);
-        Row(advancedContent,"自定义背景图",128,buttons);
-        Hint(advancedContent,app.PictureError!=""?app.PictureError:look.Picture==""?"留空时使用 Windows 11 原生实时高透亚克力。":Path.GetFileName(look.Picture));
+        Row(advancedContent,"背景图",108,buttons);
+        if(app.PictureError!="" || look.Picture!="")
+            Hint(advancedContent,app.PictureError!=""?app.PictureError:Path.GetFileName(look.Picture));
         PageSlider Range(string label,int current,Action<int> change){
             var slider=new PageSlider{Maximum=100,StepFrequency=1,Value=current};
-            var row=Row(advancedContent,label,128,slider);
+            var row=Row(advancedContent,label,108,slider);
             var number=new TextBlock{Text=current+"%",VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Right};
             row.ColumnDefinitions.Add(new(){Width=new(48)});Grid.SetColumn(number,2);row.Children.Add(number);
             slider.ValueChanged+=(_,e)=>{int n=(int)e.NewValue;number.Text=n+"%";change(n);app.ApplyAppearance();};
             return slider;
         }
         if(look.Picture!=""){
-            Range("界面透明度",look.Transparency,n=>look.Transparency=n);
+            Range("透明度",look.Transparency,n=>look.Transparency=n);
             Range("磨砂强度",look.Frost,n=>{look.Frost=n;_=app.BlurPicture(true);});
             var dim=new ToggleSwitch{OnContent="",OffContent="",MinWidth=0,Width=40,IsOn=look.AutoDim,HorizontalAlignment=HorizontalAlignment.Right};
-            SwitchRow(advancedContent,"深色模式自动压暗背景",dim);
+            SwitchRow(advancedContent,"深色压暗背景",dim);
             var amount=Range("压暗强度",look.Dim,n=>look.Dim=n);
             amount.IsEnabled=look.AutoDim;
             dim.Toggled+=(_,_)=>{amount.IsEnabled=look.AutoDim=dim.IsOn;app.ApplyAppearance();};
@@ -271,7 +272,7 @@ public sealed partial class Dashboard
         advancedContent.Children.Add(reset);
 
         var expander=new Expander{
-            Header="高级背景与字体自定义",
+            Header="背景图与字体",
             HorizontalAlignment=HorizontalAlignment.Stretch,
             HorizontalContentAlignment=HorizontalAlignment.Stretch,
             IsExpanded=look.Picture!="",

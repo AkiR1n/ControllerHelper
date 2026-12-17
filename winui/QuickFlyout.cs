@@ -65,13 +65,15 @@ internal sealed class QuickFlyout : UserControl
     readonly TextBlock previewStatusText;
     readonly Button inlinePreviewBtn;
 
-    // Frameless Telemetry Strip (USB Hz + Inline 1000Hz Overclock + Virtual-only HidHide)
+    // Frameless Telemetry Strip (Unified USB Hz + 1000Hz Overclock Toggle + Virtual-only HidHide)
     readonly Grid telemetryRow;
     readonly ColumnDefinition telemetryShieldCol;
+    readonly Grid hwContainer;
+    readonly Button hwRateBtn;
     readonly Border hwDot;
+    readonly FontIcon hwOcActiveIcon;
     readonly TextBlock hwText;
-    readonly Button ocInlineBtn;
-    readonly StackPanel hwGroup;
+    readonly FontIcon hwOcHintIcon;
     readonly Button shieldPill;
     readonly FontIcon shieldGlyph;
     readonly TextBlock shieldText;
@@ -336,7 +338,7 @@ internal sealed class QuickFlyout : UserControl
 
         heroCanvasRow = new Grid
         {
-            Height = 152,
+            Height = 146,
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
         };
         heroCanvasRow.Children.Add(Orb);
@@ -388,7 +390,7 @@ internal sealed class QuickFlyout : UserControl
 
         readoutBlock = new StackPanel { Spacing = 3, Children = { readoutLine, previewStatusLine } };
 
-        // ---- Frameless USB Hz + Inline 1000Hz Overclock + Virtual-only HidHide Strip ----
+        // ---- Frameless Unified USB Hz + 1000Hz Overclock + Virtual-only HidHide Strip ----
         hwDot = new Border
         {
             Width = 6,
@@ -397,36 +399,57 @@ internal sealed class QuickFlyout : UserControl
             VerticalAlignment = VerticalAlignment.Center,
             Opacity = 0.85
         };
+        hwOcActiveIcon = new FontIcon
+        {
+            Glyph = "\uE945",
+            FontFamily = IconFont,
+            FontSize = 11.5,
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed
+        };
         hwText = new TextBlock
         {
             Text = "扫描 USB / 蓝牙…",
             FontSize = 12,
-            Opacity = 0.78,
+            Opacity = 0.82,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
-        ocInlineBtn = new Button
+        hwOcHintIcon = new FontIcon
         {
-            Content = "超频 1000Hz",
-            Padding = new Thickness(6, 2, 6, 2),
-            MinHeight = 22,
-            FontSize = 11.5,
-            CornerRadius = new CornerRadius(4),
-            Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
+            Glyph = "\uE945",
+            FontFamily = IconFont,
+            FontSize = 10.5,
+            Opacity = 0.62,
             VerticalAlignment = VerticalAlignment.Center,
             Visibility = Visibility.Collapsed
         };
-        AutomationProperties.SetName(ocInlineBtn, "USB 1000Hz 超频状态与快捷切换");
-        ToolTipService.SetToolTip(ocInlineBtn, "点击快速切换标准 DualSense USB 1000Hz 超频（免关内存完整性）");
-        ocInlineBtn.Click += async (_, _) => await OnInlineOverclockClickedAsync();
-
-        hwGroup = new StackPanel
+        hwRateBtn = new Button
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
+            Padding = new Thickness(7, 2, 7, 2),
+            MinHeight = 26,
+            CornerRadius = new CornerRadius(4),
+            Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { hwDot, hwText, ocInlineBtn }
+            IsHitTestVisible = false,
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 5,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { hwDot, hwOcActiveIcon, hwText, hwOcHintIcon }
+            }
+        };
+        AutomationProperties.SetName(hwRateBtn, "USB 回报率与 1000Hz 超频切换");
+        hwRateBtn.Click += async (_, _) => await OnInlineOverclockClickedAsync();
+
+        hwContainer = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            Children = { hwRateBtn }
         };
 
         shieldGlyph = new FontIcon { Glyph = "\uEA18", FontFamily = IconFont, FontSize = 11.5 };
@@ -449,7 +472,7 @@ internal sealed class QuickFlyout : UserControl
         telemetryRow.ColumnDefinitions.Add(new ColumnDefinition());
         telemetryShieldCol = new ColumnDefinition { Width = GridLength.Auto };
         telemetryRow.ColumnDefinitions.Add(telemetryShieldCol);
-        telemetryRow.Children.Add(hwGroup);
+        telemetryRow.Children.Add(hwContainer);
         Grid.SetColumn(shieldPill, 1);
         telemetryRow.Children.Add(shieldPill);
 
@@ -566,7 +589,7 @@ internal sealed class QuickFlyout : UserControl
 
         virtualSection = new StackPanel
         {
-            Spacing = 7,
+            Spacing = 6,
             Padding = new Thickness(2, 2, 2, 2),
             Children = { vRow1, vRow2, vRow3, vRow4 }
         };
@@ -698,20 +721,20 @@ internal sealed class QuickFlyout : UserControl
         dRow2.Children.Add(directSpeakerVal);
         dRow2.Children.Add(directFollowToggle);
 
-        directUsbPanel = new StackPanel { Spacing = 6, Children = { dRow1, dRow2 } };
+        directUsbPanel = new StackPanel { Spacing = 11, Children = { dRow1, dRow2 } };
         directBtOnlyText = new TextBlock
         {
             Text = "使用 USB 连接可调节手柄声音与原生振动",
             FontSize = 12,
             Opacity = 0.72,
             HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 4, 0, 4),
+            Margin = new Thickness(0, 6, 0, 6),
             Visibility = Visibility.Collapsed
         };
 
         directSection = new StackPanel
         {
-            Spacing = 6,
+            Spacing = 8,
             Padding = new Thickness(2, 2, 2, 2),
             Visibility = Visibility.Collapsed,
             Children = { directUsbPanel, directBtOnlyText }
@@ -759,7 +782,7 @@ internal sealed class QuickFlyout : UserControl
 
         keyboardSection = new StackPanel
         {
-            Spacing = 7,
+            Spacing = 11,
             Padding = new Thickness(2, 2, 2, 2),
             Visibility = Visibility.Collapsed,
             Children = { kRow1, kRow2 }
@@ -815,15 +838,26 @@ internal sealed class QuickFlyout : UserControl
             Children = { radialBtn, reconnectBtn, logBtn, SettingsBtn, quitBtn }
         });
 
-        var middleStack = new StackPanel
+        // Fixed top hero section keeps the DualCircleOrb at an invariant Y-offset across all modes
+        // so switching modes NEVER shifts the window or teleports the Output Orb away from the mouse.
+        var topHeroStack = new StackPanel
         {
-            Spacing = 7,
+            Spacing = 6,
             Children =
             {
                 heroCanvasRow,
                 readoutBlock,
                 telemetryRow,
-                sectionDivider,
+                sectionDivider
+            }
+        };
+
+        var modeSlotStack = new StackPanel
+        {
+            Spacing = 7,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
                 Notice,
                 virtualSection,
                 directSection,
@@ -834,20 +868,24 @@ internal sealed class QuickFlyout : UserControl
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollMode = ScrollMode.Disabled,
-            Content = middleStack
+            VerticalContentAlignment = VerticalAlignment.Stretch,
+            Content = modeSlotStack
         };
 
         frameLayout = new Grid { RowSpacing = 5, Padding = new Thickness(16, 10, 16, 8) };
+        frameLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         frameLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         frameLayout.RowDefinitions.Add(new RowDefinition());
         frameLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         frameLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         frameLayout.Children.Add(dragHeader);
-        Grid.SetRow(scroller, 1);
+        Grid.SetRow(topHeroStack, 1);
+        frameLayout.Children.Add(topHeroStack);
+        Grid.SetRow(scroller, 2);
         frameLayout.Children.Add(scroller);
-        Grid.SetRow(footerDivider, 2);
+        Grid.SetRow(footerDivider, 3);
         frameLayout.Children.Add(footerDivider);
-        Grid.SetRow(footer, 3);
+        Grid.SetRow(footer, 4);
         frameLayout.Children.Add(footer);
 
         rootGrid = new Grid { Children = { bloomLayer, frameLayout } };
@@ -1380,7 +1418,8 @@ internal sealed class QuickFlyout : UserControl
             return;
 
         ocToggleBusy = true;
-        ocInlineBtn.IsEnabled = false;
+        hwRateBtn.IsEnabled = false;
+        hwText.Text = "USB · 切换中…";
         try
         {
             string msg = await Task.Run(() => turningOn
@@ -1397,7 +1436,8 @@ internal sealed class QuickFlyout : UserControl
         finally
         {
             ocToggleBusy = false;
-            ocInlineBtn.IsEnabled = true;
+            hwRateBtn.IsEnabled = true;
+            Render(app.CurrentStatusSnapshot, app.CurrentWarningText);
         }
     }
 
@@ -1597,14 +1637,11 @@ internal sealed class QuickFlyout : UserControl
     void UpdateWindowTargetSize()
     {
         if (app.Coordinator == null) return;
-        int baseH = CommittedMode switch
-        {
-            OutputMode.Direct => directBtOnlyText.Visibility == Visibility.Visible ? 368 : 414,
-            OutputMode.Keyboard => 408,
-            _ => 506
-        };
+        // Keep a single consistent height across Xbox / Direct / Keyboard / DS4 / DS5 so mode switches
+        // NEVER move the window or teleport the Output Orb out from under a stationary mouse cursor.
+        int baseH = TrayCoordinator.PrimaryBaseHeightDip;
         if (previewStatusLine.Visibility == Visibility.Visible) baseH += 22;
-        if (Notice.Visibility == Visibility.Visible) baseH += 46;
+        if (Notice.Visibility == Visibility.Visible) baseH += 44;
         app.Coordinator.SetPrimarySize(TrayCoordinator.PrimaryWidthDip, baseH);
     }
 
@@ -1739,12 +1776,14 @@ internal sealed class QuickFlyout : UserControl
             }
         }
 
-        // ---- Frameless USB Hz + Inline 1000Hz Overclock Telemetry ----
+        // ---- Unified Frameless USB Hz + 1000Hz Overclock Telemetry ----
         bool isBt = s.Raw is Frame rf ? rf.BT : s.ProbedBluetooth;
         bool isEdge = ProtocolTheme.IsEdge(model);
         string linkLabel = isBt ? "蓝牙" : "USB";
         string rateText;
-        if (paused)
+        if (ocToggleBusy)
+            rateText = "USB · 切换中…";
+        else if (paused)
             rateText = "已暂停";
         else if (!connected)
             rateText = "扫描 USB / 蓝牙…";
@@ -1760,23 +1799,45 @@ internal sealed class QuickFlyout : UserControl
         else
             rateText = $"{linkLabel} · 连接中";
 
-        hwDot.Background = new SolidColorBrush(paused || !connected
-            ? ProtocolTheme.MutedGray
-            : ProtocolTheme.InputColor(model, false, false));
         hwText.Text = rateText;
         string batTip = bat >= 0 ? $" · 电量 {bat}%{(chg ? "（充电中）" : "")}" : "";
-        ToolTipService.SetToolTip(hwText, connected ? $"{model} · {rateText}{batTip}" : null);
 
-        // Inline 1000Hz overclock affordance for standard DualSense over USB
-        bool showInlineOc = !paused && connected && !isBt && !isEdge;
-        if (showInlineOc)
+        // Standard DualSense over USB: fuse 1000Hz overclock toggle directly into the USB Hz readout!
+        bool canInlineOc = !paused && connected && !isBt && !isEdge;
+        if (canInlineOc)
         {
             bool ocOn = lastOc?.FilterEnabled == true || s.Rate >= 700;
-            ocInlineBtn.Visibility = Visibility.Visible;
-            ocInlineBtn.Content = ocOn ? "1000Hz 已开" : "超频 1000Hz";
-            ocInlineBtn.Foreground = new SolidColorBrush(ocOn
+            hwRateBtn.IsHitTestVisible = true;
+            hwRateBtn.IsEnabled = !ocToggleBusy;
+            hwDot.Visibility = ocOn ? Visibility.Collapsed : Visibility.Visible;
+            hwDot.Background = new SolidColorBrush(ProtocolTheme.InputColor(model, false, false));
+            hwOcActiveIcon.Visibility = ocOn ? Visibility.Visible : Visibility.Collapsed;
+            hwOcHintIcon.Visibility = ocOn ? Visibility.Collapsed : Visibility.Visible;
+
+            var accentBrush = new SolidColorBrush(ocOn
                 ? (dark ? ProtocolTheme.XInputHi : ProtocolTheme.XInputDarkText)
                 : (dark ? ProtocolTheme.DS5Hi : ProtocolTheme.DS5DarkText));
+            hwOcActiveIcon.Foreground = accentBrush;
+            hwOcHintIcon.Foreground = accentBrush;
+            if (ocOn)
+            {
+                hwText.Foreground = accentBrush;
+                hwText.Opacity = 0.94;
+                hwText.FontWeight = FontWeights.SemiBold;
+            }
+            else
+            {
+                hwText.ClearValue(TextBlock.ForegroundProperty);
+                hwText.Opacity = 0.84;
+                hwText.FontWeight = FontWeights.Normal;
+            }
+
+            string ocTip = ocOn
+                ? $"已开启 USB 1000Hz 超频 · 点击恢复默认 250Hz{batTip}"
+                : $"当前 {rateText} · 点击开启 1000Hz 超频（免关内存完整性）{batTip}";
+            ToolTipService.SetToolTip(hwRateBtn, ocTip);
+            ToolTipService.SetToolTip(hwContainer, null);
+
             if (!App.Testing && Environment.TickCount64 >= nextOcCheckTick)
             {
                 nextOcCheckTick = Environment.TickCount64 + 12000;
@@ -1785,7 +1846,21 @@ internal sealed class QuickFlyout : UserControl
         }
         else
         {
-            ocInlineBtn.Visibility = Visibility.Collapsed;
+            hwRateBtn.IsHitTestVisible = false;
+            hwRateBtn.IsEnabled = true;
+            hwDot.Visibility = Visibility.Visible;
+            hwDot.Background = new SolidColorBrush(paused || !connected
+                ? ProtocolTheme.MutedGray
+                : ProtocolTheme.InputColor(model, false, false));
+            hwOcActiveIcon.Visibility = Visibility.Collapsed;
+            hwOcHintIcon.Visibility = Visibility.Collapsed;
+            hwText.ClearValue(TextBlock.ForegroundProperty);
+            hwText.Opacity = 0.78;
+            hwText.FontWeight = FontWeights.Normal;
+            ToolTipService.SetToolTip(hwRateBtn, null);
+            ToolTipService.SetToolTip(hwContainer, connected
+                ? (isEdge && !isBt ? $"{model} · 原生 {rateText}{batTip}" : $"{model} · {rateText}{batTip}")
+                : null);
         }
 
         // ---- HidHide Visibility: STRICTLY hidden in Direct / Keyboard / Paused / Waiting ----
@@ -1793,7 +1868,8 @@ internal sealed class QuickFlyout : UserControl
         shieldPill.Visibility = showHidHide ? Visibility.Visible : Visibility.Collapsed;
         telemetryShieldCol.Width = showHidHide ? GridLength.Auto : new GridLength(0);
         telemetryRow.ColumnSpacing = showHidHide ? 8 : 0;
-        hwGroup.HorizontalAlignment = showHidHide ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+        hwContainer.HorizontalAlignment = showHidHide ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+        hwRateBtn.HorizontalAlignment = showHidHide ? HorizontalAlignment.Left : HorizontalAlignment.Center;
         if (showHidHide)
         {
             shieldText.Text = s.Managed ? "已隐藏实体手柄" : app.Manage ? "正在隐藏…" : "未隐藏";

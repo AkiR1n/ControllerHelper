@@ -257,10 +257,10 @@ public sealed partial class Dashboard : UserControl
             CompanionRoute.Profiles => $"{app.Config.Profiles.Count} 个方案 · {(app.Config.Auto ? "自动切换已开" : "自动切换已关")}",
             CompanionRoute.Mapping or CompanionRoute.Axes or CompanionRoute.Feel or CompanionRoute.KeyboardMapping
                 => $"{Edited.Title} · {ProtocolTheme.OutputFullName(Edited.Mode)}",
-            CompanionRoute.SettingsGeneral => "启动、叠加轮盘组合键与全局快捷键",
-            CompanionRoute.SettingsDrivers => "ViGEmBus · HidHide · USB 1000Hz 超频",
-            CompanionRoute.SettingsAbout => $"外观、高透玻璃与更新 · {DebugReport.Version}",
-            CompanionRoute.Log => "仅打开此面板时记录实时手柄输入",
+            CompanionRoute.SettingsGeneral => "启动、轮盘与快捷键",
+            CompanionRoute.SettingsDrivers => "驱动状态、1000Hz 与隐藏手柄",
+            CompanionRoute.SettingsAbout => $"外观、更新与诊断 · {DebugReport.Version}",
+            CompanionRoute.Log => "仅打开此面板时记录实时输入",
             _ => ""
         };
     }

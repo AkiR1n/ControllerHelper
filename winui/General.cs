@@ -131,21 +131,21 @@ public sealed partial class Dashboard
         return toggle;
     }
     void GeneralPage(){
-        Header(Page,"启动");
+        Header(Page,"启动与托盘");
         LoginToggle=GeneralSwitch("开机自启动",app.StartAtLogin,app.SetLogin);
         LoginToggle.IsEnabled=app.LoginAvailable;
-        SilentToggle=GeneralSwitch("静默启动（仅显示托盘双圆）",app.General.Silent,v=>app.SaveGeneral(app.General with {Silent=v}));
-        TrayScrollToggle=GeneralSwitch("滚轮滚动托盘图标切换模式",app.General.TrayScroll,v=>app.SaveGeneral(app.General with {TrayScroll=v}));
-        Hint(Page,"托盘图标支持左键呼出、中键暂停/恢复；开启滚轮切换后，在托盘图标上滚动会预选模式并在 1 秒后生效。");
+        SilentToggle=GeneralSwitch("启动时静默收至托盘",app.General.Silent,v=>app.SaveGeneral(app.General with {Silent=v}));
+        TrayScrollToggle=GeneralSwitch("托盘图标滚轮切模式",app.General.TrayScroll,v=>app.SaveGeneral(app.General with {TrayScroll=v}));
+        Hint(Page,"托盘左键打开、中键暂停；滚轮预选后 1 秒生效。");
 
-        Header(Page,"叠加浮层与轮盘");
-        HudToggle=GeneralSwitch("切游戏 / 切模式时显示底部 HUD 提示",app.General.HudEnabled,v=>app.SaveGeneral(app.General with {HudEnabled=v}));
+        Header(Page,"浮层与轮盘");
+        HudToggle=GeneralSwitch("底部切换提示（HUD）",app.General.HudEnabled,v=>app.SaveGeneral(app.General with {HudEnabled=v}));
         var radialChoice=new PageComboBox{
             ItemsSource=RadialTriggers.Labels,
             SelectedIndex=(int)app.General.RadialTrigger,
             HorizontalAlignment=HorizontalAlignment.Stretch
         };
-        Describe(radialChoice,"手柄呼出轮盘组合键");
+        Describe(radialChoice,"呼出轮盘组合键");
         var radialSaveBtn=new Button{
             Content="保存",
             Height=32,
@@ -170,8 +170,8 @@ public sealed partial class Dashboard
             app.SaveGeneral(app.General with{RadialTrigger=(RadialTrigger)radialChoice.SelectedIndex});
             radialSaveBtn.Visibility=Visibility.Collapsed;
         };
-        Row(Page,"手柄呼出轮盘组合键",168,radialRow);
-        Hint(Page,"轮盘操作：左摇杆调音量/震动、右摇杆选模式松手确认、△ 暂停、□ 接管、× 保存当前游戏方案、R1 改键、○ 退出。单击手柄静音键可直接开关麦克风并同步橙灯。");
+        Row(Page,"呼出轮盘",116,radialRow);
+        Hint(Page,"左摇杆调音量 · 右摇杆选模式 · △ 暂停 · □ 隐藏 · × 存方案 · R1 改键 · ○ 退出");
 
         Header(Page,"全局快捷键");
         for(int i=0;i<Shortcut.Count;i++){
@@ -189,7 +189,7 @@ public sealed partial class Dashboard
                 await EditShortcut(slot);
                 Refresh();
             });
-            Row(Page,Shortcut.Labels[i],122,button);
+            Row(Page,Shortcut.Labels[i],116,button);
         }
         PermissionPage();
     }
