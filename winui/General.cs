@@ -11,7 +11,7 @@ namespace ControllerHelper;
 internal readonly record struct Shortcut(uint Modifiers,uint Key)
 {
     internal const int Count=5;
-    internal static readonly string[] Labels=["暂停 / 恢复","快捷浮岛","完整工作台","操作日志","轮盘浮窗"];
+    internal static readonly string[] Labels=["暂停 / 恢复","打开主面板","软件设置","操作日志","轮盘浮窗"];
     internal static readonly uint[] Masks=[3,6,5,7,2,1,4];
     internal static readonly uint[] Keys=Enumerable.Range(112,12).Concat(Enumerable.Range(65,26))
         .Concat(Enumerable.Range(48,10)).Select(n=>(uint)n).ToArray();
@@ -91,10 +91,7 @@ public partial class App
         RefreshShortcutHint();
     }
     void RefreshShortcutHint(){
-        string hint="暂停或恢复所有方案";
-        if(Bound(0))hint+=" · "+General.Bindings[0];
-        else if(General.Bindings[0]!=default)hint+=" · 快捷键已被占用";
-        if(full!=null)ToolTipService.SetToolTip(full.Pause,hint);
+        // Shortcut status is shown live inside Software Settings -> General.
     }
     internal string ChangeShortcut(int slot,Shortcut key){
         if(!key.Valid)return "请选择其他组合，避免影响正常输入或关闭窗口。";
@@ -151,7 +148,7 @@ public sealed partial class Dashboard
                 app.SaveGeneral(app.General with{RadialTrigger=(RadialTrigger)radialChoice.SelectedIndex});
         };
         Row(Page,"手柄呼出轮盘组合键",180,radialChoice);
-        Hint(Page,"游戏中按组合键呼出方案 B 高透极坐标轮盘：左摇杆选协议色球、松手确认、右摇杆调强度、○ 收起。");
+        Hint(Page,"游戏中按组合键呼出无焦点置顶极坐标轮盘：左摇杆回中后选协议、松手或 × 确认、右摇杆调强度、○ 收起。原生直连模式通过系统被动 Raw Input 监听（不占用独占 HID），但无法拦截游戏自身收到按键，推荐触板+选项或 L1+R1+选项。");
 
         Header(Page,"全局快捷键");
         for(int i=0;i<Shortcut.Count;i++){

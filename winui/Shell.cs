@@ -47,7 +47,7 @@ internal sealed class Shell : IDisposable
     readonly Action<int> dispatch;
     readonly uint recreated=RegisterWindowMessage("TaskbarCreated");
     Notice data;
-    public readonly bool HasTray;
+    public bool HasTray { get; private set; }
     readonly int[] ids=new int[Shortcut.Count];
     internal bool Bound(int slot)=>ids[slot]!=0;
     internal bool Assign(int slot,Shortcut value,Action save){
@@ -115,7 +115,7 @@ internal sealed class Shell : IDisposable
         Shell_NotifyIcon(1,ref update);
     }
     nint Process(nint h,uint msg,nint w,nint l,nuint id,nuint ctx){
-        if(msg==recreated)Shell_NotifyIcon(0,ref data);
+        if(msg==recreated)HasTray=Shell_NotifyIcon(0,ref data);
         if(msg==0x0312 && w!=0){
             int slot=Array.IndexOf(ids,(int)w);
             if(slot>=0){dispatch(slot switch{0=>3,1=>1,2=>2,3=>5,4=>6,_=>5});return 0;}
@@ -126,9 +126,9 @@ internal sealed class Shell : IDisposable
             if(l==0x205){
                 var menu=CreatePopupMenu();
                 try{
-                    AppendMenu(menu,0,1,"快捷浮岛");
-                    AppendMenu(menu,0,2,"完整工作台");
+                    AppendMenu(menu,0,1,"打开主面板");
                     AppendMenu(menu,0,6,"轮盘浮窗");
+                    AppendMenu(menu,0,2,"软件设置");
                     AppendMenu(menu,0,3,"暂停 / 恢复");
                     AppendMenu(menu,0x800,0,"");
                     AppendMenu(menu,0,4,"退出");

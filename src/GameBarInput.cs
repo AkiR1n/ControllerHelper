@@ -1,96 +1,298 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
 namespace ControllerHelper;
 
-// On some Windows 11 builds the overlay suspends HID ReadFile, but WM_INPUT
-// continues to deliver reports. Register only while navigating the overlay.
-// All window operations run on the engine thread; there is no UI-thread queue.
-sealed class GameBarInput(string path) : IDisposable
+// Single process-wide Raw Input gamepad receiver (Page 0x01 / Usage 0x05) on an engine-owned HWND_MESSAGE.
+// Windows grants one registered target per process per Raw Input usage class, so this receiver serves
+// BOTH passive background chord/wheel monitoring (Direct / Paused modes) AND the Xbox Game Bar HID fallback
+// without holding an exclusive HID handle or colliding registrations.
+sealed class GameBarInput : IDisposable
 {
     [StructLayout(LayoutKind.Sequential)]
-    struct Device { public ushort Page,Usage; public uint Flags; public nint Target; }
+    struct RawInputDevice { public ushort Page, Usage; public uint Flags; public nint Target; }
+
     [StructLayout(LayoutKind.Sequential)]
-    struct Message { public nint Hwnd; public uint Id; public nuint WParam; public nint LParam; public uint Time; public int X,Y; public uint Private; }
+    struct Msg { public nint Hwnd; public uint Id; public nuint WParam; public nint LParam; public uint Time; public int X, Y; public uint Private; }
 
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
-    static extern nint CreateWindowExW(uint ex,string cls,string title,uint style,int x,int y,int w,int h,nint parent,nint menu,nint module,nint param);
-    [DllImport("user32.dll")] static extern bool DestroyWindow(nint hwnd);
-    [DllImport("user32.dll")] static extern bool RegisterRawInputDevices(in Device device,uint count,uint size);
-    [DllImport("user32.dll")] static extern bool PeekMessageW(out Message message,nint hwnd,uint min,uint max,uint remove);
-    [DllImport("user32.dll")] static extern nint DefWindowProcW(nint hwnd,uint msg,nuint w,nint l);
-    [DllImport("user32.dll")] static extern uint MsgWaitForMultipleObjectsEx(uint count,nint handles,uint timeout,uint mask,uint flags);
-    [DllImport("user32.dll")] static extern uint GetRawInputData(nint handle,uint command,[Out] byte[] data,ref uint size,uint header);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
-    static extern uint GetRawInputDeviceInfoW(nint handle,uint command,StringBuilder name,ref uint length);
+    [StructLayout(LayoutKind.Sequential)]
+    struct RawInputHeader { public uint Type, Size; public nint Device; public nint WParam; }
 
-    const uint Input=0xff, Sink=0x100, Remove=1, RawInput=0x10000003, DeviceName=0x20000007;
-    const int Header=24; // RAWINPUTHEADER on win-x64
-    readonly byte[] data=new byte[4096];
-    nint window,source;
-    bool registered;
-    bool Register(uint flags,nint target){
-        Device gamepad=new(){Page=1,Usage=5,Flags=flags,Target=target};
-        return RegisterRawInputDevices(in gamepad,1,(uint)Marshal.SizeOf<Device>());
+    [StructLayout(LayoutKind.Sequential)]
+    struct RidDeviceInfoHid
+    {
+        public uint VendorId;
+        public uint ProductId;
+        public uint VersionNumber;
+        public ushort UsagePage;
+        public ushort Usage;
     }
-    public bool Start(){
-        if(registered)return true;
-        window=CreateWindowExW(0,"STATIC","",0,0,0,0,0,-3,0,0,0); // HWND_MESSAGE
-        if(window==0)return false;
-        if(Register(Sink,window))return registered=true;
-        Dispose();
+
+    [StructLayout(LayoutKind.Explicit)]
+    struct RidDeviceInfo
+    {
+        [FieldOffset(0)] public uint Size;
+        [FieldOffset(4)] public uint Type;
+        [FieldOffset(8)] public RidDeviceInfoHid Hid;
+        // Total RID_DEVICE_INFO size on Windows is 32 bytes (largest union member is keyboard/mouse = 24 bytes + 8 header).
+        [FieldOffset(28)] public uint Pad;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern nint CreateWindowExW(uint ex, string cls, string title, uint style, int x, int y, int w, int h, nint parent, nint menu, nint module, nint param);
+    [DllImport("user32.dll")] static extern bool DestroyWindow(nint hwnd);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool RegisterRawInputDevices(in RawInputDevice device, uint count, uint size);
+    [DllImport("user32.dll")] static extern bool PeekMessageW(out Msg message, nint hwnd, uint min, uint max, uint remove);
+    [DllImport("user32.dll")] static extern nint DefWindowProcW(nint hwnd, uint msg, nuint w, nint l);
+    [DllImport("user32.dll")] static extern uint MsgWaitForMultipleObjectsEx(uint count, nint handles, uint timeout, uint mask, uint flags);
+    [DllImport("user32.dll")] static extern uint GetRawInputData(nint handle, uint command, [Out] byte[]? data, ref uint size, uint header);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern uint GetRawInputDeviceInfoW(nint handle, uint command, StringBuilder? name, ref uint length);
+    [DllImport("user32.dll")]
+    static extern uint GetRawInputDeviceInfoW(nint handle, uint command, ref RidDeviceInfo info, ref uint size);
+
+    const uint WmInput = 0x00FF;
+    const uint WmInputDeviceChange = 0x00FE;
+    const uint RidevRemove = 0x00000001;
+    const uint RidevInputSink = 0x00000100;
+    const uint RidevDevNotify = 0x00002000;
+    const uint RidInput = 0x10000003;
+    const uint RidiDeviceName = 0x20000007;
+    const uint RidiDeviceInfo = 0x2000000B;
+    const uint RimTypeHid = 2;
+    const uint MaxPacketBytes = 65536;
+
+    static readonly int HeaderSize = Marshal.SizeOf<RawInputHeader>();
+
+    readonly Dictionary<nint, bool> verifiedHandles = new();
+    byte[] buffer = new byte[4096];
+    string targetPath;
+    nint window;
+    bool registered;
+    public int LastError { get; private set; }
+    public bool IsActive => registered;
+
+    public GameBarInput(string path = "") => targetPath = NormalizePath(path);
+
+    public void SetTargetPath(string path)
+    {
+        string normalized = NormalizePath(path);
+        if (normalized == targetPath) return;
+        targetPath = normalized;
+        verifiedHandles.Clear();
+    }
+
+    public void InvalidateDevices() => verifiedHandles.Clear();
+
+    static string NormalizePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return "";
+        string p = path.Trim();
+        if (p.StartsWith(@"\??\", StringComparison.Ordinal)) p = @"\\?\" + p[4..];
+        return p;
+    }
+
+    bool Register(uint flags, nint target)
+    {
+        var gamepad = new RawInputDevice { Page = 1, Usage = 5, Flags = flags, Target = target };
+        bool ok = RegisterRawInputDevices(in gamepad, 1, (uint)Marshal.SizeOf<RawInputDevice>());
+        LastError = ok ? 0 : Marshal.GetLastWin32Error();
+        return ok;
+    }
+
+    public bool Start()
+    {
+        if (registered) return true;
+        window = CreateWindowExW(0, "STATIC", "", 0, 0, 0, 0, 0, new nint(-3), 0, 0, 0); // HWND_MESSAGE
+        if (window == 0) { LastError = Marshal.GetLastWin32Error(); return false; }
+        if (Register(RidevInputSink | RidevDevNotify, window))
+        {
+            registered = true;
+            return true;
+        }
+        Stop();
         return false;
     }
-    bool Matches(nint handle){
-        if(handle==0)return false;
-        if(source!=0)return handle==source;
-        var name=new StringBuilder(1024);
-        uint length=(uint)name.Capacity;
-        if(GetRawInputDeviceInfoW(handle,DeviceName,name,ref length)==uint.MaxValue ||
-           !path.Equals(name.ToString(),StringComparison.OrdinalIgnoreCase))return false;
-        source=handle;
-        return true;
+
+    public void Stop()
+    {
+        if (registered)
+        {
+            Register(RidevRemove, 0);
+            registered = false;
+        }
+        if (window != 0)
+        {
+            DestroyWindow(window);
+            window = 0;
+        }
+        verifiedHandles.Clear();
     }
-    internal static int CopyReport(ReadOnlySpan<byte> hid,Span<byte> output){
-        if(hid.Length<8)return 0;
-        uint size=BinaryPrimitives.ReadUInt32LittleEndian(hid);
-        uint count=BinaryPrimitives.ReadUInt32LittleEndian(hid[4..]);
-        if(size is not (10 or 64 or 78) || size>output.Length || count==0 ||
-           (ulong)size*count>(ulong)(hid.Length-8))return 0;
-        var report=hid.Slice(8+(int)((count-1)*size),(int)size);
-        if(!Frame.Parse(report,out _))return 0;
+
+    bool Matches(nint deviceHandle)
+    {
+        if (deviceHandle == 0) return false;
+        if (verifiedHandles.TryGetValue(deviceHandle, out bool cached)) return cached;
+        bool ok = VerifyPhysicalDevice(deviceHandle);
+        if (verifiedHandles.Count > 64) verifiedHandles.Clear();
+        verifiedHandles[deviceHandle] = ok;
+        return ok;
+    }
+
+    bool VerifyPhysicalDevice(nint deviceHandle)
+    {
+        // Step 1: Verify HID gamepad class and Sony DualSense / DualSense Edge VID/PID.
+        var info = new RidDeviceInfo { Size = (uint)Marshal.SizeOf<RidDeviceInfo>() };
+        uint infoSize = info.Size;
+        if (GetRawInputDeviceInfoW(deviceHandle, RidiDeviceInfo, ref info, ref infoSize) == uint.MaxValue)
+            return false;
+        if (info.Type != RimTypeHid || info.Hid.VendorId != 0x054C ||
+            info.Hid.ProductId is not (0x0CE6 or 0x0DF2) ||
+            info.Hid.UsagePage != 1 || info.Hid.Usage != 5)
+            return false;
+
+        // Step 2: Two-pass RIDI_DEVICENAME query to get full interface path.
+        uint charCount = 0;
+        if (GetRawInputDeviceInfoW(deviceHandle, RidiDeviceName, null, ref charCount) == uint.MaxValue || charCount == 0 || charCount > 4096)
+            return false;
+        var sb = new StringBuilder((int)charCount + 1);
+        if (GetRawInputDeviceInfoW(deviceHandle, RidiDeviceName, sb, ref charCount) == uint.MaxValue)
+            return false;
+        string name = NormalizePath(sb.ToString());
+        if (name.Length == 0) return false;
+
+        // Step 3: If pinned to a specific HidSharp stream path (Game Bar fallback), require exact interface match.
+        if (targetPath.Length > 0 && !targetPath.Equals(name, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        // Step 4: Verify physical USB/BT ancestry and reject virtual personas (HIDMaestro / ViGEm / VirtualPad).
+        return Reports.IsPhysical(name);
+    }
+
+    // Legacy single-latest report copy helper preserved for unit tests and Game Bar raw buffer path.
+    internal static int CopyReport(ReadOnlySpan<byte> hid, Span<byte> output)
+    {
+        if (hid.Length < 8) return 0;
+        uint size = BinaryPrimitives.ReadUInt32LittleEndian(hid);
+        uint count = BinaryPrimitives.ReadUInt32LittleEndian(hid[4..]);
+        if (size is not (10 or 64 or 78) || size > output.Length || count == 0 ||
+            (ulong)size * count > (ulong)(hid.Length - 8)) return 0;
+        var report = hid.Slice(8 + (int)((count - 1) * size), (int)size);
+        if (!Frame.Parse(report, out _)) return 0;
         report.CopyTo(output);
         return (int)size;
     }
-    int ReadPacket(nint handle,byte[] output){
-        uint size=(uint)data.Length;
-        uint n=GetRawInputData(handle,RawInput,data,ref size,Header);
-        if(n<Header+8 || n>data.Length || BinaryPrimitives.ReadUInt32LittleEndian(data)!=2)return 0;
-        if(!Matches((nint)BinaryPrimitives.ReadInt64LittleEndian(data.AsSpan(8))))return 0;
-        return CopyReport(data.AsSpan(Header,(int)n-Header),output);
-    }
-    // A bounded wait lets pause, real disconnects and shutdown interrupt navigation.
-    public int Read(byte[] output){
-        long until=Environment.TickCount64+48;
-        do{
-            if(PeekMessageW(out var m,window,Input,Input,1)){
-                if(m.Id!=Input)break;
-                int len=ReadPacket(m.LParam,output);
-                DefWindowProcW(m.Hwnd,m.Id,m.WParam,m.LParam);
-                if(len!=0)return len;
-            }else{
-                long wait=until-Environment.TickCount64;
-                if(wait<=0 || MsgWaitForMultipleObjectsEx(0,0,(uint)wait,0x0400,4)!=0)break;
+
+    // Iterate EVERY report in a batched RAWHID packet so short chords starting and ending inside one packet are never missed.
+    internal static int ExtractFrames(ReadOnlySpan<byte> hid, List<Frame> dest)
+    {
+        if (hid.Length < 8) return 0;
+        uint size = BinaryPrimitives.ReadUInt32LittleEndian(hid);
+        uint count = BinaryPrimitives.ReadUInt32LittleEndian(hid[4..]);
+        if (size is not (10 or 64 or 78) || count == 0 || count > 128 ||
+            (ulong)size * count > (ulong)(hid.Length - 8)) return 0;
+        int added = 0;
+        for (uint i = 0; i < count; i++)
+        {
+            var report = hid.Slice(8 + (int)(i * size), (int)size);
+            if (Frame.Parse(report, out var frame))
+            {
+                dest.Add(frame);
+                added++;
             }
-        }while(Environment.TickCount64<until);
+        }
+        return added;
+    }
+
+    bool TryReadRawInput(nint lParam, out int totalBytes)
+    {
+        totalBytes = 0;
+        uint needed = 0;
+        if (GetRawInputData(lParam, RidInput, null, ref needed, (uint)HeaderSize) == uint.MaxValue ||
+            needed < HeaderSize + 8 || needed > MaxPacketBytes)
+            return false;
+        if (buffer.Length < needed)
+            buffer = new byte[Math.Min((int)MaxPacketBytes, Math.Max(buffer.Length * 2, (int)needed))];
+        uint actual = needed;
+        uint n = GetRawInputData(lParam, RidInput, buffer, ref actual, (uint)HeaderSize);
+        if (n == uint.MaxValue || n < HeaderSize + 8 || n > buffer.Length)
+            return false;
+        if (BinaryPrimitives.ReadUInt32LittleEndian(buffer) != RimTypeHid)
+            return false;
+        nint dev = (nint)BinaryPrimitives.ReadInt64LittleEndian(buffer.AsSpan(8));
+        if (!Matches(dev))
+            return false;
+        totalBytes = (int)n;
+        return true;
+    }
+
+    // Bounded Game Bar fallback reader (returns raw bytes of latest report).
+    public int Read(byte[] output)
+    {
+        if (!registered) return 0;
+        long until = Environment.TickCount64 + 48;
+        do
+        {
+            if (PeekMessageW(out var m, window, 0, 0, 1))
+            {
+                int len = 0;
+                if (m.Id == WmInputDeviceChange)
+                {
+                    verifiedHandles.Clear();
+                }
+                else if (m.Id == WmInput && TryReadRawInput(m.LParam, out int total))
+                {
+                    len = CopyReport(buffer.AsSpan(HeaderSize, total - HeaderSize), output);
+                }
+                DefWindowProcW(m.Hwnd, m.Id, m.WParam, m.LParam);
+                if (len != 0) return len;
+            }
+            else
+            {
+                long wait = until - Environment.TickCount64;
+                if (wait <= 0 || MsgWaitForMultipleObjectsEx(0, 0, (uint)wait, 0x0400, 4) != 0) break;
+            }
+        } while (Environment.TickCount64 < until);
         return 0;
     }
-    public void Dispose(){
-        if(registered)Register(Remove,0);
-        if(window!=0)DestroyWindow(window);
-        source=window=0;
-        registered=false;
+
+    // Bounded passive frame pump for Direct / Paused modes. Drains all queued WM_INPUT & WM_INPUT_DEVICE_CHANGE
+    // messages in order, keeping stop/restart/probe deadlines responsive.
+    public int DrainFrames(int waitMs, List<Frame> dest)
+    {
+        dest.Clear();
+        if (!registered) return 0;
+
+        bool gotAny = false;
+        void DrainQueued()
+        {
+            int guard = 0;
+            while (guard++ < 128 && PeekMessageW(out var m, window, 0, 0, 1))
+            {
+                if (m.Id == WmInputDeviceChange)
+                {
+                    verifiedHandles.Clear();
+                }
+                else if (m.Id == WmInput && TryReadRawInput(m.LParam, out int total))
+                {
+                    if (ExtractFrames(buffer.AsSpan(HeaderSize, total - HeaderSize), dest) > 0)
+                        gotAny = true;
+                }
+                DefWindowProcW(m.Hwnd, m.Id, m.WParam, m.LParam);
+            }
+        }
+
+        DrainQueued();
+        if (!gotAny && waitMs > 0)
+        {
+            if (MsgWaitForMultipleObjectsEx(0, 0, (uint)waitMs, 0x0400, 4) == 0)
+                DrainQueued();
+        }
+        return dest.Count;
     }
+
+    public void Dispose() => Stop();
 }

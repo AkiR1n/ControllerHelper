@@ -183,9 +183,9 @@ public partial class App
     }
     internal static bool SafeToRestart(bool visible,bool busy,bool hasApp,bool connected,bool paused,bool direct)=>
         !visible && !busy && !hasApp && !connected && (paused || direct);
-    bool Idle()=>SafeToRestart(quickWindow.AppWindow.IsVisible || fullWindow.AppWindow.IsVisible ||
-        previewWindow?.AppWindow.IsVisible==true,Busy || dirty || quitting || permissionPending,
-        active?.Exe!="",engine?.Current.Raw!=null,Paused,engine?.Current.Released==true);
+    bool Idle()=>SafeToRestart(quickWindow.AppWindow.IsVisible || companionWindow.AppWindow.IsVisible ||
+        radial?.IsOpen==true,Busy || dirty || quitting || permissionPending,
+        active?.Exe!="",engine?.Current.Raw!=null || engine?.Current.ProbedConnected==true,Paused,engine?.Current.Released==true);
     void ScheduleUpdates(long now){
         if(Updating || quitting)return;
         if(now>=checkDue){_=RunUpdate(false,true);return;}
@@ -202,7 +202,7 @@ public partial class App
         string? path=null;
         try{
             if(!install){
-                UpdateStatus="正在检查…";full.RefreshUpdate();
+                UpdateStatus="正在检查…";companion.RefreshUpdate();
                 Available=null;
                 round=new(Release.Client);
                 var latest=await Release.Check(round,Updates.Preview,job.Token);
@@ -215,7 +215,7 @@ public partial class App
                 return;
             }
             if(Available is not Release release || !Installed){UpdateStatus="请从发布页下载安装包";return;}
-            UpdateStatus="正在下载并校验…";full.RefreshUpdate();
+            UpdateStatus="正在下载并校验…";companion.RefreshUpdate();
             var download=round??throw new InvalidOperationException();
             path=await release.Download(download,job.Token);
             using var guard=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
@@ -229,7 +229,7 @@ public partial class App
             }
             if(!background && Busy){Available=null;UpdateStatus="请先关闭对话框，再重新检查";return;}
             Available=null;autoHandoff=background;
-            UpdateStatus="正在安装…";full.RefreshUpdate();
+            UpdateStatus="正在安装…";companion.RefreshUpdate();
             using var setup=Process.Start(new ProcessStartInfo(path,"/S"){UseShellExecute=false,WorkingDirectory=Release.Cache})!;
             guard.Dispose();
             await setup.WaitForExitAsync();
@@ -247,7 +247,7 @@ public partial class App
         }finally{
             if(path!=null)try{File.Delete(path);}catch(Exception){}
             updateJob=null;Updating=false;autoHandoff=false;
-            if(!quitting)full.RefreshUpdate();
+            if(!quitting)companion.RefreshUpdate();
         }
     }
 }

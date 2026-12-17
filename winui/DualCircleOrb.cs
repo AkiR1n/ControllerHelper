@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
@@ -71,15 +72,12 @@ internal static class OrbGeometry
         double dy = y2 - y1;
         double d = Math.Sqrt(dx * dx + dy * dy);
 
-        // Input completely inside cutter (including coincident equal radii)
         if (d + r1 <= rCut + eps)
             return new PathGeometry();
 
-        // Completely disjoint
         if (d >= r1 + rCut - eps)
             return FullCircle(x1, y1, r1, filled: true);
 
-        // Cutter completely inside input -> full disc with EvenOdd hole
         if (d + rCut <= r1 + eps)
         {
             var outer = FullCircle(x1, y1, r1, filled: true);
@@ -100,7 +98,6 @@ internal static class OrbGeometry
         double mx = x1 + a * ux;
         double my = y1 + a * uy;
 
-        // n = (-uy, ux): P = M + h*n, Q = M - h*n
         var p = new Point(mx - h * uy, my + h * ux);
         var q = new Point(mx + h * uy, my - h * ux);
 
@@ -250,7 +247,6 @@ internal static class OrbGeometry
                     (6.25, 9.0), (4.55, 4.60), (-4.55, 4.60), (-6.25, 9.0));
                 if (isCore)
                 {
-                    // Widened counter for crisp negative space at 100% Core scale
                     AddPolygon(g, origin, scale,
                         (-3.60, 1.55), (-0.85, -5.90), (0.85, -5.90), (3.60, 1.55));
                 }
@@ -334,7 +330,7 @@ internal static class OrbGeometry
     }
 }
 
-// Unified satin-enamel protocol orb swatch used in QuickFlyout (18), RadialOverlay (24), and Workbench (14).
+// Unified satin-enamel protocol orb swatch used in the vertical rail (14/18), RadialOverlay (24), and profile rows (11/14).
 internal sealed class ProtocolSwatch : Canvas
 {
     readonly double diameter;
@@ -451,6 +447,12 @@ internal sealed class DualCircleOrb : Grid
 
     enum HitZone { None, Input, Output }
 
+    const double WipeFeatherDip = 14.0;
+    const int WipeDurationMs = 210;
+    const double GlyphRollDip = 4.5;
+    const int WheelDetentUnits = 120;
+    const int WheelIdleResetMs = 250;
+
     static readonly UISettings UiSettings = new();
     static readonly AccessibilitySettings AccessSettings = new();
 
@@ -468,20 +470,36 @@ internal sealed class DualCircleOrb : Grid
     PathGeometry outSolidGeo = null!;
     PathGeometry outDirectGeo = null!;
     PathGeometry outWaitingGeo = null!;
+    PathGeometry? wipeSolidGeo, wipeGlintGeo;
     PathGeometry? inContactGeo, inGlintGeo, inGlintPulseGeo, outSolidGlintGeo, outDirectGlintGeo, outSolidPulseGlintGeo, outDirectPulseGlintGeo;
     PathGeometry? inCrossGeo;
     PathGeometry? batteryTrackGeo, batteryFullValueGeo, managedArcsGeo;
     readonly PathGeometry?[] outGlyphFills = new PathGeometry?[6];
     readonly PathGeometry?[] outGlyphStrokes = new PathGeometry?[6];
+    readonly PathGeometry?[] outIncomingGlyphFills = new PathGeometry?[6];
+    readonly PathGeometry?[] outIncomingGlyphStrokes = new PathGeometry?[6];
 
-    // Persistent 10-layer paint stack (back to front)
+    // Persistent paint stack (back to front)
     readonly Canvas stage;
     readonly Ellipse? rearShadowEllipse, frontShadowEllipse;
     readonly XamlPath? batteryTrackPath, batteryValuePath, managedArcsPath;
     readonly XamlPath inBodyPath;
     readonly XamlPath? inContactPath, inGlintPath, inGlintPulsePath, inCrossPath;
     readonly XamlPath outBodyPath;
-    readonly XamlPath? outGlintPath, outGlintPulsePath, outGlyphFillPath, outGlyphStrokePath;
+    readonly XamlPath? outGlintPath, outGlintPulsePath;
+    readonly Canvas? outGlyphLayer;
+    readonly XamlPath? outGlyphFillPath, outGlyphStrokePath;
+    readonly Canvas? outIncomingGlyphLayer;
+    readonly XamlPath? outIncomingGlyphFillPath, outIncomingGlyphStrokePath;
+
+    // Hero directional vertical gradient wipe staging (off-view sampled source + compositor mask overlay)
+    readonly Canvas? wipeSourceHost;
+    readonly XamlPath? wipeBodyPath, wipeGlintPath;
+    readonly Grid? wipeOverlayHost;
+    int wipeGeneration;
+    bool wipeActive;
+    (OutputMode Mode, int Direction)? queuedWipe;
+
     readonly StageHitOverlay? hitOverlay;
 
     // State
@@ -501,6 +519,8 @@ internal sealed class DualCircleOrb : Grid
     (bool ShowManaged, bool IsEdge, bool Dark, bool HighContrast)? lastManagedKey;
 
     HitZone hoveredZone = HitZone.None;
+    HitZone pressedZone = HitZone.None;
+    int wheelRemainder;
     long lastWheelTick;
     long lastPulseTick;
 
@@ -587,7 +607,7 @@ internal sealed class DualCircleOrb : Grid
         outBodyPath = MakeFilledLayer();
         stage.Children.Add(outBodyPath);
 
-        // Layer 7 & 8: Output modeling + crisp geometric vector inlays
+        // Layer 7: Output modeling (glint + pulse)
         if (size != OrbSize.Mini)
         {
             outGlintPath = MakeFilledLayer();
@@ -596,23 +616,66 @@ internal sealed class DualCircleOrb : Grid
             {
                 outGlintPulsePath = MakeFilledLayer();
                 stage.Children.Add(outGlintPulsePath);
+
+                // Off-view clipped source surface for smooth Composition vertical gradient wipe
+                wipeBodyPath = MakeFilledLayer();
+                wipeGlintPath = MakeFilledLayer();
+                wipeSourceHost = new Canvas
+                {
+                    Width = canvasW,
+                    Height = canvasH,
+                    UseLayoutRounding = false,
+                    IsHitTestVisible = false,
+                    Children = { wipeBodyPath, wipeGlintPath }
+                };
+                var clipContainer = new Canvas
+                {
+                    Width = canvasW,
+                    Height = canvasH,
+                    IsHitTestVisible = false,
+                    Clip = new RectangleGeometry { Rect = new Rect(0, 0, 0, 0) },
+                    Children = { wipeSourceHost }
+                };
+                stage.Children.Add(clipContainer);
+
+                // Dedicated non-hit-test Composition overlay host sits strictly above outBody/outGlint, below glyphs
+                wipeOverlayHost = new Grid
+                {
+                    Width = canvasW,
+                    Height = canvasH,
+                    IsHitTestVisible = false
+                };
+                stage.Children.Add(wipeOverlayHost);
             }
 
+            // Layer 8: Crisp geometric vector inlays (primary + incoming for smooth vertical roll)
             outGlyphFillPath = MakeFilledLayer();
-            outGlyphStrokePath = new XamlPath
+            outGlyphStrokePath = MakeGlyphStrokeLayer(size == OrbSize.Hero ? 3.0 : 1.65);
+            outGlyphLayer = new Canvas
             {
                 Width = canvasW,
                 Height = canvasH,
-                Stretch = Stretch.None,
-                Fill = null,
-                StrokeThickness = size == OrbSize.Hero ? 3.0 : 1.65,
-                StrokeLineJoin = PenLineJoin.Round,
-                StrokeStartLineCap = PenLineCap.Round,
-                StrokeEndLineCap = PenLineCap.Round,
-                IsHitTestVisible = false
+                UseLayoutRounding = false,
+                IsHitTestVisible = false,
+                Children = { outGlyphFillPath, outGlyphStrokePath }
             };
-            stage.Children.Add(outGlyphFillPath);
-            stage.Children.Add(outGlyphStrokePath);
+            stage.Children.Add(outGlyphLayer);
+
+            if (size == OrbSize.Hero)
+            {
+                outIncomingGlyphFillPath = MakeFilledLayer();
+                outIncomingGlyphStrokePath = MakeGlyphStrokeLayer(3.0);
+                outIncomingGlyphLayer = new Canvas
+                {
+                    Width = canvasW,
+                    Height = canvasH,
+                    UseLayoutRounding = false,
+                    IsHitTestVisible = false,
+                    Visibility = Visibility.Collapsed,
+                    Children = { outIncomingGlyphFillPath, outIncomingGlyphStrokePath }
+                };
+                stage.Children.Add(outIncomingGlyphLayer);
+            }
         }
 
         // Layer 9: Hero analytic pointer hit overlay (Output priority including Direct hole; neutral gap)
@@ -622,6 +685,8 @@ internal sealed class DualCircleOrb : Grid
             hitOverlay.PointerMoved += OnStagePointerMoved;
             hitOverlay.PointerExited += OnStagePointerExited;
             hitOverlay.PointerPressed += OnStagePointerPressed;
+            hitOverlay.PointerReleased += OnStagePointerReleased;
+            hitOverlay.PointerCaptureLost += (_, _) => pressedZone = HitZone.None;
             hitOverlay.PointerWheelChanged += OnWheelChanged;
             Children.Add(hitOverlay);
 
@@ -652,6 +717,19 @@ internal sealed class DualCircleOrb : Grid
         Stretch = Stretch.None,
         Fill = null,
         StrokeThickness = thickness,
+        StrokeStartLineCap = PenLineCap.Round,
+        StrokeEndLineCap = PenLineCap.Round,
+        IsHitTestVisible = false
+    };
+
+    XamlPath MakeGlyphStrokeLayer(double thickness) => new()
+    {
+        Width = canvasW,
+        Height = canvasH,
+        Stretch = Stretch.None,
+        Fill = null,
+        StrokeThickness = thickness,
+        StrokeLineJoin = PenLineJoin.Round,
         StrokeStartLineCap = PenLineCap.Round,
         StrokeEndLineCap = PenLineCap.Round,
         IsHitTestVisible = false
@@ -699,6 +777,7 @@ internal sealed class DualCircleOrb : Grid
             subscribedRoot.Changed -= OnXamlRootChanged;
             subscribedRoot = null;
         }
+        CancelWipe(restoreFinal: true);
         StopAllMotion();
     }
 
@@ -769,7 +848,11 @@ internal sealed class DualCircleOrb : Grid
 
         if (size == OrbSize.Hero)
         {
-            // Local depth pools (strictly clear of the cutout opening)
+            wipeSolidGeo = OrbGeometry.FullCircle(ox, oy, orbR, filled: true);
+            wipeGlintGeo = OrbGeometry.Glint(outPt, orbR - 0.58, 1.25, 48.0);
+            wipeBodyPath!.Data = wipeSolidGeo;
+            wipeGlintPath!.Data = wipeGlintGeo;
+
             double rRx = 0.45 * orbR, rRy = 0.45 * orbR;
             double rCx = ix - 0.62 * orbR, rCy = iy + 0.48 * orbR;
             rearShadowEllipse!.Width = rRx * 2;
@@ -784,11 +867,9 @@ internal sealed class DualCircleOrb : Grid
             Canvas.SetLeft(frontShadowEllipse, fCx - fRx);
             Canvas.SetTop(frontShadowEllipse, fCy - fRy);
 
-            // Subtle Hero rear-face occlusion shade inside the surviving crescent
             inContactGeo = OrbGeometry.Crescent(ix, iy, orbR - 0.35, ox, oy, cutR + 0.35);
             inContactPath!.Data = inContactGeo;
 
-            // Tapered convex glints (never entering the concave cutout; dedicated instances per Path!)
             inGlintGeo = OrbGeometry.Glint(inPt, orbR - 0.58, 1.25, 48.0);
             inGlintPulseGeo = OrbGeometry.Glint(inPt, orbR - 0.58, 1.25, 48.0);
             outSolidGlintGeo = OrbGeometry.Glint(outPt, orbR - 0.58, 1.25, 48.0);
@@ -798,7 +879,6 @@ internal sealed class DualCircleOrb : Grid
             inGlintPath!.Data = inGlintGeo;
             inGlintPulsePath!.Data = inGlintPulseGeo;
 
-            // 236° Exposed-Sector Hero Telemetry (leaves ±62° wedge around I->O empty)
             double phiDeg = Math.Atan2(oy - iy, ox - ix) * 180.0 / Math.PI;
             batteryTrackGeo = OrbGeometry.OpenArc(inPt, 40.0, phiDeg + 62.0, 236.0);
             batteryFullValueGeo = OrbGeometry.OpenArc(inPt, 40.0, phiDeg + 62.0, 236.0);
@@ -835,6 +915,11 @@ internal sealed class DualCircleOrb : Grid
                 var m = ProtocolTheme.AllModes[i];
                 outGlyphFills[(int)m] = OrbGeometry.OutputGlyphFill(m, outPt, isCore);
                 outGlyphStrokes[(int)m] = OrbGeometry.OutputGlyphStroke(m, outPt, isCore);
+                if (size == OrbSize.Hero)
+                {
+                    outIncomingGlyphFills[(int)m] = OrbGeometry.OutputGlyphFill(m, outPt, isCore: false);
+                    outIncomingGlyphStrokes[(int)m] = OrbGeometry.OutputGlyphStroke(m, outPt, isCore: false);
+                }
             }
         }
     }
@@ -883,6 +968,11 @@ internal sealed class DualCircleOrb : Grid
             return;
         }
 
+        // If theme/pause/waiting changed mid-wipe, abort wipe immediately so colors never desync.
+        bool structuralChange = this.dark != dark || this.paused != paused || this.waiting != waiting || this.model != nextModel;
+        if (wipeActive && structuralChange)
+            CancelWipe(restoreFinal: false);
+
         stateApplied = true;
         this.model = nextModel;
         this.mode = mode;
@@ -894,7 +984,333 @@ internal sealed class DualCircleOrb : Grid
         this.managed = managed;
         this.dark = dark;
 
+        if (wipeActive)
+        {
+            // Keep telemetry updated without clobbering the active output wipe visuals.
+            if (size == OrbSize.Hero) UpdateTelemetryOnly();
+            return;
+        }
+
         ApplyAll(force: false);
+    }
+
+    // Directional top-to-bottom (direction = +1) or bottom-to-top (direction = -1) vertical gradient wipe
+    // across the Hero Output Orb when rolling between output protocols.
+    internal void TransitionOutputMode(OutputMode nextMode, int direction)
+    {
+        int dir = direction >= 0 ? 1 : -1;
+        OutputMode fromMode = this.mode;
+        bool nextDirect = nextMode == OutputMode.Direct;
+
+        if (!MotionAllowed || size != OrbSize.Hero || paused || waiting || fromMode == nextMode)
+        {
+            CancelWipe(restoreFinal: false);
+            this.mode = nextMode;
+            this.direct = nextDirect;
+            stateApplied = true;
+            ApplyAll(force: true);
+            return;
+        }
+
+        // Coalesce rapid scrolls: finish current wipe, then glide directly to the latest destination.
+        if (wipeActive)
+        {
+            queuedWipe = (nextMode, dir);
+            return;
+        }
+
+        StartVerticalGradientWipe(fromMode, nextMode, dir);
+    }
+
+    void StartVerticalGradientWipe(OutputMode fromMode, OutputMode toMode, int dir)
+    {
+        if (wipeOverlayHost == null || wipeSourceHost == null || wipeBodyPath == null || wipeGlintPath == null)
+        {
+            this.mode = toMode;
+            this.direct = toMode == OutputMode.Direct;
+            ApplyAll(force: true);
+            return;
+        }
+
+        wipeActive = true;
+        queuedWipe = null;
+        int myGen = ++wipeGeneration;
+
+        bool fromDirect = fromMode == OutputMode.Direct;
+        bool toDirect = toMode == OutputMode.Direct;
+        var outPt = new Point(ox, oy);
+
+        // Update logical destination immediately so external reads reflect the target.
+        this.mode = toMode;
+        this.direct = toDirect;
+        lastPaletteKey = null;
+
+        try
+        {
+            // Case A: Solid -> Ring (Direct): place final Direct hollow ring underneath, and ERASE the
+            // outgoing solid disc top->bottom (or bottom->top) so the true translucent backdrop opens up!
+            // Case B: Solid -> Solid or Ring -> Solid: keep old underneath, REVEAL incoming solid over it!
+            bool eraseMode = !fromDirect && toDirect;
+            OutputMode baseMode = eraseMode ? toMode : fromMode;
+            OutputMode fgMode = eraseMode ? fromMode : toMode;
+
+            // 1. Paint base layer directly on native XAML outBodyPath / outGlintPath
+            if (baseMode == OutputMode.Direct)
+            {
+                Color inBase = ProtocolTheme.InputColor(model, false, false);
+                Color inHi = ProtocolTheme.InputHiColor(model, false, false);
+                outBodyPath.Data = outDirectGeo;
+                outBodyPath.Fill = ProtocolTheme.CreateDirectBandBrush(outPt, orbR, inBase, inHi, dark);
+                outGlintPath!.Visibility = Visibility.Visible;
+                outGlintPath.Data = outDirectGlintGeo;
+                outGlintPath.Fill = ProtocolTheme.CreateGlintBrush(inHi, CompensateRestingAlpha(dark ? (byte)90 : (byte)70));
+            }
+            else
+            {
+                Color bCol = ProtocolTheme.OutputColor(baseMode, model, false, false);
+                Color bHi = ProtocolTheme.OutputHiColor(baseMode, model, false, false);
+                outBodyPath.Data = outSolidGeo;
+                outBodyPath.Fill = ProtocolTheme.CreateFaceBrush(outPt, orbR, bCol, false, dark);
+                outGlintPath!.Visibility = Visibility.Visible;
+                outGlintPath.Data = outSolidGlintGeo;
+                outGlintPath.Fill = ProtocolTheme.CreateGlintBrush(bHi, CompensateRestingAlpha(dark ? (byte)112 : (byte)88));
+            }
+
+            // 2. Paint masked foreground solid disc into off-view sampled wipeSourceHost
+            Color fgCol = ProtocolTheme.OutputColor(fgMode, model, false, false);
+            Color fgHi = ProtocolTheme.OutputHiColor(fgMode, model, false, false);
+            wipeBodyPath.Data = wipeSolidGeo;
+            wipeBodyPath.Fill = ProtocolTheme.CreateFaceBrush(outPt, orbR, fgCol, false, dark);
+            wipeGlintPath.Data = wipeGlintGeo;
+            wipeGlintPath.Fill = ProtocolTheme.CreateGlintBrush(fgHi, dark ? (byte)112 : (byte)88);
+
+            // 3. Build CompositionMaskBrush with animated vertical LinearGradientBrush
+            var hostVisual = ElementCompositionPreview.GetElementVisual(wipeOverlayHost);
+            var comp = hostVisual.Compositor;
+            var ease = comp.CreateCubicBezierEasingFunction(new Vector2(0.20f, 0.75f), new Vector2(0.25f, 1.0f));
+            var duration = TimeSpan.FromMilliseconds(WipeDurationMs);
+
+            var srcVisual = ElementCompositionPreview.GetElementVisual(wipeSourceHost);
+            var srcSurface = comp.CreateVisualSurface();
+            srcSurface.SourceVisual = srcVisual;
+            srcSurface.SourceOffset = Vector2.Zero;
+            srcSurface.SourceSize = new Vector2((float)canvasW, (float)canvasH);
+            var srcBrush = comp.CreateSurfaceBrush(srcSurface);
+            srcBrush.Stretch = CompositionStretch.None;
+
+            var grad = comp.CreateLinearGradientBrush();
+            grad.MappingMode = CompositionMappingMode.Absolute;
+            grad.ExtendMode = CompositionGradientExtendMode.Clamp;
+            // Reveal: trailing side opaque (255), leading side transparent (0).
+            // Erase (Solid -> Direct): trailing side erased (0), remaining side opaque (255).
+            byte trailAlpha = eraseMode ? (byte)0 : (byte)255;
+            byte leadAlpha = eraseMode ? (byte)255 : (byte)0;
+            grad.ColorStops.Add(comp.CreateColorGradientStop(0.0f, Color.FromArgb(trailAlpha, 255, 255, 255)));
+            grad.ColorStops.Add(comp.CreateColorGradientStop(0.5f, Color.FromArgb(128, 255, 255, 255)));
+            grad.ColorStops.Add(comp.CreateColorGradientStop(1.0f, Color.FromArgb(leadAlpha, 255, 255, 255)));
+
+            float halfF = (float)(WipeFeatherDip * 0.5);
+            float travel = (float)(orbR + halfF);
+            float yStart = (float)oy - dir * travel;
+            float yEnd = (float)oy + dir * travel;
+
+            var startPt0 = new Vector2((float)ox, yStart - dir * halfF);
+            var endPt0 = new Vector2((float)ox, yStart + dir * halfF);
+            var startPt1 = new Vector2((float)ox, yEnd - dir * halfF);
+            var endPt1 = new Vector2((float)ox, yEnd + dir * halfF);
+
+            grad.StartPoint = startPt0;
+            grad.EndPoint = endPt0;
+
+            var maskVisual = comp.CreateSpriteVisual();
+            maskVisual.Size = new Vector2((float)canvasW, (float)canvasH);
+            maskVisual.Brush = grad;
+
+            var maskSurface = comp.CreateVisualSurface();
+            maskSurface.SourceVisual = maskVisual;
+            maskSurface.SourceOffset = Vector2.Zero;
+            maskSurface.SourceSize = new Vector2((float)canvasW, (float)canvasH);
+            var maskBrush = comp.CreateSurfaceBrush(maskSurface);
+            maskBrush.Stretch = CompositionStretch.None;
+
+            var compositeMask = comp.CreateMaskBrush();
+            compositeMask.Source = srcBrush;
+            compositeMask.Mask = maskBrush;
+
+            var overlaySprite = comp.CreateSpriteVisual();
+            overlaySprite.Size = new Vector2((float)canvasW, (float)canvasH);
+            overlaySprite.Brush = compositeMask;
+            ElementCompositionPreview.SetElementChildVisual(wipeOverlayHost, overlaySprite);
+
+            // 4. Animate vertical gradient sweep + subtle ±4.5 DIP glyph roll + front shadow/contact fade
+            var batch = comp.CreateScopedBatch(CompositionBatchTypes.Animation);
+
+            var animStart = comp.CreateVector2KeyFrameAnimation();
+            animStart.InsertKeyFrame(0.0f, startPt0);
+            animStart.InsertKeyFrame(1.0f, startPt1, ease);
+            animStart.Duration = duration;
+
+            var animEnd = comp.CreateVector2KeyFrameAnimation();
+            animEnd.InsertKeyFrame(0.0f, endPt0);
+            animEnd.InsertKeyFrame(1.0f, endPt1, ease);
+            animEnd.Duration = duration;
+
+            grad.StartAnimation("StartPoint", animStart);
+            grad.StartAnimation("EndPoint", animEnd);
+
+            AnimateGlyphRoll(comp, fromMode, toMode, dir, duration, ease);
+
+            if (fromDirect != toDirect)
+            {
+                float targetShadow = toDirect ? 0f : 1f;
+                if (!toDirect)
+                {
+                    frontShadowEllipse!.Visibility = Visibility.Visible;
+                    frontShadowEllipse.Fill = ProtocolTheme.CreateLocalShadowBrush(ProtocolTheme.OutputColor(toMode, model, false, false), isFront: true, dark);
+                    inContactPath!.Visibility = Visibility.Visible;
+                    inContactPath.Fill = ProtocolTheme.CreateContactShadeBrush(outPt, cutR, dark);
+                }
+                AnimateElementOpacity(frontShadowEllipse!, toDirect ? 1f : 0f, targetShadow, duration, ease);
+                AnimateElementOpacity(inContactPath!, toDirect ? 1f : 0f, targetShadow, duration, ease);
+            }
+            else if (!toDirect && frontShadowEllipse != null)
+            {
+                frontShadowEllipse.Fill = ProtocolTheme.CreateLocalShadowBrush(ProtocolTheme.OutputColor(toMode, model, false, false), isFront: true, dark);
+            }
+
+            batch.End();
+            batch.Completed += (_, _) =>
+            {
+                if (wipeGeneration != myGen) return;
+                CompleteWipe();
+            };
+        }
+        catch
+        {
+            // Graceful deterministic fallback if visual surface creation fails
+            CompleteWipe();
+        }
+    }
+
+    void AnimateGlyphRoll(Compositor comp, OutputMode fromMode, OutputMode toMode, int dir, TimeSpan duration, CompositionEasingFunction ease)
+    {
+        if (outGlyphLayer == null || outIncomingGlyphLayer == null) return;
+
+        var white = new SolidColorBrush(Color.FromArgb(255, 255, 255, 255));
+        float shift = (float)(dir * GlyphRollDip);
+
+        // Outgoing glyph rolls gently in travel direction and fades out by mid-wipe
+        var outFill = fromMode != OutputMode.Direct ? outGlyphFills[(int)fromMode] : null;
+        var outStroke = fromMode != OutputMode.Direct ? outGlyphStrokes[(int)fromMode] : null;
+        outGlyphFillPath!.Visibility = outFill != null ? Visibility.Visible : Visibility.Collapsed;
+        if (outFill != null) { outGlyphFillPath.Data = outFill; outGlyphFillPath.Fill = white; }
+        outGlyphStrokePath!.Visibility = outStroke != null ? Visibility.Visible : Visibility.Collapsed;
+        if (outStroke != null) { outGlyphStrokePath.Data = outStroke; outGlyphStrokePath.Stroke = white; }
+
+        ElementCompositionPreview.SetIsTranslationEnabled(outGlyphLayer, true);
+        var outV = ElementCompositionPreview.GetElementVisual(outGlyphLayer);
+        var outOp = comp.CreateScalarKeyFrameAnimation();
+        outOp.InsertKeyFrame(0.0f, 1.0f);
+        outOp.InsertKeyFrame(0.48f, 0.0f, ease);
+        outOp.InsertKeyFrame(1.0f, 0.0f);
+        outOp.Duration = duration;
+        var outTr = comp.CreateVector3KeyFrameAnimation();
+        outTr.InsertKeyFrame(0.0f, Vector3.Zero);
+        outTr.InsertKeyFrame(0.55f, new Vector3(0f, shift, 0f), ease);
+        outTr.Duration = duration;
+        outV.StartAnimation("Opacity", outOp);
+        outV.StartAnimation("Translation", outTr);
+
+        // Incoming glyph enters from -shift and settles cleanly to 0 in second half
+        var inFill = toMode != OutputMode.Direct ? outIncomingGlyphFills[(int)toMode] : null;
+        var inStroke = toMode != OutputMode.Direct ? outIncomingGlyphStrokes[(int)toMode] : null;
+        if (inFill != null || inStroke != null)
+        {
+            outIncomingGlyphLayer.Visibility = Visibility.Visible;
+            outIncomingGlyphFillPath!.Visibility = inFill != null ? Visibility.Visible : Visibility.Collapsed;
+            if (inFill != null) { outIncomingGlyphFillPath.Data = inFill; outIncomingGlyphFillPath.Fill = white; }
+            outIncomingGlyphStrokePath!.Visibility = inStroke != null ? Visibility.Visible : Visibility.Collapsed;
+            if (inStroke != null) { outIncomingGlyphStrokePath.Data = inStroke; outIncomingGlyphStrokePath.Stroke = white; }
+
+            ElementCompositionPreview.SetIsTranslationEnabled(outIncomingGlyphLayer, true);
+            var inV = ElementCompositionPreview.GetElementVisual(outIncomingGlyphLayer);
+            var inOp = comp.CreateScalarKeyFrameAnimation();
+            inOp.InsertKeyFrame(0.0f, 0.0f);
+            inOp.InsertKeyFrame(0.42f, 0.0f);
+            inOp.InsertKeyFrame(1.0f, 1.0f, ease);
+            inOp.Duration = duration;
+            var inTr = comp.CreateVector3KeyFrameAnimation();
+            inTr.InsertKeyFrame(0.0f, new Vector3(0f, -shift, 0f));
+            inTr.InsertKeyFrame(0.42f, new Vector3(0f, -shift, 0f));
+            inTr.InsertKeyFrame(1.0f, Vector3.Zero, ease);
+            inTr.Duration = duration;
+            inV.StartAnimation("Opacity", inOp);
+            inV.StartAnimation("Translation", inTr);
+        }
+        else
+        {
+            outIncomingGlyphLayer.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    static void AnimateElementOpacity(UIElement el, float from, float to, TimeSpan duration, CompositionEasingFunction ease)
+    {
+        var v = ElementCompositionPreview.GetElementVisual(el);
+        var a = v.Compositor.CreateScalarKeyFrameAnimation();
+        a.InsertKeyFrame(0.0f, from);
+        a.InsertKeyFrame(1.0f, to, ease);
+        a.Duration = duration;
+        v.StartAnimation("Opacity", a);
+    }
+
+    void CompleteWipe()
+    {
+        DetachWipeVisuals();
+        wipeActive = false;
+
+        if (queuedWipe is { } next && next.Mode != this.mode && MotionAllowed && !paused && !waiting)
+        {
+            queuedWipe = null;
+            StartVerticalGradientWipe(this.mode, next.Mode, next.Direction);
+            return;
+        }
+        queuedWipe = null;
+        ApplyAll(force: true);
+    }
+
+    void CancelWipe(bool restoreFinal)
+    {
+        wipeGeneration++;
+        queuedWipe = null;
+        if (!wipeActive) return;
+        wipeActive = false;
+        DetachWipeVisuals();
+        if (restoreFinal) ApplyAll(force: true);
+    }
+
+    void DetachWipeVisuals()
+    {
+        if (wipeOverlayHost != null)
+            ElementCompositionPreview.SetElementChildVisual(wipeOverlayHost, null);
+
+        if (outGlyphLayer != null)
+        {
+            var v = ElementCompositionPreview.GetElementVisual(outGlyphLayer);
+            v.StopAnimation("Opacity");
+            v.StopAnimation("Translation");
+            v.Opacity = 1.0f;
+            ElementCompositionPreview.SetIsTranslationEnabled(outGlyphLayer, true);
+            v.Properties.InsertVector3("Translation", Vector3.Zero);
+        }
+        if (outIncomingGlyphLayer != null)
+        {
+            var v = ElementCompositionPreview.GetElementVisual(outIncomingGlyphLayer);
+            v.StopAnimation("Opacity");
+            v.StopAnimation("Translation");
+            outIncomingGlyphLayer.Visibility = Visibility.Collapsed;
+        }
+        if (frontShadowEllipse != null) SetCompositionOpacity(frontShadowEllipse, 1.0f);
+        if (inContactPath != null) SetCompositionOpacity(inContactPath, 1.0f);
     }
 
     OrbState ResolveState() =>
@@ -902,6 +1318,29 @@ internal sealed class DualCircleOrb : Grid
         : waiting ? OrbState.Waiting
         : direct || mode == OutputMode.Direct ? OrbState.Direct
         : OrbState.Connected;
+
+    void UpdateTelemetryOnly()
+    {
+        OrbState state = ResolveState();
+        bool isEdge = ProtocolTheme.IsEdge(model);
+        bool hc = AccessSettings.HighContrast;
+
+        bool showBat = state == OrbState.Connected && battery >= 0;
+        var batKey = (battery, charging, showBat, isEdge, dark, hc);
+        if (lastBatteryKey != batKey)
+        {
+            lastBatteryKey = batKey;
+            ApplyBatteryTelemetry(showBat, hc);
+        }
+
+        bool showManaged = state == OrbState.Connected && managed;
+        var manKey = (showManaged, isEdge, dark, hc);
+        if (lastManagedKey != manKey)
+        {
+            lastManagedKey = manKey;
+            ApplyManagedTelemetry(showManaged, hc);
+        }
+    }
 
     void ApplyAll(bool force)
     {
@@ -953,7 +1392,6 @@ internal sealed class DualCircleOrb : Grid
         Color outBase = ProtocolTheme.OutputColor(mode, model, isPaused, isWaiting);
         Color outHi = ProtocolTheme.OutputHiColor(mode, model, isPaused, isWaiting);
 
-        // Input & Output body geometry + satin-enamel brush
         if (hc)
         {
             Brush fg = (Brush)Application.Current.Resources["SystemControlForegroundBaseHighBrush"];
@@ -976,7 +1414,6 @@ internal sealed class DualCircleOrb : Grid
             return;
         }
 
-        // Input body
         if (isWaiting)
         {
             inBodyPath.Data = inWaitingGeo;
@@ -990,7 +1427,6 @@ internal sealed class DualCircleOrb : Grid
                 : ProtocolTheme.CreateFaceBrush(inPt, orbR, inBase, isPaused, dark);
         }
 
-        // Output body
         if (isWaiting)
         {
             outBodyPath.Data = outWaitingGeo;
@@ -1009,7 +1445,6 @@ internal sealed class DualCircleOrb : Grid
                 : ProtocolTheme.CreateFaceBrush(outPt, orbR, outBase, isPaused, dark);
         }
 
-        // Local depth pools & contact shade (Hero only)
         if (size == OrbSize.Hero)
         {
             bool showRearShadow = isConnected || isDirect;
@@ -1020,14 +1455,19 @@ internal sealed class DualCircleOrb : Grid
             bool showFrontShadow = isConnected;
             frontShadowEllipse!.Visibility = showFrontShadow ? Visibility.Visible : Visibility.Collapsed;
             if (showFrontShadow)
+            {
+                SetCompositionOpacity(frontShadowEllipse, 1.0f);
                 frontShadowEllipse.Fill = ProtocolTheme.CreateLocalShadowBrush(outBase, isFront: true, dark);
+            }
 
             inContactPath!.Visibility = isConnected ? Visibility.Visible : Visibility.Collapsed;
             if (isConnected)
+            {
+                SetCompositionOpacity(inContactPath, 1.0f);
                 inContactPath.Fill = ProtocolTheme.CreateContactShadeBrush(outPt, cutR, dark);
+            }
         }
 
-        // Tapered convex glints (Hero & Core; disabled in Waiting/Paused)
         if (size != OrbSize.Mini)
         {
             bool showInGlint = isConnected || isDirect;
@@ -1074,7 +1514,6 @@ internal sealed class DualCircleOrb : Grid
             }
         }
 
-        // Vector inlays (crisp opaque white; no drop-shadow)
         ApplyGlyphs(state, new SolidColorBrush(Color.FromArgb(255, 255, 255, 255)));
     }
 
@@ -1130,17 +1569,12 @@ internal sealed class DualCircleOrb : Grid
 
             Color valColor;
             if (battery <= 20 && !charging)
-            {
                 valColor = dark ? ProtocolTheme.AmberWarn : ProtocolTheme.AmberWarnDarkText;
-            }
             else if (dark)
-            {
                 valColor = ProtocolTheme.WithAlpha(ProtocolTheme.InputHiColor(model, false, false), 208);
-            }
             else
-            {
                 valColor = ProtocolTheme.WithAlpha(ProtocolTheme.InputTextColor(model, false, false, dark: false), 220);
-            }
+
             batteryValuePath.Stroke = new SolidColorBrush(valColor);
         }
 
@@ -1154,7 +1588,6 @@ internal sealed class DualCircleOrb : Grid
         batteryValuePath.Visibility = Visibility.Visible;
         if (pct >= 100)
         {
-            // Identical 236° math with its own dedicated PathGeometry instance
             batteryValuePath.Data = batteryFullValueGeo;
         }
         else
@@ -1197,13 +1630,13 @@ internal sealed class DualCircleOrb : Grid
         AutomationProperties.SetName(this, $"{inName} → {outName}{extra}");
     }
 
-    // ---- Motion: Restrained Glint Pulses & Hover Brightening (Zero Silhouette Shift) ----
+    // ---- Motion: Restrained Glint Pulses & Hover Brightening ----
 
     bool MotionAllowed => size == OrbSize.Hero && !App.Testing && IsLoaded && UiSettings.AnimationsEnabled && !AccessSettings.HighContrast;
 
     internal void FireSignalPulse(bool forwardOutput = true)
     {
-        if (!MotionAllowed) return;
+        if (!MotionAllowed || wipeActive) return;
         long now = Environment.TickCount64;
         if (now - lastPulseTick < 120) return;
         lastPulseTick = now;
@@ -1216,7 +1649,7 @@ internal sealed class DualCircleOrb : Grid
 
     internal void TriggerRumbleShake(int durationMs = 180)
     {
-        if (!MotionAllowed) return;
+        if (!MotionAllowed || wipeActive) return;
         if (outGlintPulsePath is { Visibility: Visibility.Visible })
             PlayGlintPulse(outGlintPulsePath, delayMs: 0, durationMs: Math.Clamp(durationMs, 100, 260));
     }
@@ -1242,7 +1675,7 @@ internal sealed class DualCircleOrb : Grid
 
     void AnimateHoverGlint(UIElement? glint, bool active)
     {
-        if (glint == null || !MotionAllowed) return;
+        if (glint == null || !MotionAllowed || wipeActive) return;
         var v = ElementCompositionPreview.GetElementVisual(glint);
         var a = v.Compositor.CreateScalarKeyFrameAnimation();
         a.InsertKeyFrame(1.0f, active ? 1.0f : 0.85f);
@@ -1270,7 +1703,7 @@ internal sealed class DualCircleOrb : Grid
     static byte CompensateRestingAlpha(byte tableAlpha) =>
         (byte)Math.Min(255, (int)Math.Round(tableAlpha / 0.85));
 
-    // ---- Analytic Circular Hit Testing (Hero Only) ----
+    // ---- Analytic Circular Hit Testing & Detent Wheel Accumulator (Hero Only) ----
 
     HitZone HitTest(Point pos)
     {
@@ -1293,11 +1726,12 @@ internal sealed class DualCircleOrb : Grid
 
         var prev = hoveredZone;
         hoveredZone = zone;
+        if (zone != HitZone.Output) wheelRemainder = 0;
         hitOverlay.SetHandCursor(zone != HitZone.None);
 
         ToolTipService.SetToolTip(hitOverlay, zone switch
         {
-            HitZone.Output => "点击切换输出模式 · 滚轮快速切换",
+            HitZone.Output => "滚轮上下滚动渐变切换模式 · 单击直连/恢复",
             HitZone.Input => "点击测试实体手柄震动 / 4ch 触觉",
             _ => null
         });
@@ -1315,6 +1749,7 @@ internal sealed class DualCircleOrb : Grid
         if (hoveredZone == HitZone.Input) AnimateHoverGlint(inGlintPath, false);
         else if (hoveredZone == HitZone.Output) AnimateHoverGlint(outGlintPath, false);
         hoveredZone = HitZone.None;
+        wheelRemainder = 0;
         hitOverlay.SetHandCursor(false);
     }
 
@@ -1325,28 +1760,52 @@ internal sealed class DualCircleOrb : Grid
         if (!pt.Properties.IsLeftButtonPressed) return;
 
         var zone = HitTest(pt.Position);
-        if (zone == HitZone.Output)
+        if (zone != HitZone.None)
         {
+            pressedZone = zone;
+            hitOverlay.CapturePointer(e.Pointer);
             e.Handled = true;
-            OutputClicked?.Invoke();
         }
-        else if (zone == HitZone.Input)
-        {
-            e.Handled = true;
-            InputClicked?.Invoke();
-        }
+    }
+
+    void OnStagePointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (hitOverlay == null || pressedZone == HitZone.None) return;
+        var started = pressedZone;
+        pressedZone = HitZone.None;
+        hitOverlay.ReleasePointerCapture(e.Pointer);
+
+        var zone = HitTest(e.GetCurrentPoint(hitOverlay).Position);
+        if (zone != started) return;
+
+        e.Handled = true;
+        if (zone == HitZone.Output) OutputClicked?.Invoke();
+        else if (zone == HitZone.Input) InputClicked?.Invoke();
     }
 
     void OnWheelChanged(object sender, PointerRoutedEventArgs e)
     {
-        if (size != OrbSize.Hero) return;
-        int delta = e.GetCurrentPoint(this).Properties.MouseWheelDelta;
+        if (size != OrbSize.Hero || hitOverlay == null) return;
+        var pt = e.GetCurrentPoint(hitOverlay);
+        // Only consume vertical wheel over the Output Orb (including Direct hole); let outer ScrollViewer scroll elsewhere!
+        if (pt.Properties.IsHorizontalMouseWheel || HitTest(pt.Position) != HitZone.Output) return;
+
+        int delta = pt.Properties.MouseWheelDelta;
         if (delta == 0) return;
 
         e.Handled = true;
         long now = Environment.TickCount64;
-        if (now - lastWheelTick < 110) return;
+        if (now - lastWheelTick > WheelIdleResetMs || (wheelRemainder != 0 && Math.Sign(wheelRemainder) != Math.Sign(delta)))
+            wheelRemainder = 0;
         lastWheelTick = now;
-        ModeScrolled?.Invoke(delta > 0 ? -1 : 1);
+
+        wheelRemainder += delta;
+        int detents = wheelRemainder / WheelDetentUnits;
+        if (detents == 0) return;
+
+        wheelRemainder -= detents * WheelDetentUnits;
+        // Negative wheel delta (scroll down) = +1 (next mode, top->bottom wipe);
+        // Positive wheel delta (scroll up) = -1 (previous mode, bottom->top wipe).
+        ModeScrolled?.Invoke(-detents);
     }
 }

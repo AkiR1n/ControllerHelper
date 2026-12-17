@@ -4,107 +4,50 @@ using System.Linq;
 using System.Numerics;
 using System.Threading.Tasks;
 using Microsoft.UI.Text;
-using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.Windows.Storage.Pickers;
+using Windows.System;
 using Windows.UI;
 
 namespace ControllerHelper;
 
+// Reusable 448x552 Companion Acrylic Popout Host owned by the Primary Tray Popover.
+// Serves Per-Game Auto-Profiles, Button & Stick Mapping, Advanced Feel, Keyboard Mapping,
+// Software Settings (General / Drivers + 1000Hz Overclock / Appearance & About), and Operation Log.
 public sealed partial class Dashboard : UserControl
 {
     readonly App app;
     readonly Window window;
     internal readonly GlassBackdrop backdrop;
-    internal readonly DualCircleOrb LiveOrb;
-    internal readonly DualCircleOrb FooterOrb;
-    OutputMode[] activeModes = [];
-    Button[] modeOrbButtons = [];
-    ProtocolSwatch[] modeOrbDots = [];
-    TextBlock[] modeOrbLabels = [];
     readonly bool editor = true;
 
     bool syncing;
-    bool preferences;
     bool navigating;
-    OutputMode lastVirtualMode = OutputMode.XInput;
     string lastModel = "";
+    InputPreview? embeddedLog;
 
+    internal CompanionRoute Route { get; private set; } = CompanionRoute.None;
     internal bool EditorPending { get; private set; }
-    internal void PrepareEditor()
-    {
-        if (EditorPending) BuildEditor();
-    }
+    internal Slider? motor;
+    internal bool OutputReady { get; private set; }
 
-    // Tabs mapping:
-    // Profile tabs: 0 = 按键映射, 1 = 摇杆与曲线, 2 = 反馈与扩展
-    // Settings tabs: 0 -> 7 (通用与快捷键), 1 -> 4 (驱动与接管), 2 -> 6 (外观与关于)
-    internal int Tab => preferences
-        ? SettingsTabs.Items.IndexOf(SettingsTabs.SelectedItem) switch { 1 => 4, 2 => 6, _ => 7 }
-        : Math.Max(0, Tabs.Items.IndexOf(Tabs.SelectedItem));
-
-    internal void Navigate(int tab)
+    internal int Tab => Route switch
     {
-        navigating = true;
-        preferences = tab >= 4;
-        DeviceScroll.Visibility = preferences ? Visibility.Collapsed : Visibility.Visible;
-        Grid.SetColumn(Editor, preferences ? 0 : 1);
-        Grid.SetColumnSpan(Editor, preferences ? 2 : 1);
-        BackToProfile.Visibility = preferences ? Visibility.Visible : Visibility.Collapsed;
-        BackToProfile.KeyboardAccelerators[0].IsEnabled = preferences;
-        Rename.Visibility = ProfilePath.Visibility = ProfileHeaderTools.Visibility = ProtocolBarHost.Visibility =
-            preferences ? Visibility.Collapsed : Visibility.Visible;
-        if (preferences)
-        {
-            PreviewBanner.Visibility = Visibility.Collapsed;
-            ProfileIconHost.Visibility = Visibility.Collapsed;
-        }
-        Tabs.Visibility = preferences || Edited.Mode == OutputMode.Direct ? Visibility.Collapsed : Visibility.Visible;
-        SettingsTabs.Visibility = preferences ? Visibility.Visible : Visibility.Collapsed;
-        Describe(Preferences, preferences ? "返回方案" : "软件设置");
-        Preferences.Style = (Style)Application.Current.Resources[preferences ? "AccentButtonStyle" : "SubtleButtonStyle"];
-        if (preferences)
-        {
-            int settingsIdx = tab switch { 4 => 1, 5 or 6 => 2, _ => 0 };
-            SettingsTabs.SelectedItem = SettingsTabs.Items[settingsIdx];
-        }
-        else
-        {
-            Tabs.SelectedItem = Tabs.Items[Math.Clamp(tab, 0, Tabs.Items.Count - 1)];
-        }
-        navigating = false;
-        Sync();
-        BuildEditor();
-    }
-
-    void Heading()
-    {
-        ProfileTitle.Text = preferences ? "软件设置" : Edited.Title;
-        string path = app.index == 0 ? "没有匹配的游戏时使用此方案" : Edited.Exe;
-        if (path != ProfilePath.Text)
-        {
-            ProfilePath.Text = path;
-            ToolTipService.SetToolTip(ProfilePath, path);
-        }
-        if (!preferences)
-        {
-            var icon = app.index > 0 ? ExeIcon.Get(Edited.Exe, large: true) : null;
-            ProfileIconHost.Visibility = Visibility.Visible;
-            ProfileIconHost.Background = GlassBackdrop.CardFill(ActualTheme == ElementTheme.Dark, app.Look.Glass);
-            ProfileIconHost.Child = icon != null
-                ? new Image { Source = icon, Width = 22, Height = 22 }
-                : new FontIcon { Glyph = app.index == 0 ? "\uE774" : "\uE7FC", FontSize = 16, Opacity = 0.85 };
-        }
-    }
+        CompanionRoute.Mapping or CompanionRoute.KeyboardMapping => 0,
+        CompanionRoute.Axes => 1,
+        CompanionRoute.Feel => 2,
+        CompanionRoute.SettingsDrivers => 4,
+        CompanionRoute.SettingsAbout => 6,
+        CompanionRoute.SettingsGeneral => 7,
+        _ => 0
+    };
 
     Profile Edited => app.Edited;
-    internal Slider? motor;
-    internal OperationLog Journal => Activity;
-    internal Button QuickButton => Quick;
-    internal bool OutputReady { get; private set; }
+    string CurrentModelName => !string.IsNullOrEmpty(app.engine?.Current.Model) ? app.engine.Current.Model : lastModel;
 
     internal Dashboard(App owner, Window host)
     {
@@ -112,198 +55,449 @@ public sealed partial class Dashboard : UserControl
         window = host;
         InitializeComponent();
 
-        backdrop = new GlassBackdrop(window, GlassRole.Workbench, true, app.Look.Glass);
+        backdrop = new GlassBackdrop(window, GlassRole.Flyout, true, app.Look.Glass);
         GlassBackdrop.ApplyWindowCorners(App.Handle(window), round: true);
 
-        Activity.Setup();
-
-        // Mount Living Dual-Orb in Left Live Card & Mini Dual-Orb in Footer
-        LiveOrb = new DualCircleOrb(OrbSize.Hero);
-        LiveOrbHost.Children.Add(LiveOrb);
-        LiveOrb.OutputClicked += () =>
-        {
-            if (app.Paused) app.TogglePause();
-            else app.Mode(Edited.Mode == OutputMode.Direct ? lastVirtualMode : OutputMode.Direct);
-        };
-        LiveOrb.InputClicked += async () =>
-        {
-            LiveOrb.FireSignalPulse(Edited.Mode != OutputMode.Direct);
-            if (Edited.Mode == OutputMode.Direct)
-            {
-                string msg = await Task.Run(AudioGuard.PlayQuadHapticsTest);
-                app.NotifyHud("4 声道触觉测试", msg);
-            }
-            else if (app.engine is { Current: { Virtual: true, Raw: not null } } eng && !app.Paused)
-            {
-                eng.TestRumble(0x6565);
-                LiveOrb.TriggerRumbleShake(240);
-            }
-        };
-        LiveOrb.ModeScrolled += step =>
-        {
-            if (activeModes.Length == 0) return;
-            int cur = Array.IndexOf(activeModes, Edited.Mode);
-            int next = (Math.Max(0, cur) + step + activeModes.Length) % activeModes.Length;
-            SelectModeFromBar(activeModes[next]);
-        };
-
-        FooterOrb = new DualCircleOrb(OrbSize.Mini);
-        FooterOrbHost.Children.Add(FooterOrb);
-
-        // Build Right-Side Dynamic 4/5-Orb Protocol Selector Bar
-        RebuildProtocolBar(ProtocolTheme.StandardModes);
-
-        ProfileMoreMenu.Opening += (_, _) => PopulateProfileMoreMenu();
-
-        LogButton.Click += (_, _) => app.ShowPreview();
-        Art.Click += (_, _) => app.ShowPreview();
-        RadialBtn.Click += (_, _) => app.ToggleRadialOverlay(fromGamepad: false);
-        Quick.Click += (_, _) => app.ShowQuick();
-        Retry.Click += (_, _) => { if (app.engine != null) app.engine.Restart = true; app.RefreshInfo(); };
-        Quit.Click += (_, _) => app.Quit();
-        Theme.Click += async (_, _) => { app.Look.FollowSystem = false; await app.SwitchTheme(RequestedTheme != ElementTheme.Dark); };
-
-        ShieldButton.Click += async (_, _) => await Guard(ToggleHidHideAsync);
-        Pause.Click += (_, _) => app.TogglePause();
-        PreviewButton.Click += (_, _) => app.TogglePreviewProfile();
-
-        BackToProfile.KeyboardAccelerators[0].IsEnabled = false;
-        BackToProfile.Click += (_, _) =>
-        {
-            if (!preferences || app.Busy) return;
-            Navigate(Math.Max(0, Tabs.Items.IndexOf(Tabs.SelectedItem)));
-            Tabs.SelectedItem?.Focus(FocusState.Programmatic);
-        };
-
-        Preferences.Click += (_, _) =>
+        BackBtn.Click += (_, _) =>
         {
             if (app.Busy) return;
-            if (preferences) Navigate(Math.Max(0, Tabs.Items.IndexOf(Tabs.SelectedItem)));
-            else Navigate(7);
+            app.Coordinator.CloseCompanion();
+        };
+        CloseBtn.Click += (_, _) =>
+        {
+            if (app.Busy) return;
+            app.Coordinator.CloseCompanion();
+        };
+
+        MappingTabs.SelectionChanged += (_, _) =>
+        {
+            if (navigating) return;
+            int idx = MappingTabs.Items.IndexOf(MappingTabs.SelectedItem);
+            var next = idx == 1 ? CompanionRoute.Axes : CompanionRoute.Mapping;
+            if (next != Route) ShowRoute(next);
+        };
+        KeyboardTabs.SelectionChanged += (_, _) =>
+        {
+            if (navigating) return;
+            int idx = KeyboardTabs.Items.IndexOf(KeyboardTabs.SelectedItem);
+            var next = idx == 1 ? CompanionRoute.Axes : CompanionRoute.KeyboardMapping;
+            if (next != Route) ShowRoute(next);
+        };
+        SettingsTabs.SelectionChanged += (_, _) =>
+        {
+            if (navigating) return;
+            int idx = SettingsTabs.Items.IndexOf(SettingsTabs.SelectedItem);
+            var next = idx switch { 1 => CompanionRoute.SettingsDrivers, 2 => CompanionRoute.SettingsAbout, _ => CompanionRoute.SettingsGeneral };
+            if (next != Route) ShowRoute(next);
+        };
+
+        Bind.Click += async (_, _) => await Guard(Pick);
+        Reset.Click += async (_, _) => await Guard(ResetCurrentProfileAsync);
+        Import.Click += async (_, _) => await Guard(ImportAllAsync);
+        Export.Click += async (_, _) => await Guard(ExportAllAsync);
+
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == VirtualKey.Escape && !app.Busy)
+            {
+                app.Coordinator.CloseCompanion();
+                e.Handled = true;
+            }
         };
 
         ConnectLight();
-        DeviceScroll.SizeChanged += (_, _) => FitJournal();
-        DeviceStack.SizeChanged += (_, _) => FitJournal();
-
-        Tabs.SelectedItem = Tabs.Items[0];
-        Tabs.SelectionChanged += (_, _) => { if (!navigating && !preferences) BuildEditor(); };
-        SettingsTabs.SelectionChanged += (_, _) => { if (!navigating && preferences) BuildEditor(); };
         Loaded += (_, _) => Rise(Root);
+    }
 
-        void FitStatus()
+    internal void PrepareEditor()
+    {
+        if (EditorPending) BuildEditor();
+    }
+
+    internal void ShowRoute(CompanionRoute route)
+    {
+        if (route == CompanionRoute.None)
         {
-            double side = Math.Max(Tools.ActualWidth, FooterActions.ActualWidth) + 8;
-            StatusGroup.MaxWidth = Math.Max(0, FooterRow.ActualWidth - 2 * side);
+            FlushPendingTriggerCommit();
+            Route = CompanionRoute.None;
+            TearDownEmbeddedLog();
+            Page.Children.Clear();
+            EditorPending = true;
+            return;
         }
-        FooterRow.SizeChanged += (_, _) => FitStatus();
-        FooterActions.SizeChanged += (_, _) => FitStatus();
-        Tools.SizeChanged += (_, _) => FitStatus();
 
-        Lifetime.SelectionChanged += (_, _) =>
+        navigating = true;
+        Route = route;
+
+        bool isMappingPair = (route is CompanionRoute.Mapping or CompanionRoute.Axes) && Edited.Mode != OutputMode.Keyboard;
+        bool isKbdPair = route == CompanionRoute.KeyboardMapping || (route == CompanionRoute.Axes && Edited.Mode == OutputMode.Keyboard);
+        bool isSettings = route is CompanionRoute.SettingsGeneral or CompanionRoute.SettingsDrivers or CompanionRoute.SettingsAbout;
+        bool isProfiles = route == CompanionRoute.Profiles;
+        bool isLog = route == CompanionRoute.Log;
+
+        SelectorRow.Visibility = isMappingPair || isKbdPair || isSettings ? Visibility.Visible : Visibility.Collapsed;
+        MappingTabs.Visibility = isMappingPair ? Visibility.Visible : Visibility.Collapsed;
+        KeyboardTabs.Visibility = isKbdPair ? Visibility.Visible : Visibility.Collapsed;
+        SettingsTabs.Visibility = isSettings ? Visibility.Visible : Visibility.Collapsed;
+
+        if (isMappingPair)
+            MappingTabs.SelectedItem = MappingTabs.Items[route == CompanionRoute.Axes ? 1 : 0];
+        else if (isKbdPair)
+            KeyboardTabs.SelectedItem = KeyboardTabs.Items[route == CompanionRoute.Axes ? 1 : 0];
+        else if (isSettings)
+            SettingsTabs.SelectedItem = SettingsTabs.Items[route switch { CompanionRoute.SettingsDrivers => 1, CompanionRoute.SettingsAbout => 2, _ => 0 }];
+
+        Scroll.Visibility = isLog ? Visibility.Collapsed : Visibility.Visible;
+        LogHost.Visibility = isLog ? Visibility.Visible : Visibility.Collapsed;
+        if (!isLog) TearDownEmbeddedLog();
+
+        bool showEditorFooter = route is CompanionRoute.Mapping or CompanionRoute.Axes or CompanionRoute.Feel or CompanionRoute.KeyboardMapping;
+        CompanionActions.Visibility = isProfiles || showEditorFooter ? Visibility.Visible : Visibility.Collapsed;
+        ProfileFooterLeft.Visibility = Bind.Visibility = isProfiles ? Visibility.Visible : Visibility.Collapsed;
+        Saved.Visibility = Reset.Visibility = showEditorFooter ? Visibility.Visible : Visibility.Collapsed;
+
+        navigating = false;
+        Heading();
+        BuildEditor();
+    }
+
+    internal void Navigate(int tab)
+    {
+        var route = tab switch
         {
-            if (!syncing && app.index > 0 && Lifetime.SelectedIndex >= 0)
-            {
-                Edited.WhileRunning = Lifetime.SelectedIndex == 1;
-                app.Change();
-            }
+            0 => Edited.Mode == OutputMode.Keyboard ? CompanionRoute.KeyboardMapping : CompanionRoute.Mapping,
+            1 => CompanionRoute.Axes,
+            2 => CompanionRoute.Feel,
+            4 => CompanionRoute.SettingsDrivers,
+            5 or 6 => CompanionRoute.SettingsAbout,
+            7 => CompanionRoute.SettingsGeneral,
+            _ => CompanionRoute.Mapping
         };
-        Auto.Toggled += (_, _) =>
+        ShowRoute(route);
+    }
+
+    void Heading()
+    {
+        RouteTitle.Text = Route switch
         {
-            if (!syncing && app.Config.Auto != Auto.IsOn)
-            {
-                app.Config.Auto = Auto.IsOn;
-                app.Change();
-            }
+            CompanionRoute.Profiles => "自动方案与游戏绑定",
+            CompanionRoute.Mapping or CompanionRoute.Axes => Edited.Mode == OutputMode.Keyboard ? "键盘映射与扳机" : "按键与摇杆配置",
+            CompanionRoute.Feel => "高级手感与反馈",
+            CompanionRoute.KeyboardMapping => "键盘映射配置",
+            CompanionRoute.SettingsGeneral or CompanionRoute.SettingsDrivers or CompanionRoute.SettingsAbout => "软件设置",
+            CompanionRoute.Log => "操作日志",
+            _ => "ControllerHelper"
         };
-        Rename.Click += async (_, _) => await Guard(RenameCurrent);
-        Bind.Click += async (_, _) => await Guard(Pick);
-        RecentApp.Click += async (_, _) => await Guard(async () =>
+
+        RouteSubtitle.Text = Route switch
         {
-            if (!string.IsNullOrEmpty(app.Recent) &&
-                !app.Config.Profiles.Any(p => p.Exe.Equals(app.Recent, StringComparison.OrdinalIgnoreCase)))
+            CompanionRoute.Profiles => $"{app.Config.Profiles.Count} 个方案 · {(app.Config.Auto ? "自动切换已开" : "自动切换已关")}",
+            CompanionRoute.Mapping or CompanionRoute.Axes or CompanionRoute.Feel or CompanionRoute.KeyboardMapping
+                => $"{Edited.Title} · {ProtocolTheme.OutputFullName(Edited.Mode)}",
+            CompanionRoute.SettingsGeneral => "启动、叠加轮盘组合键与全局快捷键",
+            CompanionRoute.SettingsDrivers => "ViGEmBus · HidHide · USB 1000Hz 超频",
+            CompanionRoute.SettingsAbout => $"外观、高透玻璃与更新 · {DebugReport.Version}",
+            CompanionRoute.Log => "仅打开此面板时记录实时手柄输入",
+            _ => ""
+        };
+    }
+
+    void MountEmbeddedLog()
+    {
+        if (embeddedLog == null)
+        {
+            embeddedLog = new InputPreview(app.Events)
+            {
+                RequestedTheme = RequestedTheme,
+                IsTabStop = true
+            };
+            LogHost.Children.Clear();
+            LogHost.Children.Add(embeddedLog);
+            var family = app.Look.Font == "" ? FontFamily.XamlAutoFontFamily : new FontFamily(app.Look.Font);
+            var brush = ThemeSurface.Panel(app.Look, ActualTheme == ElementTheme.Dark, app.BackgroundPhoto != null);
+            embeddedLog.ApplyLook(app.Look, ActualTheme == ElementTheme.Dark, app.BackgroundPhoto, family, brush);
+        }
+    }
+
+    void TearDownEmbeddedLog()
+    {
+        if (embeddedLog != null)
+        {
+            LogHost.Children.Clear();
+            embeddedLog = null;
+        }
+    }
+
+    // ---- Per-Game Auto-Switch Profiles Popout Route ----
+    void ProfilesPage()
+    {
+        bool isDark = ActualTheme == ElementTheme.Dark;
+        string model = CurrentModelName;
+
+        // Top Card: Auto-Switch Toggle + Quick Unbound Foreground Banner
+        var topCard = new StackPanel { Spacing = 8 };
+        var autoToggle = new ToggleSwitch
+        {
+            IsOn = app.Config.Auto,
+            OffContent = "",
+            OnContent = "",
+            MinWidth = 0,
+            Width = 40,
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+        Describe(autoToggle, "自动切换游戏方案");
+        autoToggle.Toggled += (_, _) =>
+        {
+            if (syncing || app.Config.Auto == autoToggle.IsOn) return;
+            app.Config.Auto = autoToggle.IsOn;
+            app.Change();
+            Heading();
+        };
+        SwitchRow(topCard, "前台识别到已绑定游戏时自动切换方案", autoToggle);
+
+        bool unboundRecent = !string.IsNullOrEmpty(app.Recent) &&
+            !app.Config.Profiles.Any(p => p.Exe.Equals(app.Recent, StringComparison.OrdinalIgnoreCase));
+        if (unboundRecent)
+        {
+            var quickRow = new Grid { ColumnSpacing = 8 };
+            quickRow.ColumnDefinitions.Add(new());
+            quickRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            quickRow.Children.Add(new TextBlock
+            {
+                Text = (app.RecentIsForeground ? "前台应用：" : "最近前台：") + Path.GetFileName(app.Recent),
+                FontSize = 12,
+                Opacity = 0.85,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            var quickBtn = new Button { Content = "+ 一键绑定", Height = 26, Padding = new(10, 0, 10, 0), CornerRadius = new(13), FontSize = 11.5 };
+            quickBtn.Click += (_, _) =>
             {
                 int idx = app.Config.Bind(app.Recent);
                 app.Reload(idx);
                 app.Change();
-                app.NotifyHud($"已绑定「{app.Config.Profiles[idx].Title}」", "已启用 Xbox 360 自动切换");
-                return;
-            }
-            await Pick();
+                app.NotifyHud($"已绑定「{app.Config.Profiles[idx].Title}」", "默认启用 Xbox 360 并开启自动切换");
+            };
+            Grid.SetColumn(quickBtn, 1);
+            quickRow.Children.Add(quickBtn);
+            topCard.Children.Add(quickRow);
+        }
+
+        Page.Children.Add(new Border
+        {
+            Style = (Style)Resources["Card"],
+            Background = GlassBackdrop.CardFill(isDark, app.Look.Glass),
+            BorderBrush = GlassBackdrop.SpecularBorder(isDark),
+            Child = topCard
         });
-        Reset.Click += async (_, _) => await Guard(ResetCurrentProfileAsync);
-        Import.Click += async (_, _) => await Guard(ImportAllAsync);
-        Export.Click += async (_, _) => await Guard(ExportAllAsync);
+
+        // Profile Rows (56-high cards with 24px ExeIcon, title/path, mode swatch, live/preview/editing badge, overflow menu)
+        for (int i = 0; i < app.Config.Profiles.Count; i++)
+        {
+            int idx = i;
+            var p = app.Config.Profiles[i];
+            bool selected = idx == app.index;
+            bool isLive = p == app.active;
+            bool isPreviewing = selected && app.PreviewingProfile;
+            var modeColor = ProtocolTheme.OutputColor(p.Mode, model, false, false);
+
+            var iconImg = idx > 0 ? ExeIcon.Get(p.Exe, large: true) : null;
+            FrameworkElement iconEl = iconImg != null
+                ? new Image { Source = iconImg, Width = 24, Height = 24, VerticalAlignment = VerticalAlignment.Center }
+                : new FontIcon { Glyph = idx == 0 ? "\uE774" : "\uE7FC", FontSize = 18, Opacity = 0.86, VerticalAlignment = VerticalAlignment.Center };
+
+            var iconBox = new Border
+            {
+                Width = 34,
+                Height = 34,
+                CornerRadius = new CornerRadius(9),
+                Background = GlassBackdrop.CardFill(isDark, app.Look.Glass),
+                Child = iconEl
+            };
+
+            var nameLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            nameLine.Children.Add(new TextBlock
+            {
+                Text = p.Title,
+                FontSize = 13,
+                FontWeight = selected ? FontWeights.SemiBold : FontWeights.Medium,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxWidth = 170,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            if (isPreviewing || isLive || selected)
+            {
+                string badgeText = isPreviewing ? "试玩" : isLive ? "生效" : "编辑中";
+                Color badgeColor = isPreviewing ? ProtocolTheme.XInput : isLive ? modeColor : ProtocolTheme.Keyboard;
+                nameLine.Children.Add(new Border
+                {
+                    Padding = new Thickness(6, 1, 6, 2),
+                    CornerRadius = new CornerRadius(8),
+                    Background = new SolidColorBrush(ProtocolTheme.WithAlpha(badgeColor, isDark ? (byte)54 : (byte)38)),
+                    BorderBrush = new SolidColorBrush(ProtocolTheme.WithAlpha(badgeColor, 160)),
+                    BorderThickness = new Thickness(1),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock { Text = badgeText, FontSize = 10, FontWeight = FontWeights.SemiBold }
+                });
+            }
+
+            var subLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            var swatch = new ProtocolSwatch(11, directBandWidth: 2.0, withGlint: false) { VerticalAlignment = VerticalAlignment.Center };
+            swatch.Update(p.Mode, model, isDark);
+            subLine.Children.Add(swatch);
+            string subInfo = idx == 0
+                ? $"{ProtocolTheme.OutputShortName(p.Mode)} · 未匹配游戏时使用"
+                : $"{ProtocolTheme.OutputShortName(p.Mode)} · {((p.WhileRunning ?? app.Config.KeepRunning) ? "启动即生效" : "仅前台生效")}";
+            subLine.Children.Add(new TextBlock { Text = subInfo, FontSize = 11.5, Opacity = 0.72, TextTrimming = TextTrimming.CharacterEllipsis });
+
+            var textCol = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Children = { nameLine, subLine } };
+
+            var moreMenu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
+            PopulateProfileRowMenu(moreMenu, idx);
+            var moreBtn = new Button
+            {
+                Width = 30,
+                Height = 30,
+                Padding = new Thickness(0),
+                CornerRadius = new CornerRadius(8),
+                Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
+                Content = new FontIcon { Glyph = "\uE712", FontSize = 14 },
+                Flyout = moreMenu
+            };
+            Describe(moreBtn, $"更多操作 · {p.Title}");
+
+            var rowGrid = new Grid { ColumnSpacing = 10 };
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition());
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            rowGrid.Children.Add(iconBox);
+            Grid.SetColumn(textCol, 1);
+            Grid.SetColumn(moreBtn, 2);
+            rowGrid.Children.Add(textCol);
+            rowGrid.Children.Add(moreBtn);
+
+            var selectBtn = new Button
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(10, 9, 8, 9),
+                MinHeight = 56,
+                CornerRadius = new CornerRadius(12),
+                BorderThickness = new Thickness(selected ? 1.4 : 1),
+                Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
+                Background = selected
+                    ? new SolidColorBrush(isDark ? Color.FromArgb(48, 255, 255, 255) : Color.FromArgb(32, 15, 23, 42))
+                    : GlassBackdrop.CardFill(isDark, app.Look.Glass),
+                BorderBrush = selected
+                    ? new SolidColorBrush(ProtocolTheme.WithAlpha(modeColor, 180))
+                    : GlassBackdrop.SpecularBorder(isDark),
+                Content = rowGrid
+            };
+            ToolTipService.SetToolTip(selectBtn, idx == 0 ? "全局默认方案" : $"{p.Title}\n{p.Exe}");
+            selectBtn.Click += (_, _) => app.Select(idx);
+            Page.Children.Add(selectBtn);
+        }
+
+        Hint(Page, "点击任意方案即可在左侧主面板直接滚动切换输出模式与滑块；绑定新游戏默认使用 Xbox 360 并在游戏运行期间保持生效。");
     }
 
-    void SelectModeFromBar(OutputMode mode)
+    void PopulateProfileRowMenu(MenuFlyout menu, int idx)
     {
-        if (app.Paused) app.TogglePause();
-        if (mode != OutputMode.Direct) lastVirtualMode = mode;
-        app.Mode(mode);
-        LiveOrb.FireSignalPulse(mode != OutputMode.Direct);
-    }
+        var p = app.Config.Profiles[idx];
 
-    void PopulateProfileMoreMenu()
-    {
-        ProfileMoreMenu.Items.Clear();
+        if (p != app.active || (idx == app.index && app.PreviewingProfile))
+        {
+            bool stopPreview = idx == app.index && app.PreviewingProfile;
+            var previewItem = new MenuFlyoutItem
+            {
+                Text = stopPreview ? "停止临时试玩" : "临时试玩此方案",
+                Icon = new FontIcon { Glyph = stopPreview ? "\uE71A" : "\uE768" }
+            };
+            previewItem.Click += (_, _) =>
+            {
+                if (app.index != idx) app.Select(idx);
+                app.TogglePreviewProfile();
+            };
+            menu.Items.Add(previewItem);
+        }
+
+        var renameItem = new MenuFlyoutItem { Text = "重命名方案…", Icon = new FontIcon { Glyph = "\uE70F" } };
+        renameItem.Click += async (_, _) => await Guard(async () =>
+        {
+            if (app.index != idx) app.Select(idx);
+            await RenameCurrent();
+        });
+        menu.Items.Add(renameItem);
+
+        if (idx > 0)
+        {
+            bool keep = p.WhileRunning ?? app.Config.KeepRunning;
+            var lifeSub = new MenuFlyoutSubItem { Text = "生效时机", Icon = new FontIcon { Glyph = "\uE823" } };
+            var fgOnly = new ToggleMenuFlyoutItem { Text = "仅在前台时生效", IsChecked = !keep };
+            var whileRun = new ToggleMenuFlyoutItem { Text = "启动即生效，直到退出", IsChecked = keep };
+            fgOnly.Click += (_, _) => { p.WhileRunning = false; app.Change(); BuildEditor(); };
+            whileRun.Click += (_, _) => { p.WhileRunning = true; app.Change(); BuildEditor(); };
+            lifeSub.Items.Add(fgOnly);
+            lifeSub.Items.Add(whileRun);
+            menu.Items.Add(lifeSub);
+        }
 
         if (app.Config.Profiles.Count > 1)
         {
             var copySub = new MenuFlyoutSubItem { Text = "从其他方案复制参数", Icon = new FontIcon { Glyph = "\uE8C8" } };
-            for (int i = 0; i < app.Config.Profiles.Count; i++)
+            for (int j = 0; j < app.Config.Profiles.Count; j++)
             {
-                if (i == app.index) continue;
-                int srcIdx = i;
-                var src = app.Config.Profiles[i];
+                if (j == idx) continue;
+                var src = app.Config.Profiles[j];
                 var item = new MenuFlyoutItem { Text = $"{src.Title} ({ProtocolTheme.OutputShortName(src.Mode)})" };
                 item.Click += async (_, _) => await Guard(async () =>
                 {
-                    if (!await Confirm("复制参数", $"将「{src.Title}」的映射、摇杆、反馈与输出模式复制到「{Edited.Title}」？")) return;
-                    app.Config.Profiles[app.index] = Edited.WithParametersFrom(src);
-                    app.Reload(app.index);
+                    if (!await Confirm("复制参数", $"将「{src.Title}」的映射、摇杆、反馈与输出模式复制到「{p.Title}」？")) return;
+                    app.Config.Profiles[idx] = p.WithParametersFrom(src);
+                    app.Reload(idx);
                     app.Change();
                 });
                 copySub.Items.Add(item);
             }
-            ProfileMoreMenu.Items.Add(copySub);
+            menu.Items.Add(copySub);
         }
 
-        var exportOne = new MenuFlyoutItem { Text = "导出当前单个方案…", Icon = new FontIcon { Glyph = "\uEDE1" } };
+        var exportOne = new MenuFlyoutItem { Text = "导出单个方案…", Icon = new FontIcon { Glyph = "\uEDE1" } };
         exportOne.Click += async (_, _) => await Guard(async () =>
         {
-            var picker = new FileSavePicker(window.AppWindow.Id) { SuggestedFileName = Edited.Title };
+            var picker = new FileSavePicker(window.AppWindow.Id) { SuggestedFileName = p.Title };
             picker.FileTypeChoices.Add("单方案配置", new[] { ".json" });
             var file = await picker.PickSaveFileAsync();
-            if (file != null) File.WriteAllText(file.Path, Edited.ToSingleJson());
+            if (file != null) File.WriteAllText(file.Path, p.ToSingleJson());
         });
-        ProfileMoreMenu.Items.Add(exportOne);
+        menu.Items.Add(exportOne);
 
-        var importOne = new MenuFlyoutItem { Text = "导入单方案覆盖当前…", Icon = new FontIcon { Glyph = "\uE8B5" } };
+        var importOne = new MenuFlyoutItem { Text = "导入覆盖此方案…", Icon = new FontIcon { Glyph = "\uE8B5" } };
         importOne.Click += async (_, _) => await Guard(async () =>
         {
             var file = await Open(".json");
             if (file == null) return;
             var loaded = Profile.FromSingleJson(File.ReadAllText(file));
-            if (!await Confirm("覆盖当前方案参数", $"用导入的参数覆盖「{Edited.Title}」的映射、摇杆与反馈设置？（保留应用绑定）")) return;
-            app.Config.Profiles[app.index] = Edited.WithParametersFrom(loaded);
-            app.Reload(app.index);
+            if (!await Confirm("覆盖方案参数", $"用导入的参数覆盖「{p.Title}」的映射、摇杆与反馈设置？（保留应用绑定）")) return;
+            app.Config.Profiles[idx] = p.WithParametersFrom(loaded);
+            app.Reload(idx);
             app.Change();
         });
-        ProfileMoreMenu.Items.Add(importOne);
+        menu.Items.Add(importOne);
 
-        if (app.index > 0)
+        if (idx > 0)
         {
-            ProfileMoreMenu.Items.Add(new MenuFlyoutSeparator());
+            menu.Items.Add(new MenuFlyoutSeparator());
             var unbind = new MenuFlyoutItem { Text = "解除游戏绑定", Icon = new FontIcon { Glyph = "\uE74D" } };
             unbind.Click += async (_, _) => await Guard(async () =>
             {
-                if (app.index == 0 || !await Confirm("解除绑定", "删除 " + Edited.Title + " 的应用方案？")) return;
-                app.Config.Profiles.RemoveAt(app.index);
+                if (!await Confirm("解除绑定", "删除 " + p.Title + " 的应用方案？")) return;
+                app.Config.Profiles.RemoveAt(idx);
                 app.Reload(0);
                 app.Change();
             });
-            ProfileMoreMenu.Items.Add(unbind);
+            menu.Items.Add(unbind);
         }
     }
 
@@ -342,7 +536,7 @@ public sealed partial class Dashboard : UserControl
             if (!Takeover.Available())
             {
                 await app.ShowMessageAsync(XamlRoot, RequestedTheme, "需要 HidHide 驱动",
-                    "请先在「软件设置 → 驱动与接管」安装官方 HidHide，关闭其配置器并确认没有开启反向名单。");
+                    "请先在「软件设置 → 驱动」安装官方 HidHide，关闭其配置器并确认没有开启反向名单。");
                 return;
             }
             if (!await Confirm("开启全局接管", "允许 ControllerHelper 调整 HidHide 规则，隐藏当前实体手柄并允许本程序访问？已有白名单程序仍可访问。已连接的游戏可能需要重启。"))
@@ -358,11 +552,11 @@ public sealed partial class Dashboard : UserControl
         var visual = ElementCompositionPreview.GetElementVisual(view);
         var anim = visual.Compositor.CreateScalarKeyFrameAnimation();
         anim.InsertKeyFrame(0, .32f); anim.InsertKeyFrame(1, 1);
-        anim.Duration = TimeSpan.FromMilliseconds(170);
+        anim.Duration = TimeSpan.FromMilliseconds(160);
         visual.StartAnimation("Opacity", anim);
         var slide = visual.Compositor.CreateVector3KeyFrameAnimation();
-        slide.InsertKeyFrame(0, new Vector3(0, 7, 0)); slide.InsertKeyFrame(1, Vector3.Zero);
-        slide.Duration = TimeSpan.FromMilliseconds(190);
+        slide.InsertKeyFrame(0, new Vector3(0, 6, 0)); slide.InsertKeyFrame(1, Vector3.Zero);
+        slide.Duration = TimeSpan.FromMilliseconds(180);
         ElementCompositionPreview.SetIsTranslationEnabled(view, true);
         visual.StartAnimation("Translation", slide);
     }
@@ -424,272 +618,38 @@ public sealed partial class Dashboard : UserControl
 
     async Task Pick() => await app.PickGameAsync(window, XamlRoot, RequestedTheme);
 
-    internal void LoadProfiles(string[] titles) => RebuildProfileSidebar();
-
-    string CurrentModelName => !string.IsNullOrEmpty(app.engine?.Current.Model) ? app.engine.Current.Model : lastModel;
-
-    void RebuildProfileSidebar()
-    {
-        ProfileList.Children.Clear();
-        bool isDark = ActualTheme == ElementTheme.Dark;
-        string model = CurrentModelName;
-        for (int i = 0; i < app.Config.Profiles.Count; i++)
-        {
-            int idx = i;
-            var p = app.Config.Profiles[i];
-            bool selected = idx == app.index;
-            bool isLive = p == app.active;
-            var modeColor = ProtocolTheme.OutputColor(p.Mode, model, false, false);
-
-            var row = new Grid { ColumnSpacing = 8 };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
-            row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            // Left active live indicator bar
-            var liveBar = new Border
-            {
-                Width = 3,
-                Height = 16,
-                CornerRadius = new CornerRadius(1.5),
-                VerticalAlignment = VerticalAlignment.Center,
-                Background = new SolidColorBrush(isLive ? modeColor : Microsoft.UI.Colors.Transparent)
-            };
-
-            // App Icon
-            var iconImg = idx > 0 ? ExeIcon.Get(p.Exe, large: false) : null;
-            FrameworkElement iconEl = iconImg != null
-                ? new Image { Source = iconImg, Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Center }
-                : new FontIcon { Glyph = idx == 0 ? "\uE774" : "\uE7FC", FontSize = 14, Opacity = 0.82, VerticalAlignment = VerticalAlignment.Center };
-
-            var title = new TextBlock
-            {
-                Text = p.Title,
-                FontSize = 12.5,
-                FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis
-            };
-
-            // Right protocol orb dot + short label
-            var dot = new ProtocolSwatch(11, directBandWidth: 2.0, withGlint: false)
-            {
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            dot.Update(p.Mode, model, isDark);
-            var tag = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 5,
-                VerticalAlignment = VerticalAlignment.Center,
-                Children = { dot, new TextBlock { Text = ProtocolTheme.OutputShortName(p.Mode), FontSize = 11, Opacity = 0.72, VerticalAlignment = VerticalAlignment.Center } }
-            };
-
-            row.Children.Add(liveBar);
-            Grid.SetColumn(iconEl, 1); row.Children.Add(iconEl);
-            Grid.SetColumn(title, 2); row.Children.Add(title);
-            Grid.SetColumn(tag, 3); row.Children.Add(tag);
-
-            var btn = new Button
-            {
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(6, 6, 8, 6),
-                MinHeight = 34,
-                CornerRadius = new CornerRadius(8),
-                BorderThickness = new Thickness(1),
-                Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
-                Background = selected
-                    ? new SolidColorBrush(isDark ? Color.FromArgb(46, 255, 255, 255) : Color.FromArgb(32, 15, 23, 42))
-                    : new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-                BorderBrush = selected
-                    ? new SolidColorBrush(ProtocolTheme.WithAlpha(modeColor, 140))
-                    : new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-                Content = row
-            };
-            ToolTipService.SetToolTip(btn, idx == 0 ? "全局默认方案" : $"{p.Title}\n{p.Exe}{(isLive ? "\n（当前生效）" : "")}");
-            btn.Click += (_, _) => app.Select(idx);
-            ProfileList.Children.Add(btn);
-        }
-    }
-
-    void RebuildProtocolBar(OutputMode[] modes)
-    {
-        if (ReferenceEquals(modes, activeModes)) return;
-        activeModes = modes;
-        ProtocolOrbGrid.Children.Clear();
-        ProtocolOrbGrid.ColumnDefinitions.Clear();
-        modeOrbButtons = new Button[modes.Length];
-        modeOrbDots = new ProtocolSwatch[modes.Length];
-        modeOrbLabels = new TextBlock[modes.Length];
-
-        for (int i = 0; i < modes.Length; i++)
-        {
-            ProtocolOrbGrid.ColumnDefinitions.Add(new ColumnDefinition());
-            var mode = modes[i];
-            var dot = modeOrbDots[i] = new ProtocolSwatch(14, directBandWidth: 2.25, withGlint: false)
-            {
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            var lbl = modeOrbLabels[i] = new TextBlock
-            {
-                Text = ProtocolTheme.OutputShortName(mode),
-                FontSize = 12,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis
-            };
-            var btn = modeOrbButtons[i] = new Button
-            {
-                Height = 34,
-                MinWidth = 0,
-                Padding = new Thickness(6, 0, 6, 0),
-                CornerRadius = new CornerRadius(10),
-                BorderThickness = new Thickness(1),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
-                Content = new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 6,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    Children = { dot, lbl }
-                }
-            };
-            Describe(btn, ProtocolTheme.OutputFullName(mode));
-            btn.Click += (_, _) => SelectModeFromBar(mode);
-            Grid.SetColumn(btn, i);
-            ProtocolOrbGrid.Children.Add(btn);
-        }
-    }
-
-    void UpdateProtocolBarVisuals()
-    {
-        bool isDark = ActualTheme == ElementTheme.Dark;
-        var p = Edited;
-        string model = CurrentModelName;
-        var modes = ProtocolTheme.ModesFor(model, p.Mode);
-        if (!ReferenceEquals(modes, activeModes)) RebuildProtocolBar(modes);
-
-        for (int i = 0; i < activeModes.Length; i++)
-        {
-            var m = activeModes[i];
-            bool selected = p.Mode == m;
-            var c = m == OutputMode.Direct ? ProtocolTheme.InputColor(model, false, false) : ProtocolTheme.OutputColor(m, model, false, false);
-            modeOrbDots[i].Update(m, model, isDark);
-            modeOrbButtons[i].Background = selected
-                ? new SolidColorBrush(ProtocolTheme.WithAlpha(c, isDark ? (byte)56 : (byte)42))
-                : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-            modeOrbButtons[i].BorderBrush = selected
-                ? new SolidColorBrush(ProtocolTheme.WithAlpha(c, 180))
-                : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-            modeOrbLabels[i].FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
-            modeOrbLabels[i].Opacity = selected ? 1.0 : 0.78;
-        }
-    }
-
     internal void Sync()
     {
         syncing = true;
-        var p = Edited;
-        if (p.Mode != OutputMode.Direct) lastVirtualMode = p.Mode;
-        Auto.IsOn = app.Config.Auto;
-        if (motor != null) motor.Value = p.Rumble;
+        if (motor != null) motor.Value = Edited.Rumble;
         Heading();
-        Lifetime.Visibility = !preferences && app.index > 0 ? Visibility.Visible : Visibility.Collapsed;
-        Lifetime.SelectedIndex = (p.WhileRunning ?? app.Config.KeepRunning) ? 1 : 0;
-        Pause.Content = app.Paused ? "恢复" : "暂停";
-        Tabs.Visibility = !preferences && p.Mode != OutputMode.Direct ? Visibility.Visible : Visibility.Collapsed;
-
-        // Update 6-orb protocol bar for Edited profile
-        bool isDark = ActualTheme == ElementTheme.Dark;
-        UpdateProtocolBarVisuals();
-        ProtocolDock.Background = GlassBackdrop.CardFill(isDark, app.Look.Glass);
-        ProtocolDock.BorderBrush = GlassBackdrop.SpecularBorder(isDark);
-
-        // Just-in-time guidance for DS5 / DSE if not elevated
-        if (!preferences && p.Mode is OutputMode.DS5 or OutputMode.DSE && !VirtualSense.Elevated)
-        {
-            ModeGuidance.Severity = InfoBarSeverity.Warning;
-            ModeGuidance.Message = $"{p.ModeName} 虚拟手柄需要管理员权限与 HIDMaestro 驱动。";
-            var act = new Button { Content = "去安装 / 申请管理员", Padding = new Thickness(10, 4, 10, 4) };
-            act.Click += (_, _) => Navigate(4);
-            ModeGuidance.ActionButton = act;
-            ModeGuidance.IsOpen = true;
-            ModeGuidance.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            ModeGuidance.IsOpen = false;
-            ModeGuidance.Visibility = Visibility.Collapsed;
-        }
-
-        // Preview / Non-active editing banner
-        bool editingOther = !preferences && app.active != null && Edited != app.active;
-        bool previewing = !preferences && app.PreviewingProfile;
-        if (previewing)
-        {
-            PreviewBanner.Visibility = Visibility.Visible;
-            PreviewBanner.Background = new SolidColorBrush(Color.FromArgb(isDark ? (byte)54 : (byte)40, 22, 175, 87));
-            PreviewBanner.BorderBrush = new SolidColorBrush(Color.FromArgb(145, 22, 175, 87));
-            PreviewText.Text = $"正在临时试玩「{Edited.Title}」（收起窗口或切换游戏后自动恢复自动切换）";
-            PreviewButton.Content = "停止试玩";
-        }
-        else if (editingOther)
-        {
-            PreviewBanner.Visibility = Visibility.Visible;
-            PreviewBanner.Background = new SolidColorBrush(Color.FromArgb(isDark ? (byte)48 : (byte)36, 239, 146, 17));
-            PreviewBanner.BorderBrush = new SolidColorBrush(Color.FromArgb(145, 239, 146, 17));
-            PreviewText.Text = $"正在编辑「{Edited.Title}」（当前生效：{app.active!.Title}）";
-            PreviewButton.Content = "临时试玩此方案";
-        }
-        else
-        {
-            PreviewBanner.Visibility = Visibility.Collapsed;
-        }
-
-        RebuildProfileSidebar();
+        if (window.AppWindow.IsVisible && Route == CompanionRoute.Profiles)
+            BuildEditor();
         syncing = false;
     }
 
-    void FitJournal()
-    {
-        if (DeviceScroll.ActualHeight <= 0 || DeviceStack.DesiredSize.Height <= 0 || preferences) return;
-        double space = DeviceScroll.ActualHeight - DeviceStack.DesiredSize.Height + Activity.RowsHeight;
-        Activity.Fit(Math.Clamp((int)((space - 4) / OperationLog.RowHeight), 2, 5), app.Events);
-    }
-
-    string? lastFocus, lastState;
-    string footerState = "", footerProfile = "";
     int lastPressedBits;
     (Color In, Color Out, bool Dark, bool Muted, bool HasPhoto)? lastBloomKey;
 
     internal void Render(Status s, string warning)
     {
         bool isDark = ActualTheme == ElementTheme.Dark;
-        if (!preferences) Activity.Render(app.Events, s);
+        if (Route == CompanionRoute.Log) embeddedLog?.Drain();
         AxisView?.Render(s.Released || app.Paused ? null : s.Raw);
 
-        // Live button press highlight on mapping tiles
         int bits = !app.Paused && !s.Released && s.Raw is Frame rf ? rf.Bits : 0;
         if (bits != lastPressedBits)
         {
             lastPressedBits = bits;
             HighlightPressedSources(bits);
-            if (bits != 0) LiveOrb.FireSignalPulse(!s.Released && s.Mode != OutputMode.Direct);
         }
 
-        // Update Live Dual-Orb & Ambient Chromatic Bloom
         string modelNow = s.Model ?? "";
-        bool modelChanged = modelNow != lastModel;
-        if (modelChanged)
+        if (modelNow != lastModel)
         {
             lastModel = modelNow;
-            UpdateProtocolBarVisuals();
-            RebuildProfileSidebar();
+            if (window.AppWindow.IsVisible && Route == CompanionRoute.Profiles) BuildEditor();
         }
-        LiveOrb.Update(s, app.Paused, isDark);
-        FooterOrb.Update(s, app.Paused, isDark);
 
         bool waiting = !app.Paused && !s.Released && (s.Raw == null || s.Mode == OutputMode.Direct);
         var inColor = ProtocolTheme.InputColor(s.Model, app.Paused, waiting);
@@ -703,74 +663,22 @@ public sealed partial class Dashboard : UserControl
                 : null;
         }
 
-        Model.Text = app.Paused ? "已暂停" : s.Released ? (string.IsNullOrEmpty(s.Model) ? "原生直连" : s.Model) : s.Model == "" ? "等待手柄" : s.Model;
+        OutputReady = !app.Paused && !s.Released && s.Raw != null && s.Mode != OutputMode.Direct && s.Note != "键盘 · 等待前台";
         string current = app.Paused ? "已暂停" : s.Released ? "原生直连" : s.Raw == null ? "未连接" :
             s.Mode == OutputMode.Direct ? "转换未就绪" : s.Note;
-
-        OutputReady = !app.Paused && !s.Released && s.Raw != null && s.Mode != OutputMode.Direct && s.Note != "键盘 · 等待前台";
-        if (current != lastState)
-        {
-            lastState = current;
-            State.Text = current == "XInput · 已连接" ? "Xbox 已连接" : current;
-            State.Foreground = new SolidColorBrush(ProtocolTheme.OutputTextColor(s.Released ? OutputMode.Direct : s.Mode, s.Model, app.Paused, waiting, isDark));
-            ToolTipService.SetToolTip(State, current);
-        }
-
-        ShieldText.Text = !app.Manage ? "未隐藏" : s.Released ? "已释放" : s.Managed ? "HidHide 已隐藏" : "等待接管";
-        ShieldButton.BorderBrush = app.Manage && s.Managed
-            ? new SolidColorBrush(ProtocolTheme.WithAlpha(ProtocolTheme.DS5, 165))
-            : GlassBackdrop.SpecularBorder(isDark);
-
         if (managedState != null) managedState.Text = FormatManagedState(s, current);
-
-        string profile = app.active?.Title ?? "全局默认";
-        if (current != footerState || profile != footerProfile)
-        {
-            footerState = current;
-            footerProfile = profile;
-            Active.Text = current + " · " + profile;
-            ToolTipService.SetToolTip(Active, current + " · " + profile);
-            RebuildProfileSidebar();
-        }
-
-        bool unboundRecent = !string.IsNullOrEmpty(app.Recent) &&
-            !app.Config.Profiles.Any(p => p.Exe.Equals(app.Recent, StringComparison.OrdinalIgnoreCase));
-        string focus = app.Recent == "" ? "选择正在运行的应用" :
-            (unboundRecent ? "一键绑定   " : app.RecentIsForeground ? "前台   " : "最近前台   ") + Path.GetFileName(app.Recent);
-        if (focus != lastFocus)
-        {
-            lastFocus = FocusText.Text = focus;
-            ToolTipService.SetToolTip(RecentApp, app.Recent == "" ? "查看运行中的程序" : app.Recent);
-        }
-
-        bool waitingRaw = s.Raw == null && !s.Released && !app.Paused;
-        bool problem = warning != "" || (waitingRaw && s.Note is not ("等待 DualSense 接入" or "正在扫描 USB 与蓝牙…"));
-        string message = warning != "" ? warning : waitingRaw && problem ? s.Note :
-            app.index > 0 && !app.Config.Auto ? "自动切换已关闭，当前使用全局方案。" : "";
-        if (Notice.Message != message) Notice.Message = message;
-        Notice.Severity = problem ? InfoBarSeverity.Warning : InfoBarSeverity.Informational;
-        Notice.IsOpen = message != "";
-        Notice.Visibility = message != "" ? Visibility.Visible : Visibility.Collapsed;
 
         if (!app.Paused && !s.Released && s.Raw is Frame f)
         {
-            Connection.Text = (f.BT ? "蓝牙" : "USB") + (s.Rate > 0 ? " · " + s.Rate + " Hz" : "") +
-                (f.Battery >= 0 ? " · " + (f.Charging ? "⚡" : "") + f.Battery + "%" : "");
-            if (Tab == 4 && readings != null)
+            if (Route == CompanionRoute.SettingsDrivers && readings != null)
             {
                 var o = s.Mapped;
                 readings.Text = $"原始摇杆   {f.LX}, {f.LY}   /   {f.RX}, {f.RY}\n陀螺仪   {f.Pitch}, {f.Yaw}\n映射摇杆   {o.LX}, {o.LY}   /   {o.RX}, {o.RY}\n按键   0x{o.Buttons:X4}      LT / RT   {o.LT} / {o.RT}";
             }
         }
-        else if (s.Released && s.ProbedConnected)
+        else if (readings != null)
         {
-            Connection.Text = (s.ProbedBluetooth ? "蓝牙" : "USB") + " · 由游戏直接读取手柄";
-            if (readings != null) readings.Text = "已停止采集";
-        }
-        else
-        {
-            Connection.Text = app.Paused ? "恢复后继续转换" : s.Released ? "由游戏直接读取手柄" : "通过 USB 或蓝牙连接";
-            if (readings != null) readings.Text = s.Released ? "已停止采集" : "等待输入";
+            readings.Text = s.Released ? "已停止采集" : "等待输入";
         }
         if (diag != null) diag.Text = $"{app.Audio}\n实体手柄    {s.Note}\n当前方案    {s.Name}\n{s.Warning}".Trim();
     }

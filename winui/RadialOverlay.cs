@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Text;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -32,13 +33,35 @@ internal sealed class RadialOverlay : IDisposable
     const double CoreRadius = CoreDiameter * 0.5;
     const double OrbButtonSize = 58;
     const double MeterTrackHeight = 196;
+    const int GamepadIdleTimeoutMs = 12000;
 
-    // 4 modes (Standard DS5): Cardinal Compass (N=Xbox, E=DS4, S=Direct, W=Keyboard)
-    // 5 modes (DualSense Edge): Regular Pentagon (Top=Xbox, UR=DS4, LR=DS5, LL=Direct, UL=Keyboard)
+    const int GwlExStyle = -20;
+    const nint WsExTopmost = 0x00000008;
+    const nint WsExToolWindow = 0x00000080;
+    const nint WsExNoActivate = 0x08000000;
+    const uint WmMouseActivate = 0x0021;
+    const uint WmDpiChanged = 0x02E0;
+    const nint MaNoActivate = 3;
+    const int SwHide = 0;
+    const int SwShowNoActivate = 4;
+    const uint SwpNoSize = 0x0001;
+    const uint SwpNoMove = 0x0002;
+    const uint SwpNoActivate = 0x0010;
+    const uint SwpFrameChanged = 0x0020;
+    const uint MonitorDefaultToNearest = 2;
+
     static readonly double[] FourModeAngles = [-90, 0, 90, 180];
     static readonly double[] FiveModeAngles = [-90, -18, 54, 126, 198];
     static readonly FontFamily IconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
     static readonly UISettings UiSettings = new();
+
+    delegate nint SubclassProc(nint hwnd, uint msg, nint wParam, nint lParam, nuint id, nuint data);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct WinRect { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MonitorInfo { public uint Size; public WinRect Monitor; public WinRect Work; public uint Flags; }
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -46,6 +69,41 @@ internal sealed class RadialOverlay : IDisposable
 
     [DllImport("user32.dll")]
     static extern uint GetDpiForWindow(nint hwnd);
+
+    [DllImport("user32.dll")]
+    static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    static extern nint MonitorFromWindow(nint hwnd, uint flags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfo info);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    static extern nint GetWindowLongPtrW(nint hwnd, int index);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    static extern nint SetWindowLongPtrW(nint hwnd, int index, nint newLong);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool ShowWindow(nint hwnd, int command);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool SetWindowPos(nint hwnd, nint insertAfter, int x, int y, int cx, int cy, uint flags);
+
+    [DllImport("comctl32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool SetWindowSubclass(nint hwnd, SubclassProc proc, nuint id, nuint data);
+
+    [DllImport("comctl32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool RemoveWindowSubclass(nint hwnd, SubclassProc proc, nuint id);
+
+    [DllImport("comctl32.dll")]
+    static extern nint DefSubclassProc(nint hwnd, uint msg, nint wParam, nint lParam);
 
     sealed class ModeNode
     {
@@ -61,18 +119,22 @@ internal sealed class RadialOverlay : IDisposable
 
     readonly Window window;
     readonly nint hwnd;
+    readonly SubclassProc subclassProc;
+    readonly bool subclassed;
     readonly GlassBackdrop backdrop;
     readonly Border shellBorder;
     readonly Border bloomLayer;
     readonly Grid rootGrid;
+    readonly DispatcherQueueTimer drainTimer;
 
-    // Left vertical meter
+    // Left vertical meter (always tied to committed mode, never preview)
     readonly FontIcon meterIcon;
     readonly Grid meterTrack;
     readonly Border meterTrackBg;
     readonly Border meterFill;
     readonly Border meterThumb;
     readonly TextBlock meterReadout;
+    readonly StackPanel leftColumn;
     bool draggingMeter;
 
     // Center polar wheel
@@ -92,6 +154,11 @@ internal sealed class RadialOverlay : IDisposable
     readonly Button pauseBtn, micBtn, hidHideBtn, hapticBtn;
     readonly FontIcon pauseGlyph, micGlyph, hidHideGlyph, hapticGlyph;
 
+    // Local test reducer (used by --smoke synthetic feed)
+    readonly RadialReducer testReducer = new();
+    readonly List<RadialAction> drainBuffer = new(16);
+    RadialReducer? boundReducer;
+
     // State
     bool dark;
     GlassLevel level;
@@ -103,28 +170,30 @@ internal sealed class RadialOverlay : IDisposable
     bool waiting;
     bool micMuted;
     bool managed;
-    int intensity = 80;
-
-    // Gamepad tracking
-    bool primed;
-    bool stickTilted;
-    int prevBits;
-    long lastRightStickTick;
+    int intensity = 80; // -1 allowed in Direct mode ("保持")
+    bool gamepadMode;
+    bool stickArmed = true;
+    long activeEpoch;
     long openedAt;
-
+    long lastActivityAt;
+    nint anchorForegroundHwnd;
+    bool pendingEntrance;
     bool disposed;
 
     internal bool IsOpen { get; private set; }
+    internal bool OpenedByGamepad => gamepadMode;
+    internal long ActiveEpoch => activeEpoch;
     internal OutputMode PreviewMode => previewMode;
+    internal bool StickArmed => stickArmed;
     internal FrameworkElement VisualRoot => shellBorder;
 
-    internal event Action<OutputMode>? ModeChosen;
-    internal event Action<int>? IntensityChanged;
-    internal event Action? PauseToggled;
-    internal event Action? MicToggled;
-    internal event Action? HidHideToggled;
-    internal event Action? HapticTestRequested;
-    internal event Action? Closed;
+    internal event Action<long, OutputMode>? ModeChosen;
+    internal event Action<long, int>? IntensityChanged;
+    internal event Action<long>? PauseToggled;
+    internal event Action<long>? MicToggled;
+    internal event Action<long>? HidHideToggled;
+    internal event Action<long>? HapticTestRequested;
+    internal event Action<long>? Closed;
 
     internal RadialOverlay(bool dark = true, GlassLevel level = GlassLevel.Ultra)
     {
@@ -133,6 +202,9 @@ internal sealed class RadialOverlay : IDisposable
 
         window = new Window { Title = "ControllerHelper · 快捷轮盘" };
         hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+
+        subclassProc = HandleWindowMessage;
+        subclassed = hwnd != 0 && SetWindowSubclass(hwnd, subclassProc, 2, 0);
 
         var appWindow = window.AppWindow;
         try { appWindow.IsShownInSwitchers = false; } catch (NotImplementedException) { }
@@ -155,7 +227,8 @@ internal sealed class RadialOverlay : IDisposable
 
         window.Activated += (_, e) =>
         {
-            if (!App.Testing && !disposed && IsOpen &&
+            // Never auto-close on Deactivated when opened in non-activating gamepad mode over a game.
+            if (!App.Testing && !disposed && IsOpen && !gamepadMode &&
                 e.WindowActivationState == WindowActivationState.Deactivated &&
                 Environment.TickCount64 - openedAt > 200)
             {
@@ -216,6 +289,7 @@ internal sealed class RadialOverlay : IDisposable
         meterTrack.PointerCaptureLost += (_, _) => draggingMeter = false;
         meterTrack.PointerWheelChanged += (_, e) =>
         {
+            if (gamepadMode || currentMode == OutputMode.Keyboard) return;
             int delta = e.GetCurrentPoint(meterTrack).Properties.MouseWheelDelta;
             if (delta == 0) return;
             e.Handled = true;
@@ -230,7 +304,7 @@ internal sealed class RadialOverlay : IDisposable
             HorizontalAlignment = HorizontalAlignment.Center
         };
 
-        var leftColumn = new StackPanel
+        leftColumn = new StackPanel
         {
             Spacing = 10,
             VerticalAlignment = VerticalAlignment.Center,
@@ -268,11 +342,7 @@ internal sealed class RadialOverlay : IDisposable
         Canvas.SetLeft(innerGuide, WheelCenter - InnerRingRadius);
         Canvas.SetTop(innerGuide, WheelCenter - InnerRingRadius);
 
-        sectorBeam = new XamlPath
-        {
-            IsHitTestVisible = false
-        };
-
+        sectorBeam = new XamlPath { IsHitTestVisible = false };
         pointerRay = new Line
         {
             StrokeThickness = 2,
@@ -298,7 +368,7 @@ internal sealed class RadialOverlay : IDisposable
         {
             FontSize = 10,
             Opacity = 0.74,
-            MaxWidth = 110,
+            MaxWidth = 114,
             HorizontalAlignment = HorizontalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
@@ -321,14 +391,13 @@ internal sealed class RadialOverlay : IDisposable
         Canvas.SetTop(coreBorder, WheelCenter - CoreRadius);
         wheelCanvas.Children.Add(coreBorder);
 
-        // Build dynamic 4/5 polar protocol orb buttons
         RebuildWheelNodes(ProtocolTheme.StandardModes);
 
         // --- Right column: 4 circular glass satellite buttons ---
-        (pauseBtn, pauseGlyph) = CreateSatelliteButton("\uE769", "暂停 / 恢复 (L1)", () => PauseToggled?.Invoke());
-        (micBtn, micGlyph) = CreateSatelliteButton("\uE720", "静音麦克风 (△)", () => MicToggled?.Invoke());
-        (hidHideBtn, hidHideGlyph) = CreateSatelliteButton("\uE83D", "HidHide 全局接管 (□)", () => HidHideToggled?.Invoke());
-        (hapticBtn, hapticGlyph) = CreateSatelliteButton("\uE945", "测试触觉 / 震动 (R1)", () => HapticTestRequested?.Invoke());
+        (pauseBtn, pauseGlyph) = CreateSatelliteButton("\uE769", "暂停 / 恢复 (L1)", () => { if (!gamepadMode) PauseToggled?.Invoke(activeEpoch); });
+        (micBtn, micGlyph) = CreateSatelliteButton("\uE720", "静音麦克风 (△)", () => { if (!gamepadMode) MicToggled?.Invoke(activeEpoch); });
+        (hidHideBtn, hidHideGlyph) = CreateSatelliteButton("\uE83D", "HidHide 全局接管 (□)", () => { if (!gamepadMode) HidHideToggled?.Invoke(activeEpoch); });
+        (hapticBtn, hapticGlyph) = CreateSatelliteButton("\uE945", "测试触觉 / 震动 (R1)", () => { if (!gamepadMode) HapticTestRequested?.Invoke(activeEpoch); });
 
         var rightColumn = new StackPanel
         {
@@ -338,7 +407,6 @@ internal sealed class RadialOverlay : IDisposable
             Children = { pauseBtn, micBtn, hidHideBtn, hapticBtn }
         };
 
-        // --- Assemble main grid ---
         var mainColumns = new Grid();
         mainColumns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(54) });
         mainColumns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -353,7 +421,7 @@ internal sealed class RadialOverlay : IDisposable
 
         var hintBar = new TextBlock
         {
-            Text = "左摇杆/鼠标选色球 · 松手或 × 确认 · 右摇杆调强度 · ○ 关闭",
+            Text = "左摇杆/十字键选协议 · 松手或 × 确认 · 右摇杆调强度 · ○ 关闭",
             FontSize = 11,
             Opacity = 0.68,
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -387,9 +455,45 @@ internal sealed class RadialOverlay : IDisposable
             RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light,
             Child = new Grid { Children = { bloomLayer, rootGrid } }
         };
+        shellBorder.Loaded += (_, _) =>
+        {
+            if (pendingEntrance && IsOpen && !App.Testing)
+            {
+                pendingEntrance = false;
+                PlayEntrance();
+            }
+        };
 
         window.Content = shellBorder;
+
+        drainTimer = window.DispatcherQueue.CreateTimer();
+        drainTimer.Interval = TimeSpan.FromMilliseconds(16);
+        drainTimer.Tick += (_, _) => DrainBoundReducer();
+
         RefreshVisuals();
+    }
+
+    nint HandleWindowMessage(nint h, uint msg, nint w, nint l, nuint id, nuint data)
+    {
+        if (msg == WmMouseActivate && gamepadMode)
+            return MaNoActivate;
+        if (msg == WmDpiChanged && IsOpen)
+            window.DispatcherQueue.TryEnqueue(() => PositionCentered(anchorForegroundHwnd));
+        return DefSubclassProc(h, msg, w, l);
+    }
+
+    void ApplyExStyles(bool noActivate)
+    {
+        if (hwnd == 0) return;
+        try
+        {
+            nint style = GetWindowLongPtrW(hwnd, GwlExStyle);
+            nint next = (style | WsExTopmost | WsExToolWindow) & ~WsExNoActivate;
+            if (noActivate) next |= WsExNoActivate;
+            SetWindowLongPtrW(hwnd, GwlExStyle, next);
+            SetWindowPos(hwnd, new nint(-1), 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpFrameChanged);
+        }
+        catch { }
     }
 
     static (Button Button, FontIcon Glyph) CreateSatelliteButton(string glyphCode, string tooltip, Action onClick)
@@ -442,7 +546,7 @@ internal sealed class RadialOverlay : IDisposable
     {
         string nextModel = model ?? "";
         string nextProfile = string.IsNullOrWhiteSpace(profileName) ? "全局默认" : profileName;
-        int nextIntensity = Math.Clamp(intensity, 0, 100);
+        int nextIntensity = currentMode == OutputMode.Direct ? Math.Clamp(intensity, -1, 100) : Math.Clamp(intensity, 0, 100);
         OutputMode nextPreview = IsOpen ? previewMode : currentMode;
 
         if (this.model == nextModel &&
@@ -468,6 +572,7 @@ internal sealed class RadialOverlay : IDisposable
         this.managed = managed;
         this.intensity = nextIntensity;
 
+        boundReducer?.SyncIntensity(nextIntensity < 0 ? 100 : nextIntensity, currentMode != OutputMode.Keyboard);
         RefreshVisuals();
     }
 
@@ -479,15 +584,22 @@ internal sealed class RadialOverlay : IDisposable
         bool waiting,
         bool micMuted,
         bool managed,
-        int intensity)
+        int intensity,
+        bool fromGamepad = false,
+        long epoch = 0,
+        RadialReducer? reducer = null,
+        nint foregroundHwnd = 0)
     {
         if (disposed) return;
 
-        primed = false;
-        stickTilted = false;
-        prevBits = 0;
-        lastRightStickTick = 0;
-        openedAt = Environment.TickCount64;
+        long now = Environment.TickCount64;
+        activeEpoch = epoch;
+        gamepadMode = fromGamepad;
+        boundReducer = reducer;
+        anchorForegroundHwnd = fromGamepad ? (foregroundHwnd != 0 ? foregroundHwnd : GetForegroundWindow()) : 0;
+        openedAt = now;
+        lastActivityAt = now;
+        stickArmed = !fromGamepad;
 
         this.model = model ?? "";
         this.currentMode = currentMode;
@@ -497,107 +609,188 @@ internal sealed class RadialOverlay : IDisposable
         this.waiting = waiting;
         this.micMuted = micMuted;
         this.managed = managed;
-        this.intensity = Math.Clamp(intensity, 0, 100);
+        this.intensity = currentMode == OutputMode.Direct ? Math.Clamp(intensity, -1, 100) : Math.Clamp(intensity, 0, 100);
+
+        if (reducer == null)
+        {
+            var modes = ProtocolTheme.ModesFor(this.model, this.currentMode);
+            testReducer.Begin(epoch, modes, this.currentMode, this.intensity < 0 ? 100 : this.intensity,
+                this.currentMode != OutputMode.Keyboard, 0, now);
+        }
+
+        // Disable mouse hit-testing inside the wheel when opened in non-activating gamepad mode
+        // so stationary cursor hover never fights the player's stick selection.
+        rootGrid.IsHitTestVisible = !fromGamepad;
 
         RefreshVisuals();
-        PositionCentered();
+        ApplyExStyles(noActivate: fromGamepad);
+        PositionCentered(anchorForegroundHwnd);
 
         IsOpen = true;
-        window.AppWindow.Show(!App.Testing);
-        if (!App.Testing)
+        pendingEntrance = false;
+
+        if (App.Testing)
         {
+            window.AppWindow.Show(false);
+            ResetVisualTransform();
+            return;
+        }
+
+        if (fromGamepad)
+        {
+            // Non-activating topmost overlay: floats cleanly above borderless/windowed games
+            // without stealing focus or causing fullscreen minimization.
+            ShowWindow(hwnd, SwShowNoActivate);
+            SetWindowPos(hwnd, new nint(-1), 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpFrameChanged);
+        }
+        else
+        {
+            window.AppWindow.Show(true);
             window.Activate();
             Shell.SetForegroundWindow(hwnd);
             rootGrid.Focus(FocusState.Programmatic);
-            PlayEntrance();
         }
+
+        if (shellBorder.IsLoaded) PlayEntrance();
+        else pendingEntrance = true;
+
+        drainTimer.Start();
     }
 
-    internal void Close()
+    internal void WakeFromReducer()
     {
-        if (disposed || !IsOpen) return;
-        IsOpen = false;
-        primed = false;
-        stickTilted = false;
-        draggingMeter = false;
-        try { window.AppWindow.Hide(); } catch { }
-        Closed?.Invoke();
+        if (!IsOpen || disposed) return;
+        DrainBoundReducer();
     }
 
-    internal void FeedGamepad(Frame frame)
+    void DrainBoundReducer()
     {
         if (!IsOpen || disposed) return;
 
-        if (!primed)
+        var source = boundReducer;
+        if (source != null)
         {
-            prevBits = frame.Bits;
-            primed = true;
-            return;
-        }
-
-        int newlyPressed = frame.Bits & ~prevBits;
-        prevBits = frame.Bits;
-
-        // Left stick: polar selection & release-to-confirm
-        double dx = (frame.LX - 127.5) / 127.5;
-        double dy = (frame.LY - 127.5) / 127.5;
-        double mag = Math.Sqrt(dx * dx + dy * dy);
-        if (mag > 0.45)
-        {
-            stickTilted = true;
-            double angleDeg = Math.Atan2(dy, dx) * 180.0 / Math.PI;
-            SetPreview(NearestMode(angleDeg));
-        }
-        else if (stickTilted && mag < 0.25)
-        {
-            stickTilted = false;
-            ConfirmMode(previewMode);
-            return;
-        }
-
-        // Right stick Y: rate-limited intensity adjustment
-        double ry = (frame.RY - 127.5) / 127.5;
-        if (Math.Abs(ry) > 0.35)
-        {
-            long now = Environment.TickCount64;
-            if (now - lastRightStickTick >= 50)
+            drainBuffer.Clear();
+            var snap = source.Drain(drainBuffer);
+            if (snap.Epoch == activeEpoch)
             {
-                lastRightStickTick = now;
-                int step = Math.Abs(ry) > 0.78 ? 4 : 2;
-                AdjustIntensity(ry < 0 ? step : -step);
+                ApplySnapshotAndActions(snap, drainBuffer);
             }
         }
 
-        // Edge-triggered buttons
-        if ((newlyPressed & (1 << 1)) != 0) // × confirm
-        {
-            ConfirmMode(previewMode);
-            return;
-        }
-        if ((newlyPressed & (1 << 2)) != 0) // ○ close
+        if (IsOpen && gamepadMode && !App.Testing &&
+            Environment.TickCount64 - lastActivityAt >= GamepadIdleTimeoutMs)
         {
             Close();
-            return;
         }
-        if ((newlyPressed & (1 << 3)) != 0) // △ toggle Mic
-            MicToggled?.Invoke();
-        if ((newlyPressed & (1 << 0)) != 0) // □ toggle HidHide
-            HidHideToggled?.Invoke();
-        if ((newlyPressed & (1 << 10)) != 0) // L1 toggle Pause
-            PauseToggled?.Invoke();
-        if ((newlyPressed & (1 << 11)) != 0) // R1 test haptics / rumble
-            HapticTestRequested?.Invoke();
+    }
 
-        // D-pad steps around the 6 polar orbs
-        if ((newlyPressed & ((1 << 7) | (1 << 5))) != 0) // Right or Down
-            StepPreview(+1);
-        else if ((newlyPressed & ((1 << 6) | (1 << 4))) != 0) // Left or Up
-            StepPreview(-1);
+    void ApplySnapshotAndActions(RadialVisualSnapshot snap, List<RadialAction> actions)
+    {
+        bool visualDirty = false;
+        if (snap.PreviewMode != previewMode)
+        {
+            previewMode = snap.PreviewMode;
+            visualDirty = true;
+        }
+        if (snap.StickArmed != stickArmed)
+        {
+            stickArmed = snap.StickArmed;
+            visualDirty = true;
+        }
+        if (snap.LastActivityMs > lastActivityAt)
+            lastActivityAt = snap.LastActivityMs;
+
+        if (visualDirty) RefreshVisuals();
+
+        for (int i = 0; i < actions.Count; i++)
+        {
+            var act = actions[i];
+            if (act.Epoch != activeEpoch) continue;
+            switch (act.Kind)
+            {
+                case RadialActionKind.Cancel:
+                    Close();
+                    return;
+                case RadialActionKind.Confirm:
+                    ConfirmMode(act.Mode);
+                    return;
+                case RadialActionKind.TogglePause:
+                    PauseToggled?.Invoke(activeEpoch);
+                    break;
+                case RadialActionKind.ToggleMic:
+                    MicToggled?.Invoke(activeEpoch);
+                    break;
+                case RadialActionKind.ToggleHidHide:
+                    HidHideToggled?.Invoke(activeEpoch);
+                    break;
+                case RadialActionKind.TestHaptics:
+                    HapticTestRequested?.Invoke(activeEpoch);
+                    break;
+                case RadialActionKind.SetIntensity:
+                    if (currentMode != OutputMode.Keyboard)
+                    {
+                        intensity = act.Intensity;
+                        UpdateMeterVisual();
+                        IntensityChanged?.Invoke(activeEpoch, intensity);
+                    }
+                    break;
+            }
+        }
+    }
+
+    // Deterministic synchronous feed helper for --smoke & unit verification.
+    internal void FeedGamepad(Frame frame, long? nowMs = null)
+    {
+        if (!IsOpen || disposed) return;
+        var source = boundReducer ?? testReducer;
+        source.Feed(frame, nowMs ?? Environment.TickCount64, out _);
+        drainBuffer.Clear();
+        var snap = source.Drain(drainBuffer);
+        ApplySnapshotAndActions(snap, drainBuffer);
+    }
+
+    internal void Close(long? expectedEpoch = null)
+    {
+        if (disposed || !IsOpen) return;
+        if (expectedEpoch.HasValue && expectedEpoch.Value != 0 && expectedEpoch.Value != activeEpoch) return;
+        long closingEpoch = activeEpoch;
+        HideInternal();
+        Closed?.Invoke(closingEpoch);
+    }
+
+    void HideInternal()
+    {
+        IsOpen = false;
+        pendingEntrance = false;
+        draggingMeter = false;
+        boundReducer = null;
+        drainTimer.Stop();
+        ResetVisualTransform();
+        try
+        {
+            if (App.Testing) window.AppWindow.Hide();
+            else ShowWindow(hwnd, SwHide);
+        }
+        catch { }
+    }
+
+    void ResetVisualTransform()
+    {
+        try
+        {
+            var v = ElementCompositionPreview.GetElementVisual(shellBorder);
+            v.StopAnimation("Scale");
+            v.StopAnimation("Opacity");
+            v.Scale = Vector3.One;
+            v.Opacity = 1f;
+        }
+        catch { }
     }
 
     void OnKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (!IsOpen) return;
+        if (!IsOpen || gamepadMode) return;
         switch (e.Key)
         {
             case VirtualKey.Right:
@@ -623,13 +816,19 @@ internal sealed class RadialOverlay : IDisposable
                 break;
 
             case VirtualKey.Q:
-                e.Handled = true;
-                AdjustIntensity(-5);
+                if (currentMode != OutputMode.Keyboard)
+                {
+                    e.Handled = true;
+                    AdjustIntensity(-5);
+                }
                 break;
 
             case VirtualKey.E:
-                e.Handled = true;
-                AdjustIntensity(+5);
+                if (currentMode != OutputMode.Keyboard)
+                {
+                    e.Handled = true;
+                    AdjustIntensity(+5);
+                }
                 break;
 
             case VirtualKey.Escape:
@@ -641,6 +840,7 @@ internal sealed class RadialOverlay : IDisposable
 
     void OnMeterPointerPressed(object sender, PointerRoutedEventArgs e)
     {
+        if (gamepadMode || currentMode == OutputMode.Keyboard) return;
         if (!e.GetCurrentPoint(meterTrack).Properties.IsLeftButtonPressed) return;
         draggingMeter = meterTrack.CapturePointer(e.Pointer);
         ApplyMeterPointer(e.GetCurrentPoint(meterTrack).Position.Y);
@@ -670,16 +870,18 @@ internal sealed class RadialOverlay : IDisposable
         if (next == intensity) return;
         intensity = next;
         UpdateMeterVisual();
-        IntensityChanged?.Invoke(intensity);
+        IntensityChanged?.Invoke(activeEpoch, intensity);
     }
 
     void AdjustIntensity(int delta)
     {
-        int next = Math.Clamp(intensity + delta, 0, 100);
+        if (currentMode == OutputMode.Keyboard) return;
+        int baseVal = intensity < 0 ? 100 : intensity;
+        int next = Math.Clamp(baseVal + delta, 0, 100);
         if (next == intensity) return;
         intensity = next;
         UpdateMeterVisual();
-        IntensityChanged?.Invoke(intensity);
+        IntensityChanged?.Invoke(activeEpoch, intensity);
     }
 
     void SetPreview(OutputMode next)
@@ -750,8 +952,8 @@ internal sealed class RadialOverlay : IDisposable
             btn.Resources["ButtonBorderBrushPressed"] = hoverBorder;
 
             OutputMode capturedMode = m;
-            btn.PointerEntered += (_, _) => SetPreview(capturedMode);
-            btn.Click += (_, _) => ConfirmMode(capturedMode);
+            btn.PointerEntered += (_, _) => { if (!gamepadMode) SetPreview(capturedMode); };
+            btn.Click += (_, _) => { if (!gamepadMode) ConfirmMode(capturedMode); };
 
             Canvas.SetLeft(btn, cx - OrbButtonSize * 0.5);
             Canvas.SetTop(btn, cy - OrbButtonSize * 0.5);
@@ -780,36 +982,16 @@ internal sealed class RadialOverlay : IDisposable
         SetPreview(activeModes[nextIdx]);
     }
 
+    // Commit choice BEFORE firing Closed so App still owns the captured radialTarget for foreground-only profiles!
     void ConfirmMode(OutputMode chosen)
     {
+        if (!IsOpen) return;
+        long closingEpoch = activeEpoch;
         currentMode = chosen;
         previewMode = chosen;
-        Close();
-        ModeChosen?.Invoke(chosen);
-    }
-
-    OutputMode NearestMode(double angleDeg)
-    {
-        if (modeNodes.Count == 0) return OutputMode.XInput;
-        int bestIdx = 0;
-        double bestDiff = double.MaxValue;
-        for (int i = 0; i < modeNodes.Count; i++)
-        {
-            double diff = Math.Abs(NormalizeAngle(angleDeg - modeNodes[i].AngleDeg));
-            if (diff < bestDiff)
-            {
-                bestDiff = diff;
-                bestIdx = i;
-            }
-        }
-        return modeNodes[bestIdx].Mode;
-    }
-
-    static double NormalizeAngle(double deg)
-    {
-        double a = (deg + 180.0) % 360.0;
-        if (a < 0) a += 360.0;
-        return a - 180.0;
+        HideInternal();
+        ModeChosen?.Invoke(closingEpoch, chosen);
+        Closed?.Invoke(closingEpoch);
     }
 
     void RefreshVisuals()
@@ -832,7 +1014,6 @@ internal sealed class RadialOverlay : IDisposable
         var modes = ProtocolTheme.ModesFor(model, currentMode);
         if (!ReferenceEquals(modes, activeModes)) RebuildWheelNodes(modes);
 
-        // Update polar sector beam & center pointer ray
         ModeNode? previewNode = modeNodes.Find(n => n.Mode == previewMode);
         if (previewNode != null)
         {
@@ -856,7 +1037,6 @@ internal sealed class RadialOverlay : IDisposable
             pointerRay.Visibility = Visibility.Collapsed;
         }
 
-        // Update center glass core
         coreBorder.Background = GlassBackdrop.CardFill(dark, level);
         coreBorder.BorderBrush = new SolidColorBrush(ProtocolTheme.WithAlpha(previewColor, dark ? (byte)165 : (byte)145));
         coreOrb.Update(
@@ -868,9 +1048,12 @@ internal sealed class RadialOverlay : IDisposable
             dark: dark);
         coreModeName.Text = ProtocolTheme.OutputFullName(previewMode);
         coreModeName.Foreground = new SolidColorBrush(previewText);
-        coreSubCaption.Text = previewMode != currentMode ? "松手或按 × 确认" : profileName;
+        coreSubCaption.Text = gamepadMode && !stickArmed
+            ? "回中后选择"
+            : previewMode != currentMode
+                ? "松手或按 × 确认"
+                : profileName;
 
-        // Update 6 polar orb nodes
         foreach (var node in modeNodes)
         {
             Color nodeColor = ProtocolTheme.OutputColor(node.Mode, model, false, false);
@@ -908,27 +1091,29 @@ internal sealed class RadialOverlay : IDisposable
             }
         }
 
-        // Update left meter & right satellites
         UpdateMeterVisual();
         UpdateSatelliteVisuals();
     }
 
     void UpdateMeterVisual()
     {
-        bool directMode = previewMode == OutputMode.Direct;
+        bool directMode = currentMode == OutputMode.Direct;
+        bool kbdMode = currentMode == OutputMode.Keyboard;
+        leftColumn.Opacity = kbdMode ? 0.36 : 1.0;
         meterIcon.Glyph = directMode ? "\uE767" : "\uE877";
-        Color accent = ProtocolTheme.OutputColor(previewMode, model, paused, false);
+        Color accent = ProtocolTheme.OutputColor(currentMode, model, paused || kbdMode, false);
 
         meterTrackBg.Background = new SolidColorBrush(
             dark ? Color.FromArgb(52, 255, 255, 255) : Color.FromArgb(42, 20, 32, 54));
         meterFill.Background = new SolidColorBrush(accent);
-        meterThumb.Background = new SolidColorBrush(ProtocolTheme.OutputHiColor(previewMode, model, paused, false));
+        meterThumb.Background = new SolidColorBrush(ProtocolTheme.OutputHiColor(currentMode, model, paused || kbdMode, false));
 
-        double fillH = Math.Max(4.0, MeterTrackHeight * intensity / 100.0);
+        int displayVal = intensity < 0 ? 100 : Math.Clamp(intensity, 0, 100);
+        double fillH = Math.Max(4.0, MeterTrackHeight * displayVal / 100.0);
         meterFill.Height = fillH;
         double thumbBottom = Math.Clamp(fillH - meterThumb.Height * 0.5, 0, MeterTrackHeight - meterThumb.Height);
         meterThumb.Margin = new Thickness(0, 0, 0, thumbBottom);
-        meterReadout.Text = intensity + "%";
+        meterReadout.Text = kbdMode ? "—" : intensity < 0 ? "保持" : intensity + "%";
     }
 
     void UpdateSatelliteVisuals()
@@ -940,7 +1125,6 @@ internal sealed class RadialOverlay : IDisposable
         StyleSatellite(micBtn, micMuted, ProtocolTheme.DS4);
 
         StyleSatellite(hidHideBtn, managed, ProtocolTheme.DS5);
-
         StyleSatellite(hapticBtn, false, ProtocolTheme.XInput);
     }
 
@@ -973,28 +1157,11 @@ internal sealed class RadialOverlay : IDisposable
         var pInner2 = new Point(WheelCenter + rInner * Math.Cos(a2), WheelCenter + rInner * Math.Sin(a2));
 
         var geo = new PathGeometry();
-        var fig = new PathFigure
-        {
-            StartPoint = pInner1,
-            IsClosed = true,
-            IsFilled = true
-        };
+        var fig = new PathFigure { StartPoint = pInner1, IsClosed = true, IsFilled = true };
         fig.Segments.Add(new LineSegment { Point = pOuter1 });
-        fig.Segments.Add(new ArcSegment
-        {
-            Point = pOuter2,
-            Size = new Size(rOuter, rOuter),
-            IsLargeArc = false,
-            SweepDirection = SweepDirection.Clockwise
-        });
+        fig.Segments.Add(new ArcSegment { Point = pOuter2, Size = new Size(rOuter, rOuter), IsLargeArc = false, SweepDirection = SweepDirection.Clockwise });
         fig.Segments.Add(new LineSegment { Point = pInner2 });
-        fig.Segments.Add(new ArcSegment
-        {
-            Point = pInner1,
-            Size = new Size(rInner, rInner),
-            IsLargeArc = false,
-            SweepDirection = SweepDirection.Counterclockwise
-        });
+        fig.Segments.Add(new ArcSegment { Point = pInner1, Size = new Size(rInner, rInner), IsLargeArc = false, SweepDirection = SweepDirection.Counterclockwise });
         geo.Figures.Add(fig);
         return geo;
     }
@@ -1008,28 +1175,36 @@ internal sealed class RadialOverlay : IDisposable
             RadiusX = 0.72,
             RadiusY = 0.72
         };
-        brush.GradientStops.Add(new GradientStop
-        {
-            Color = ProtocolTheme.WithAlpha(color, dark ? (byte)76 : (byte)52),
-            Offset = 0.0
-        });
-        brush.GradientStops.Add(new GradientStop
-        {
-            Color = ProtocolTheme.WithAlpha(color, dark ? (byte)28 : (byte)18),
-            Offset = 0.65
-        });
-        brush.GradientStops.Add(new GradientStop
-        {
-            Color = ProtocolTheme.WithAlpha(color, 0),
-            Offset = 1.0
-        });
+        brush.GradientStops.Add(new GradientStop { Color = ProtocolTheme.WithAlpha(color, dark ? (byte)76 : (byte)52), Offset = 0.0 });
+        brush.GradientStops.Add(new GradientStop { Color = ProtocolTheme.WithAlpha(color, dark ? (byte)28 : (byte)18), Offset = 0.65 });
+        brush.GradientStops.Add(new GradientStop { Color = ProtocolTheme.WithAlpha(color, 0), Offset = 1.0 });
         return brush;
     }
 
-    void PositionCentered()
+    RectInt32 ResolveTargetWorkArea(nint targetHwnd)
     {
+        if (targetHwnd != 0)
+        {
+            nint monitor = MonitorFromWindow(targetHwnd, MonitorDefaultToNearest);
+            if (monitor != 0)
+            {
+                var info = new MonitorInfo { Size = (uint)Marshal.SizeOf<MonitorInfo>() };
+                if (GetMonitorInfoW(monitor, ref info))
+                {
+                    int w = info.Work.Right - info.Work.Left;
+                    int h = info.Work.Bottom - info.Work.Top;
+                    if (w > 200 && h > 200)
+                        return new RectInt32(info.Work.Left, info.Work.Top, w, h);
+                }
+            }
+        }
         GetCursorPos(out var cursor);
-        var area = DisplayArea.GetFromPoint(cursor, DisplayAreaFallback.Primary).WorkArea;
+        return DisplayArea.GetFromPoint(cursor, DisplayAreaFallback.Primary).WorkArea;
+    }
+
+    void PositionCentered(nint targetHwnd)
+    {
+        var area = ResolveTargetWorkArea(targetHwnd);
 
         if (!App.Testing && !IsOpen)
             window.AppWindow.Move(new PointInt32(area.X + 8, area.Y + 8));
@@ -1049,7 +1224,7 @@ internal sealed class RadialOverlay : IDisposable
 
     void PlayEntrance()
     {
-        if (!shellBorder.IsLoaded || !UiSettings.AnimationsEnabled) return;
+        if (!shellBorder.IsLoaded || !UiSettings.AnimationsEnabled) { ResetVisualTransform(); return; }
         var visual = ElementCompositionPreview.GetElementVisual(shellBorder);
         var compositor = visual.Compositor;
 
@@ -1079,6 +1254,8 @@ internal sealed class RadialOverlay : IDisposable
         if (disposed) return;
         disposed = true;
         IsOpen = false;
+        drainTimer.Stop();
+        if (subclassed && hwnd != 0) RemoveWindowSubclass(hwnd, subclassProc, 2);
         backdrop.Dispose();
         try { window.Close(); } catch { }
     }

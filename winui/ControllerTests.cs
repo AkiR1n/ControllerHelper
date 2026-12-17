@@ -53,23 +53,28 @@ public sealed partial class Dashboard
 
     // Inline controller rumble & speaker test bar embedded inside Feedback & Audio (replaces standalone empty tab).
     void AddInlineTestBar(Panel host){
-        var controls=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};
+        var controls=new Grid{ColumnSpacing=6,RowSpacing=6};
+        controls.ColumnDefinitions.Add(new());controls.ColumnDefinitions.Add(new());
+        controls.RowDefinitions.Add(new(){Height=GridLength.Auto});controls.RowDefinitions.Add(new(){Height=GridLength.Auto});
         var message=new TextBlock{TextWrapping=TextWrapping.Wrap,Opacity=.78,FontSize=12,
             Text="每次震动 0.35 秒，强度取自当前方案；测试音从 USB 手柄播放。"};
-        foreach(var (name,mask) in new[]{("左侧震动",0x7500),("右侧震动",0x0075),("双侧震动",0x6565)}){
-            var test=new Button{Content=name,Height=30,Padding=new(10,0,10,0)};
+        var tests=new[]{("左侧震动",0x7500),("右侧震动",0x0075),("双侧震动",0x6565)};
+        for(int i=0;i<tests.Length;i++){
+            var (name,mask)=tests[i];
+            var test=new Button{Content=name,Height=30,HorizontalAlignment=HorizontalAlignment.Stretch};
             test.Click+=(_,_)=>{
                 if(app.engine is not {Current:{Virtual:true,Raw:not null}} engine || app.Paused || !engine.Desired.Virtual){
-                    message.Text="请连接手柄并启用虚拟输出（或点上方「临时试玩」）后再测试震动。";return;
+                    message.Text="请连接手柄并启用虚拟输出（或点主面板「试玩」）后再测试震动。";return;
                 }
                 if(engine.Desired.Rumble==0){message.Text="当前生效方案的震动强度为零。";return;}
                 engine.TestRumble(mask);
-                LiveOrb.TriggerRumbleShake(320);
+                app.quickView.Orb.TriggerRumbleShake(320);
                 message.Text=name+" · "+engine.Desired.Rumble+"%";
             };
+            Grid.SetRow(test,i/2);Grid.SetColumn(test,i%2);
             controls.Children.Add(test);
         }
-        var tone=new Button{Content="试听双音",Height=30,Padding=new(10,0,10,0)};
+        var tone=new Button{Content="试听双音",Height=30,HorizontalAlignment=HorizontalAlignment.Stretch};
         tone.Click+=async (_,_)=>{
             if(testingSound || App.Testing)return;
             testingSound=true;tone.IsEnabled=false;message.Text="正在播放…";
@@ -77,6 +82,7 @@ public sealed partial class Dashboard
             catch(Exception ex){message.Text="试听失败 · "+ex.Message;}
             finally{testingSound=false;tone.IsEnabled=true;}
         };
+        Grid.SetRow(tone,1);Grid.SetColumn(tone,1);
         controls.Children.Add(tone);
         host.Children.Add(controls);
         host.Children.Add(message);

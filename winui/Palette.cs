@@ -53,8 +53,8 @@ public partial class App
                 }
             }catch{desktopKey="";desktopColor=null;}
         }
-        if(!quitting && (full.appliedColor!=Accent)){
-            full.ApplyAccent();
+        if(!quitting && (companion.appliedColor!=Accent)){
+            companion.ApplyAccent();
         }
     }
 }

@@ -113,8 +113,10 @@ public sealed partial class Dashboard
             }
         };
         button.Flyout = flyout;
+        int? pendingPick = null;
         flyout.Opening += (_, _) =>
         {
+            pendingPick = null;
             panel.RequestedTheme = ActualTheme;
             byte tone = ActualTheme == ElementTheme.Dark ? (byte)36 : (byte)246;
             panel.Background = new SolidColorBrush(Color.FromArgb(255, tone, tone, tone));
@@ -130,11 +132,8 @@ public sealed partial class Dashboard
                     Describe(tile, values[i]);
                     tile.Click += (_, _) =>
                     {
+                        pendingPick = item;
                         flyout.Hide();
-                        if (syncing || item == index) return;
-                        update(item);
-                        app.Change();
-                        BuildEditor();
                     };
                     Grid.SetRow(tile, i / columns); Grid.SetColumn(tile, i % columns);
                     panel.Children.Add(tile);
@@ -147,6 +146,15 @@ public sealed partial class Dashboard
                 if (i == index) tile.BorderBrush = new SolidColorBrush(app.Accent);
                 else tile.ClearValue(Control.BorderBrushProperty);
             }
+        };
+        // Defer profile mutation & editor rebuild until the Flyout finishes closing so WinUI never tears down the anchor mid-dismiss.
+        flyout.Closed += (_, _) =>
+        {
+            if (pendingPick is not int chosen || syncing || chosen == index) return;
+            pendingPick = null;
+            update(chosen);
+            app.Change();
+            BuildEditor();
         };
         return button;
     }
@@ -232,9 +240,9 @@ public sealed partial class Dashboard
         return slider;
     }
 
-    static void ArrangeTiles(Grid grid, double width, int min = 126)
+    static void ArrangeTiles(Grid grid, double width, int min = 124)
     {
-        int count = Math.Clamp((int)((width + 16) / min), 2, 5);
+        int count = Math.Clamp((int)((width + 12) / min), 2, 4);
         if (grid.ColumnDefinitions.Count == count) return;
         grid.ColumnDefinitions.Clear(); grid.RowDefinitions.Clear();
         for (int i = 0; i < count; i++) grid.ColumnDefinitions.Add(new());
@@ -318,7 +326,7 @@ public sealed partial class Dashboard
             testQuadBtn.IsEnabled = false;
             testFeedback.Visibility = Visibility.Visible;
             testFeedback.Text = "正在向 3/4 声道发送左 → 右触觉脉冲…";
-            LiveOrb.FireSignalPulse(false);
+            app.quickView.Orb.FireSignalPulse(false);
             try { testFeedback.Text = await Task.Run(AudioGuard.PlayQuadHapticsTest); }
             catch (Exception ex) { testFeedback.Text = "测试失败：" + ex.Message; }
             finally { testQuadBtn.IsEnabled = true; }
@@ -439,8 +447,8 @@ public sealed partial class Dashboard
             };
             MapRow(grid, source, label, button);
         }
-        ArrangeTiles(grid, Page.ActualWidth > 0 ? Page.ActualWidth : 640, 135);
-        grid.SizeChanged += (_, args) => ArrangeTiles(grid, args.NewSize.Width, 135);
+        ArrangeTiles(grid, Page.ActualWidth > 0 ? Page.ActualWidth : 396, 124);
+        grid.SizeChanged += (_, args) => ArrangeTiles(grid, args.NewSize.Width, 124);
         Hint(Page, p.Exe == "" ? "全局方案会向前台窗口发送按键。" : "切出应用时自动松键。");
     }
 
@@ -577,7 +585,7 @@ public sealed partial class Dashboard
                     Choice(grid, Profile.Sources[i], list, map[i] + 1, v => map[key] = v - 1, 84, sourceIndex: i, modified: mod);
                 }
             }
-            ArrangeTiles(grid, Page.ActualWidth > 0 ? Page.ActualWidth : 640);
+            ArrangeTiles(grid, Page.ActualWidth > 0 ? Page.ActualWidth : 396);
             grid.SizeChanged += (_, args) => ArrangeTiles(grid, args.NewSize.Width);
         }
 
@@ -647,7 +655,7 @@ public sealed partial class Dashboard
     {
         if (!editor) return;
         FlushPendingTriggerCommit();
-        if (!window.AppWindow.IsVisible)
+        if (Route == CompanionRoute.None || !window.AppWindow.IsVisible)
         {
             EditorPending = true;
             return;
@@ -665,21 +673,42 @@ public sealed partial class Dashboard
         Page.Children.Clear();
         Heading();
 
-        ProfileActions.Visibility = preferences ? Visibility.Collapsed : Visibility.Visible;
-
-        // Settings Pages (3 Unified Clean Tabs)
-        if (preferences)
+        if (Route == CompanionRoute.Log)
         {
-            if (Tab == 7) { GeneralPage(); GroupSettings(); }
-            else if (Tab == 4) { DiagnosticsPage(p); GroupSettings(); app.RefreshInfo(); }
-            else if (Tab == 6) { SupportPage(); }
+            MountEmbeddedLog();
+            return;
+        }
+
+        if (Route == CompanionRoute.Profiles)
+        {
+            ProfilesPage();
             Scroll.ChangeView(null, 0, null, true);
             Rise(Page);
             return;
         }
 
-        // Mode-Adaptive Profile Pages:
-        // Direct Mode collapses cleanly into the DualSense 4-Channel Audio & Haptics Guard!
+        if (Route == CompanionRoute.SettingsGeneral)
+        {
+            GeneralPage(); GroupSettings();
+            Scroll.ChangeView(null, 0, null, true);
+            Rise(Page);
+            return;
+        }
+        if (Route == CompanionRoute.SettingsDrivers)
+        {
+            DiagnosticsPage(p); GroupSettings(); app.RefreshInfo();
+            Scroll.ChangeView(null, 0, null, true);
+            Rise(Page);
+            return;
+        }
+        if (Route == CompanionRoute.SettingsAbout)
+        {
+            SupportPage();
+            Scroll.ChangeView(null, 0, null, true);
+            Rise(Page);
+            return;
+        }
+
         if (p.Mode == OutputMode.Direct)
         {
             DirectGuardPage(p);
@@ -688,11 +717,9 @@ public sealed partial class Dashboard
             return;
         }
 
-        // Keyboard Mode
-        if (p.Mode == OutputMode.Keyboard)
+        if (p.Mode == OutputMode.Keyboard || Route == CompanionRoute.KeyboardMapping)
         {
-            if (Tab == 0) KeyboardPage(p);
-            else if (Tab == 1)
+            if (Route == CompanionRoute.Axes)
             {
                 Header(Page, "扳机触发阈值");
                 SliderRow(Page, "扳机死区", 0, 90, p.Trigger, v => p.Trigger = v);
@@ -701,30 +728,26 @@ public sealed partial class Dashboard
             }
             else
             {
-                var micCard = SupportGroup("键盘模式音频护航", "\uE720");
-                Toggle(micCard, "方案生效期间静音手柄麦克风", p.MuteMic, v => p.MuteMic = v, 240);
-                Hint(micCard, "键盘模式下不创建虚拟手柄，震动、体感与触控鼠标不生效。");
+                KeyboardPage(p);
             }
             Scroll.ChangeView(null, 0, null, true);
             Rise(Page);
             return;
         }
 
-        // Virtual Controller Modes (Xbox / DS4 / DS5 / DSE) — 3 Focused Tabs
-        if (Tab == 0)
+        if (Route == CompanionRoute.Mapping)
         {
             MappingPage(p);
         }
-        else if (Tab == 1)
+        else if (Route == CompanionRoute.Axes)
         {
             SliderRow(Page, "左摇杆死区", 0, 50, p.Left, v => p.Left = v);
             SliderRow(Page, "右摇杆死区", 0, 50, p.Right, v => p.Right = v);
             SliderRow(Page, "扳机死区", 0, 90, p.Trigger, v => p.Trigger = v);
             var curveSlider = SliderRow(Page, "响应曲线", 50, 250, p.Curve, v => p.Curve = v);
 
-            // Quick Curve Feel Preset Pills
-            var presets = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new(138, -2, 0, 2) };
-            foreach (var (name, val) in new[] { ("敏捷响应 75%", 75), ("线性 100%", 100), ("精准微瞄 150%", 150) })
+            var presets = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new(0, -2, 0, 2) };
+            foreach (var (name, val) in new[] { ("敏捷 75%", 75), ("线性 100%", 100), ("微瞄 150%", 150) })
             {
                 var pill = new Button { Content = name, Height = 26, Padding = new(10, 0, 10, 0), CornerRadius = new(13), FontSize = 11.5 };
                 pill.Click += (_, _) => { curveSlider.Value = val; };
@@ -736,41 +759,31 @@ public sealed partial class Dashboard
             Toggle(Page, "反转右摇杆 Y 轴", p.Flip, v => { p.Flip = v; AxisView?.Refresh(); });
             Toggle(Page, "交换左右摇杆", p.Swap, v => { p.Swap = v; AxisView?.Refresh(); });
         }
-        else if (Tab == 2)
+        else if (Route == CompanionRoute.Feel)
         {
-            // Card 1: Rumble + In-place Test + USB Audio
-            var feedbackCard = SupportGroup("震动与手柄音频", "\uE7F5");
+            var feedbackCard = SupportGroup("震动与音频测试", "\uE7F5");
             SliderRow(feedbackCard, "震动强度", 0, 100, p.Rumble, v => p.Rumble = v);
             AddInlineTestBar(feedbackCard);
             SliderRow(feedbackCard, "扬声器音量", -1, 100, p.Speaker, v => p.Speaker = v);
-            Toggle(feedbackCard, "方案生效期间静音手柄麦克风", p.MuteMic, v => p.MuteMic = v, 240);
+            Toggle(feedbackCard, "方案生效期间静音手柄麦克风", p.MuteMic, v => p.MuteMic = v, 220);
 
-            // Card 2: Touchpad Mouse (lightweight quick toggle)
-            var touchCard = SupportGroup("触控板鼠标", "\uE962");
+            var touchCard = SupportGroup("触控板鼠标与惯性", "\uE962");
             var inertiaSlider = new StackPanel { Spacing = 6, Visibility = p.TouchMouse ? Visibility.Visible : Visibility.Collapsed };
             Toggle(touchCard, "单指滑动控制 Windows 鼠标", p.TouchMouse, v =>
             {
                 p.TouchMouse = v;
                 inertiaSlider.Visibility = v ? Visibility.Visible : Visibility.Collapsed;
-            }, 240);
+            }, 220);
             SliderRow(inertiaSlider, "滑动惯性", 0, 100, p.TouchInertia, v => p.TouchInertia = v);
             Hint(inertiaSlider, "抬手后继续滑动，再触碰即停。设为 0% 可关闭。");
             touchCard.Children.Add(inertiaSlider);
 
-            // Card 3: Collapsible Advanced Feel & Extras (Gyro + Instant Adaptive Triggers + Lightbar)
-            var activeTags = new List<string>();
-            if (p.Gyro > 0) activeTags.Add("陀螺仪开");
-            if (app.Triggers.Enabled || p.TriggerEffects?.Enabled == true || p.Resistance > 0) activeTags.Add("自适应扳机开");
-            if (p.Light > 0) activeTags.Add("自定义灯条");
-            string summary = activeTags.Count > 0 ? "（" + string.Join(" · ", activeTags) + "）" : "（陀螺仪 · 自适应扳机 · 灯条）";
-
-            var advStack = new StackPanel { Spacing = 10 };
-            Header(advStack, "陀螺仪");
-            Choice(advStack, "输出方式", ["关闭", "按住 L2 → 右摇杆", "始终 → 右摇杆", "按住 L2 → 鼠标", "始终 → 鼠标"], p.Gyro, v => p.Gyro = v);
-            SliderRow(advStack, "灵敏度", 1, 400, p.Gain, v => p.Gain = v);
-            SliderRow(advStack, "平滑", 0, 95, p.Smooth, v => p.Smooth = v);
-            Toggle(advStack, "反转陀螺仪 Y 轴", p.InvertGyro, v => p.InvertGyro = v);
-            ButtonRow(advStack, "静置校准  ·  1.5 秒", async () =>
+            var gyroCard = SupportGroup("陀螺仪", "\uE809");
+            Choice(gyroCard, "输出方式", ["关闭", "按住 L2 → 右摇杆", "始终 → 右摇杆", "按住 L2 → 鼠标", "始终 → 鼠标"], p.Gyro, v => p.Gyro = v, 96);
+            SliderRow(gyroCard, "灵敏度", 1, 400, p.Gain, v => p.Gain = v);
+            SliderRow(gyroCard, "平滑", 0, 95, p.Smooth, v => p.Smooth = v);
+            Toggle(gyroCard, "反转陀螺仪 Y 轴", p.InvertGyro, v => p.InvertGyro = v);
+            ButtonRow(gyroCard, "静置校准  ·  1.5 秒", async () =>
             {
                 if (app.engine?.Current.Raw is { Full: true })
                 {
@@ -783,20 +796,11 @@ public sealed partial class Dashboard
                 }
             });
 
-            AdaptiveControls(advStack, p);
+            var triggerCard = SupportGroup("自适应扳机", "\uE7FC");
+            AdaptiveControls(triggerCard, p);
 
-            Header(advStack, "灯条");
-            Choice(advStack, "灯条颜色", ["不接管", "蓝色", "青绿", "紫色", "橙色", "熄灭"], p.Light, v => p.Light = v);
-
-            var advExpander = new Expander
-            {
-                Header = "高级手感与扩展 " + summary,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                IsExpanded = activeTags.Count > 0,
-                Content = advStack
-            };
-            Page.Children.Add(advExpander);
+            var lightCard = SupportGroup("灯条", "\uE706");
+            Choice(lightCard, "灯条颜色", ["不接管", "蓝色", "青绿", "紫色", "橙色", "熄灭"], p.Light, v => p.Light = v, 96);
         }
 
         Scroll.ChangeView(null, 0, null, true);

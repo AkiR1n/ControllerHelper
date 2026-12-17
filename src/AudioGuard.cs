@@ -382,6 +382,8 @@ internal sealed class AudioGuard : IDisposable
             }
             if (devices.Count == 0 || devices.GroupBy(d => d.DataFlow).Any(g => g.Count() > 1))
                 throw new IOException("未找到唯一的 DualSense 音频端点");
+            if (speaker < 0 && muteMic && !devices.Any(d => d.DataFlow == DataFlow.Capture))
+                throw new IOException("未找到 DualSense USB 麦克风设备");
 
             foreach (var d in devices)
             {

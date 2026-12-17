@@ -61,20 +61,23 @@ static class Reports
     static extern int CM_Get_Parent(out uint parent,uint node,int flags);
     [DllImport("cfgmgr32.dll",CharSet=CharSet.Unicode)]
     static extern int CM_Get_Device_IDW(uint node,System.Text.StringBuilder id,int length,int flags);
-    // Follow the HID collection to its bus. The virtual personas use the same VID/PID as Sony.
+    // Follow the entire HID collection parent chain to its bus. Virtual personas spoof Sony VID/PID,
+    // so never short-circuit on USB before ruling out HIDMaestro / ViGEm / VirtualPad anywhere in the chain.
     public static bool IsPhysical(string path){
         var parts=path.Split('#');
         if(parts.Length<4)return false;
         if(CM_Locate_DevNodeW(out var node,@"HID\"+parts[1]+@"\"+parts[2],0)!=0)return false;
         var id=new System.Text.StringBuilder(512);
-        for(int i=0;i<12 && CM_Get_Parent(out var parent,node,0)==0;i++){
+        bool sawBus=false;
+        for(int i=0;i<16 && CM_Get_Parent(out var parent,node,0)==0;i++){
             node=parent;
             if(CM_Get_Device_IDW(node,id,id.Capacity,0)!=0)return false;
             string key=id.ToString().ToUpperInvariant();
-            if(key.Contains("HIDMAESTRO") || key.Contains("VIGEM") || key.Contains("VIRTUALPAD"))return false;
-            if(key.StartsWith(@"USB\") || key.StartsWith(@"BTHENUM\") || key.StartsWith(@"BTHLEDEVICE\"))return true;
+            if(key.Contains("HIDMAESTRO") || key.Contains("VIGEM") || key.Contains("VIRTUALPAD") || key.StartsWith(@"ROOT\"))return false;
+            if(key.StartsWith(@"USB\") || key.StartsWith(@"BTHENUM\") || key.StartsWith(@"BTHLEDEVICE\"))sawBus=true;
+            if(key.StartsWith(@"PCI\") || key.StartsWith(@"ACPI\"))break;
         }
-        return false;
+        return sawBus;
     }
     [StructLayout(LayoutKind.Sequential)]
     struct PropertyKey {public Guid Format;public uint Key;}

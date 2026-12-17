@@ -347,19 +347,29 @@ static class Tests
                 Check(frontSilent && peakL1>15000 && peakR1==0 && peakL2==0 && peakR2>15000,
                     $"quad haptic PCM channel isolation L1={peakL1} R1={peakR1} L2={peakL2} R2={peakR2}");
             }
-            // RadialDetector debounce, single rising edge, and re-arm after release
+            // RadialDetector immediate chord fire, full-release re-arm, PsChordGuard 90ms window, RadialReducer 60ms neutral gate, and batched RAWHID extraction
             {
                 Check(RadialTriggers.Labels.Length==Enum.GetValues<RadialTrigger>().Length,"radial trigger labels count");
                 var rd=new RadialDetector();
                 var psOpt=neutral with{Bits=(1<<16)|(1<<9)};
                 var psOnly=neutral with{Bits=1<<16};
-                Check(!rd.Update(psOpt,RadialTrigger.PsOptions,1000) &&
-                      !rd.Update(psOpt,RadialTrigger.PsOptions,1119) &&
-                      rd.Update(psOpt,RadialTrigger.PsOptions,1120) &&
-                      !rd.Update(psOpt,RadialTrigger.PsOptions,1500) &&
-                      !rd.Update(psOnly,RadialTrigger.PsOptions,1550) &&
-                      !rd.Update(psOpt,RadialTrigger.PsOptions,1600) &&
-                      rd.Update(psOpt,RadialTrigger.PsOptions,1720),"RadialDetector PsOptions debounce and re-arm");
+                var optOnly=neutral with{Bits=1<<9};
+                // Multi-button chord fires immediately on first simultaneous frame, does NOT re-arm on partial release, re-arms only after full release
+                Check(rd.Update(psOpt,RadialTrigger.PsOptions,1000) &&
+                      !rd.Update(psOpt,RadialTrigger.PsOptions,1050) &&
+                      !rd.Update(psOnly,RadialTrigger.PsOptions,1100) &&
+                      !rd.Update(psOpt,RadialTrigger.PsOptions,1150) &&
+                      !rd.Update(optOnly,RadialTrigger.PsOptions,1200) &&
+                      !rd.Update(psOpt,RadialTrigger.PsOptions,1250) &&
+                      !rd.Update(neutral,RadialTrigger.PsOptions,1300) &&
+                      rd.Update(psOpt,RadialTrigger.PsOptions,1350),"RadialDetector PsOptions immediate fire and full-release re-arm");
+
+                // Switching trigger while buttons already held waits for neutral before firing
+                Check(!rd.Update(psOpt,RadialTrigger.L1R1Options,1400) &&
+                      !rd.Update(neutral with{Bits=(1<<10)|(1<<11)|(1<<9)},RadialTrigger.L1R1Options,1410) &&
+                      !rd.Update(neutral,RadialTrigger.L1R1Options,1420) &&
+                      rd.Update(neutral with{Bits=(1<<10)|(1<<11)|(1<<9)},RadialTrigger.L1R1Options,1430),"RadialDetector waits for neutral on trigger change");
+
                 var muteKey=neutral with{Bits=1<<18};
                 rd.Reset();
                 Check(!rd.Update(muteKey,RadialTrigger.MuteHold,2000) &&
@@ -376,6 +386,84 @@ static class Tests
                       !rd.Update(psOpt,RadialTrigger.Disabled,5000) &&
                       !rd.Update(muteKey,RadialTrigger.Disabled,6000) &&
                       !rd.Update(muteKey,RadialTrigger.Disabled,7000),"RadialDetector Disabled never fires");
+
+                // PsChordGuard: reserves PS for 90ms when chord uses PS, replays clean tap if released alone, forwards after 90ms if held alone, suppresses consumed chord through release
+                var guard=new PsChordGuard();
+                var f0=guard.Filter(psOnly,RadialTrigger.PsOptions,1000,out bool psSup0,out _);
+                var f1=guard.Filter(psOnly,RadialTrigger.PsOptions,1089,out bool psSup1,out _);
+                var f2=guard.Filter(psOnly,RadialTrigger.PsOptions,1090,out bool psSup2,out _);
+                Check(!f0.Held(16) && psSup0 && !f1.Held(16) && psSup1 && f2.Held(16) && !psSup2,"PsChordGuard 90ms PS hold reservation");
+
+                guard.Reset();
+                var tap0=guard.Filter(psOnly,RadialTrigger.PsOptions,2000,out _,out _);
+                var tap1=guard.Filter(neutral,RadialTrigger.PsOptions,2040,out _,out _);
+                var tap2=guard.Filter(neutral,RadialTrigger.PsOptions,2070,out _,out _);
+                Check(!tap0.Held(16) && tap1.Held(16) && !tap2.Held(16),"PsChordGuard replays standalone quick PS tap");
+
+                guard.Reset();
+                guard.SuppressUntilRelease((1<<16)|(1<<9));
+                var sup1=guard.Filter(psOpt,RadialTrigger.PsOptions,3000,out bool psSup3,out _);
+                var sup2=guard.Filter(optOnly,RadialTrigger.PsOptions,3010,out _,out _);
+                var sup3=guard.Filter(neutral,RadialTrigger.PsOptions,3020,out _,out _);
+                var sup4=guard.Filter(optOnly,RadialTrigger.PsOptions,3030,out _,out _);
+                Check(!sup1.Held(16) && !sup1.Held(9) && psSup3 && !sup2.Held(9) && !sup3.Held(9) && sup4.Held(9),"PsChordGuard suppresses consumed chord until release");
+
+                // RadialReducer: suppresses opening chord buttons, requires 60ms neutral stick before arming, cancel beats confirm, 1000Hz bounded backlog
+                var red=new RadialReducer();
+                OutputMode[] ds5Modes=[OutputMode.XInput,OutputMode.DS4,OutputMode.Direct,OutputMode.Keyboard];
+                var actions=new System.Collections.Generic.List<RadialAction>();
+                red.Begin(7,ds5Modes,OutputMode.XInput,80,true,(1<<10)|(1<<11)|(1<<9),1000);
+                // Walking right (LX=245) while opening must NOT arm or confirm on release
+                red.Feed(neutral with{LX=245,LY=128,Bits=(1<<10)|(1<<11)|(1<<9)},1005,out _);
+                red.Feed(neutral with{LX=128,LY=128,Bits=0},1010,out _); // release stick before 60ms neutral -> must NOT confirm!
+                red.Drain(actions);
+                Check(actions.Count==0 && red.Active && !red.Snapshot().StickArmed,"RadialReducer ignores walking stick before 60ms neutral gate");
+                // Hold neutral for 60ms -> arms stick!
+                red.Feed(neutral,1070,out _);
+                Check(red.Snapshot().StickArmed,"RadialReducer arms stick after 60ms continuous neutral");
+                // Tilt right (DS4 at 0 deg) then release -> confirms DS4!
+                red.Feed(neutral with{LX=245,LY=128},1080,out _);
+                Check(red.Snapshot().PreviewMode==OutputMode.DS4,"RadialReducer selects DS4 on right tilt");
+                red.Feed(neutral,1090,out _);
+                actions.Clear();
+                red.Drain(actions);
+                Check(actions.Count==1 && actions[0].Kind==RadialActionKind.Confirm && actions[0].Mode==OutputMode.DS4 && !red.Active,"RadialReducer confirms DS4 on stick release");
+
+                // Cancel (○) beats confirm (×) on the same frame
+                red.Begin(8,ds5Modes,OutputMode.XInput,80,true,0,2000);
+                red.Feed(neutral,2005,out _);
+                red.Feed(neutral with{Bits=(1<<1)|(1<<2)},2010,out _);
+                actions.Clear();
+                red.Drain(actions);
+                Check(actions.Count==1 && actions[0].Kind==RadialActionKind.Cancel,"RadialReducer cancel beats confirm on same frame");
+
+                // 1000Hz report burst keeps queue bounded and coalesces wake notifications
+                red.Begin(9,ds5Modes,OutputMode.XInput,50,true,0,3000);
+                int wakes=0;
+                for(int k=0;k<1000;k++){
+                    var f=neutral with{RY=(byte)(k<10?128:10)};
+                    red.Feed(f,3000+k,out bool wake);
+                    if(wake)wakes++;
+                }
+                actions.Clear();
+                red.Drain(actions);
+                Check(wakes==1 && actions.Count<=32 && actions.Count>0,"RadialReducer coalesces 1000Hz wakes and bounds backlog");
+
+                // Batched RAWHID packet with 3 USB 64-byte reports where chord occurs only in report #2
+                var batch=new byte[8+64*3];
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(batch.AsSpan(0,4),64);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(batch.AsSpan(4,4),3);
+                for(int r=0;r<3;r++){
+                    int off=8+r*64;
+                    batch[off]=1;
+                    batch[off+1]=batch[off+2]=batch[off+3]=batch[off+4]=128;
+                    batch[off+8]=0x08;
+                }
+                batch[8+64+9]=0x20; // Options on report #2
+                batch[8+64+10]=0x01; // PS on report #2
+                var extracted=new System.Collections.Generic.List<Frame>();
+                int nFrames=GameBarInput.ExtractFrames(batch,extracted);
+                Check(nFrames==3 && !extracted[0].Held(16) && extracted[1].Held(16) && extracted[1].Held(9) && !extracted[2].Held(16),"GameBarInput.ExtractFrames preserves middle-of-batch chord");
             }
             // Profile touch split mutual exclusion, WithParametersFrom, and single-profile JSON round-trip
             {

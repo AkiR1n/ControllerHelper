@@ -14,12 +14,25 @@ enum RadialTrigger { Disabled = 0, PsOptions = 1, PsCreate = 2, TouchOptions = 3
 static class RadialTriggers
 {
     public static readonly string[] Labels = ["关闭", "PS + 选项（推荐）", "PS + 创建", "触板按压 + 选项", "L1 + R1 + 选项", "长按静音键"];
+
+    public static bool UsesPs(RadialTrigger trigger) =>
+        trigger is RadialTrigger.PsOptions or RadialTrigger.PsCreate;
+
+    public static int ButtonMask(RadialTrigger trigger) => trigger switch
+    {
+        RadialTrigger.PsOptions => (1 << 16) | (1 << 9),
+        RadialTrigger.PsCreate => (1 << 16) | (1 << 8),
+        RadialTrigger.TouchOptions => (1 << 17) | (1 << 9),
+        RadialTrigger.L1R1Options => (1 << 10) | (1 << 11) | (1 << 9),
+        RadialTrigger.MuteHold => 1 << 18,
+        _ => 0
+    };
 }
 
 sealed class RadialDetector
 {
     long heldSince = -1;
-    bool fired;
+    bool waitFullRelease;
     RadialTrigger lastTrigger = RadialTrigger.Disabled;
 
     public bool Update(Frame f, RadialTrigger trigger, long nowMs)
@@ -27,44 +40,57 @@ sealed class RadialDetector
         if (trigger != lastTrigger)
         {
             heldSince = -1;
-            fired = false;
+            int nextMask = RadialTriggers.ButtonMask(trigger);
+            // If any trigger button is already held on trigger change, wait for neutral first.
+            waitFullRelease = nextMask != 0 && (f.Bits & nextMask) != 0;
             lastTrigger = trigger;
         }
         if (trigger == RadialTrigger.Disabled) return false;
-        bool active = trigger switch
+
+        int mask = RadialTriggers.ButtonMask(trigger);
+        int held = f.Bits & mask;
+
+        if (waitFullRelease)
         {
-            RadialTrigger.PsOptions => f.Held(16) && f.Held(9),
-            RadialTrigger.PsCreate => f.Held(16) && f.Held(8),
-            RadialTrigger.TouchOptions => f.Held(17) && f.Held(9),
-            RadialTrigger.L1R1Options => f.Held(10) && f.Held(11) && f.Held(9),
-            RadialTrigger.MuteHold => f.Held(18),
-            _ => false
-        };
-        if (!active)
-        {
+            if (held == 0) waitFullRelease = false;
             heldSince = -1;
-            fired = false;
             return false;
         }
-        if (fired) return false;
+
+        bool allHeld = held == mask;
+        if (!allHeld)
+        {
+            heldSince = -1;
+            return false;
+        }
+
+        // Multi-button chords fire immediately on the first simultaneous frame so quick taps never get dropped.
+        if (trigger != RadialTrigger.MuteHold)
+        {
+            waitFullRelease = true;
+            heldSince = -1;
+            return true;
+        }
+
+        // Single-button MuteHold requires 420 ms continuous hold on fresh monotonic timestamps.
         if (heldSince < 0 || nowMs < heldSince)
         {
             heldSince = nowMs;
             return false;
         }
-        long holdMs = trigger == RadialTrigger.MuteHold ? 420 : 120;
-        if (nowMs - heldSince >= holdMs)
+        if (nowMs - heldSince >= 420)
         {
-            fired = true;
+            waitFullRelease = true;
+            heldSince = -1;
             return true;
         }
         return false;
     }
 
-    public void Reset()
+    public void Reset(bool requireRelease = false)
     {
         heldSince = -1;
-        fired = false;
+        waitFullRelease = requireRelease;
     }
 }
 

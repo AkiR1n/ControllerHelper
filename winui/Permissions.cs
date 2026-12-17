@@ -52,7 +52,7 @@ public partial class App
 
     internal bool RequestAdmin(bool tray=false,bool settings=false){
         if(Testing || VirtualSense.Elevated || quitting)return false;
-        nint owner=quickWindow==null?0:Handle(settings?fullWindow:quickWindow);
+        nint owner=quickWindow==null?0:Handle(settings && companionWindow!=null?companionWindow:quickWindow);
         try{
             if(dirty)Save();
             if(dirty)throw new IOException("请先保存方案，再申请权限。");
@@ -88,18 +88,18 @@ public partial class App
             return;
         }
         permissionPending=false;
-        bool isFull=host==fullWindow;
+        bool isCompanion=host==companionWindow;
         Busy=true;
-        if(isFull)quickView.IsEnabled=false;else full.IsEnabled=false;
+        if(isCompanion)quickView.IsEnabled=false;else companion.IsEnabled=false;
         panel.DispatcherQueue.TryEnqueue(async ()=>{
             try{
-                if(AlwaysAdmin==true && !VirtualSense.Elevated)RequestAdmin(settings:isFull);
+                if(AlwaysAdmin==true && !VirtualSense.Elevated)RequestAdmin(settings:isCompanion);
             }catch(Exception e){
                 Log.Write("启动权限："+e.Message);
                 if(panel.XamlRoot!=null)await ShowMessageAsync(panel.XamlRoot,panel.RequestedTheme,"启动权限",e.Message);
             }finally{
                 Busy=false;
-                if(!quitting){quickView.IsEnabled=true;full.IsEnabled=true;}
+                if(!quitting){quickView.IsEnabled=true;companion.IsEnabled=true;}
             }
         });
     }

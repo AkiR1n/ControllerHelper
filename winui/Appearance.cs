@@ -125,7 +125,7 @@ public partial class App
             PictureError="背景图无法读取，请重新选择";
             if(!Testing)Log.Write(e.Message);
         }
-        if(full!=null && full.Tab==6)full.BuildEditor();
+        if(companion!=null && companion.Tab==6)companion.BuildEditor();
     }
     internal async Task BlurPicture(bool delay){
         int ticket=++generation;
@@ -140,17 +140,16 @@ public partial class App
             using(var output=bmp.PixelBuffer.AsStream())output.Write(data);
             bmp.Invalidate();BackgroundPhoto=bmp;
         }else BackgroundPhoto=null;
-        if(full!=null)ApplyAppearance(false);
+        if(companion!=null)ApplyAppearance(false);
     }
     internal void ApplyAppearance(bool save=true){
         if(save && !Testing)themeDue=Environment.TickCount64+350;
         var family=Look.Font==""?FontFamily.XamlAutoFontFamily:new FontFamily(Look.Font);
         var brush=ThemeSurface.Panel(Look,dark,BackgroundPhoto!=null);
         quickView?.ApplyLook(dark,Look.Glass);
-        full?.ApplyLook(Look,dark,BackgroundPhoto,family,brush);
+        companion?.ApplyLook(Look,dark,BackgroundPhoto,family,brush);
         hud?.SetTheme(dark,Look.Glass);
         radial?.SetTheme(dark,Look.Glass);
-        preview?.ApplyLook(Look,dark,BackgroundPhoto,family,brush);
     }
     void SaveAppearance(){
         if(Testing || themeDue==0)return;
@@ -169,16 +168,14 @@ public sealed partial class Dashboard
     internal void ApplyLook(Appearance a,bool dark,ImageSource? image,FontFamily family,Brush brush){
         FontFamily=family;
         backdrop?.Apply(dark,a.Glass);
-        Root.Background=image!=null
+        ShellBorder.Background=image!=null
             ?new SolidColorBrush(Microsoft.UI.Colors.Transparent)
             :GlassBackdrop.WindowFallbackFill(dark,a.Glass,backdrop?.Supported==true);
+        ShellBorder.BorderBrush=GlassBackdrop.SpecularBorder(dark);
         Surface.Apply(a,dark,image);
         ConfigureLight(a.PointerLight,dark);
-        var spec=GlassBackdrop.SpecularBorder(dark);
-        DeviceCard.Background=ProfileCard.Background=Editor.Background=Footer.Background=brush;
-        DeviceCard.BorderBrush=ProfileCard.BorderBrush=Editor.BorderBrush=spec;
+        embeddedLog?.ApplyLook(a,dark,image,family,brush);
         if(componentRows!=null && lastComponents!=null)ApplyComponents(componentRows,lastComponents);
-        UpdateProtocolBarVisuals();
         ApplyAccent();
     }
     static readonly Lazy<string[]> Fonts=new(()=>new[]{"系统默认"}.Concat(
