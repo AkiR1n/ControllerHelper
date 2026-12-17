@@ -441,8 +441,8 @@ static class Tests
                 red.Begin(9,ds5Modes,OutputMode.XInput,50,true,0,3000);
                 int wakes=0;
                 for(int k=0;k<1000;k++){
-                    var f=neutral with{RY=(byte)(k<10?128:10)};
-                    red.Feed(f,3000+k,out bool wake);
+                    var burstFrame=neutral with{RY=(byte)(k<10?128:10)};
+                    red.Feed(burstFrame,3000+k,out bool wake);
                     if(wake)wakes++;
                 }
                 actions.Clear();
@@ -454,10 +454,10 @@ static class Tests
                 System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(batch.AsSpan(0,4),64);
                 System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(batch.AsSpan(4,4),3);
                 for(int r=0;r<3;r++){
-                    int off=8+r*64;
-                    batch[off]=1;
-                    batch[off+1]=batch[off+2]=batch[off+3]=batch[off+4]=128;
-                    batch[off+8]=0x08;
+                    int repOff=8+r*64;
+                    batch[repOff]=1;
+                    batch[repOff+1]=batch[repOff+2]=batch[repOff+3]=batch[repOff+4]=128;
+                    batch[repOff+8]=0x08;
                 }
                 batch[8+64+9]=0x20; // Options on report #2
                 batch[8+64+10]=0x01; // PS on report #2
