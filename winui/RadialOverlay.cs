@@ -8,6 +8,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -23,16 +24,15 @@ namespace ControllerHelper;
 
 internal sealed class RadialOverlay : IDisposable
 {
-    const int WindowWidthDip = 488;
-    const int WindowHeightDip = 392;
-    const double WheelSize = 344;
-    const double WheelCenter = 172;
-    const double OrbitRadius = 118;
-    const double InnerRingRadius = 76;
-    const double CoreDiameter = 134;
+    const int WindowWidthDip = 528;
+    const int WindowHeightDip = 396;
+    const double WheelSize = 328;
+    const double WheelCenter = 164;
+    const double OrbitRadius = 112;
+    const double CoreDiameter = 128;
     const double CoreRadius = CoreDiameter * 0.5;
-    const double OrbButtonSize = 58;
-    const double MeterTrackHeight = 196;
+    const double OrbButtonSize = 54;
+    const double MeterSliderHeight = 196;
     const int GamepadIdleTimeoutMs = 12000;
 
     const int GwlExStyle = -20;
@@ -105,13 +105,25 @@ internal sealed class RadialOverlay : IDisposable
     [DllImport("comctl32.dll")]
     static extern nint DefSubclassProc(nint hwnd, uint msg, nint wParam, nint lParam);
 
+    enum PsSymbol { Triangle, Square, Circle, Cross }
+
     sealed class ModeNode
     {
         internal required OutputMode Mode { get; init; }
         internal required double AngleDeg { get; init; }
         internal required Button Button { get; init; }
-        internal required ProtocolSwatch Swatch { get; init; }
-        internal required TextBlock Label { get; init; }
+        internal required XamlPath GlyphFill { get; init; }
+        internal required XamlPath GlyphStroke { get; init; }
+        internal required SolidColorBrush HoverBg { get; init; }
+        internal required SolidColorBrush HoverBorder { get; init; }
+        internal required SolidColorBrush PressedBg { get; init; }
+    }
+
+    sealed class FaceActionButton
+    {
+        internal required Button Button { get; init; }
+        internal required XamlPath SymbolPath { get; init; }
+        internal required TextBlock Caption { get; init; }
         internal required SolidColorBrush HoverBg { get; init; }
         internal required SolidColorBrush HoverBorder { get; init; }
         internal required SolidColorBrush PressedBg { get; init; }
@@ -127,22 +139,18 @@ internal sealed class RadialOverlay : IDisposable
     readonly Grid rootGrid;
     readonly Microsoft.UI.Dispatching.DispatcherQueueTimer drainTimer;
 
-    // Left vertical meter (always tied to committed mode, never preview)
+    // Left column: native WinUI vertical Slider (always tied to committed mode, never preview)
     readonly FontIcon meterIcon;
-    readonly Grid meterTrack;
-    readonly Border meterTrackBg;
-    readonly Border meterFill;
-    readonly Border meterThumb;
+    readonly Slider meterSlider;
     readonly TextBlock meterReadout;
     readonly StackPanel leftColumn;
-    bool draggingMeter;
+    bool syncingSlider;
 
-    // Center polar wheel
+    // Center column: MD3E Expressive Fusion icon-only wheel
     readonly Canvas wheelCanvas;
-    readonly Ellipse orbitGuide;
-    readonly Ellipse innerGuide;
-    readonly XamlPath sectorBeam;
-    readonly Line pointerRay;
+    readonly Ellipse orbitRing;
+    readonly Line fusionBridge;
+    readonly Ellipse fusionAnchorDot;
     readonly Border coreBorder;
     readonly DualCircleOrb coreOrb;
     readonly TextBlock coreModeName;
@@ -150,9 +158,10 @@ internal sealed class RadialOverlay : IDisposable
     readonly List<ModeNode> modeNodes = new();
     OutputMode[] activeModes = [];
 
-    // Right satellites (△ Pause, □ HidHide, × Save game profile, R1 Button Remap)
-    readonly Button pauseBtn, hidHideBtn, saveGameBtn, remapBtn;
-    readonly FontIcon pauseGlyph, hidHideGlyph, saveGameGlyph, remapGlyph;
+    // Right column: R1 bumper cap + spacious PlayStation diamond (△ Pause, □ HidHide, ○ Exit, × Save)
+    readonly Button remapBtn;
+    readonly TextBlock remapTag, remapCaption;
+    readonly FaceActionButton pauseAction, hidHideAction, exitAction, saveGameAction;
     readonly TextBlock hintBar;
 
     // Local test reducer (used by --smoke synthetic feed)
@@ -163,6 +172,7 @@ internal sealed class RadialOverlay : IDisposable
     // State
     bool dark;
     GlassLevel level;
+    Color accentColor;
     string model = "";
     string profileName = "全局默认";
     OutputMode currentMode = OutputMode.Direct;
@@ -196,12 +206,13 @@ internal sealed class RadialOverlay : IDisposable
     internal event Action<long>? OpenMappingRequested;
     internal event Action<long>? Closed;
 
-    internal RadialOverlay(bool dark = true, GlassLevel level = GlassLevel.Ultra)
+    internal RadialOverlay(bool dark = true, GlassLevel level = GlassLevel.Ultra, Color? accent = null)
     {
         this.dark = dark;
         this.level = level;
+        this.accentColor = accent ?? ResolveDefaultAccent();
 
-        window = new Window { Title = "ControllerHelper · 快捷轮盘" };
+        window = new Window { Title = "DualFusion · 快捷轮盘" };
         hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
 
         subclassProc = HandleWindowMessage;
@@ -228,7 +239,6 @@ internal sealed class RadialOverlay : IDisposable
 
         window.Activated += (_, e) =>
         {
-            // Never auto-close on Deactivated when opened in non-activating gamepad mode over a game.
             if (!App.Testing && !disposed && IsOpen && !gamepadMode &&
                 e.WindowActivationState == WindowActivationState.Deactivated &&
                 Environment.TickCount64 - openedAt > 200)
@@ -240,58 +250,35 @@ internal sealed class RadialOverlay : IDisposable
         backdrop = new GlassBackdrop(window, GlassRole.Radial, dark, level);
         GlassBackdrop.ApplyChrome(hwnd, dark);
 
-        // --- Left column: vertical glass meter ---
+        // --- Left column: native WinUI Vertical Slider ---
         meterIcon = new FontIcon
         {
             Glyph = "\uE877",
             FontFamily = IconFont,
-            FontSize = 15,
+            FontSize = 16,
             HorizontalAlignment = HorizontalAlignment.Center
         };
 
-        meterTrackBg = new Border
+        meterSlider = new Slider
         {
-            Width = 10,
-            Height = MeterTrackHeight,
-            CornerRadius = new CornerRadius(5),
+            Orientation = Orientation.Vertical,
+            Height = MeterSliderHeight,
+            Minimum = 0,
+            Maximum = 100,
+            Value = intensity,
+            StepFrequency = 1,
+            SmallChange = 5,
+            LargeChange = 10,
+            IsThumbToolTipEnabled = false,
             HorizontalAlignment = HorizontalAlignment.Center
         };
-        meterFill = new Border
-        {
-            Width = 10,
-            Height = MeterTrackHeight * 0.8,
-            CornerRadius = new CornerRadius(5),
-            VerticalAlignment = VerticalAlignment.Bottom,
-            HorizontalAlignment = HorizontalAlignment.Center
-        };
-        meterThumb = new Border
-        {
-            Width = 18,
-            Height = 8,
-            CornerRadius = new CornerRadius(4),
-            VerticalAlignment = VerticalAlignment.Bottom,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            BorderThickness = new Thickness(1),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(180, 255, 255, 255))
-        };
-
-        meterTrack = new Grid
-        {
-            Width = 34,
-            Height = MeterTrackHeight,
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Children = { meterTrackBg, meterFill, meterThumb }
-        };
-        ToolTipService.SetToolTip(meterTrack, "拖动或滚轮调节震动 / 音量强度（左摇杆上下）");
-        meterTrack.PointerPressed += OnMeterPointerPressed;
-        meterTrack.PointerMoved += OnMeterPointerMoved;
-        meterTrack.PointerReleased += OnMeterPointerReleased;
-        meterTrack.PointerCaptureLost += (_, _) => draggingMeter = false;
-        meterTrack.PointerWheelChanged += (_, e) =>
+        AutomationProperties.SetName(meterSlider, "音量 / 震动强度");
+        ToolTipService.SetToolTip(meterSlider, "拖动或滚轮调节震动 / 音量强度（左摇杆上下）");
+        meterSlider.ValueChanged += OnMeterSliderValueChanged;
+        meterSlider.PointerWheelChanged += (_, e) =>
         {
             if (gamepadMode || currentMode == OutputMode.Keyboard) return;
-            int delta = e.GetCurrentPoint(meterTrack).Properties.MouseWheelDelta;
+            int delta = e.GetCurrentPoint(meterSlider).Properties.MouseWheelDelta;
             if (delta == 0) return;
             e.Handled = true;
             AdjustIntensity(delta > 0 ? 5 : -5);
@@ -300,7 +287,7 @@ internal sealed class RadialOverlay : IDisposable
         meterReadout = new TextBlock
         {
             Text = "80%",
-            FontSize = 11,
+            FontSize = 11.5,
             FontWeight = FontWeights.SemiBold,
             HorizontalAlignment = HorizontalAlignment.Center
         };
@@ -310,10 +297,10 @@ internal sealed class RadialOverlay : IDisposable
             Spacing = 10,
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center,
-            Children = { meterIcon, meterTrack, meterReadout }
+            Children = { meterIcon, meterSlider, meterReadout }
         };
 
-        // --- Center column: 344x344 Polar Wheel Canvas ---
+        // --- Center column: MD3E Expressive Fusion Icon-Only Wheel ---
         wheelCanvas = new Canvas
         {
             Width = WheelSize,
@@ -322,54 +309,52 @@ internal sealed class RadialOverlay : IDisposable
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        orbitGuide = new Ellipse
+        // Soft tonal track behind the orbital nodes (MD3E fusion container, no noisy dashed guides)
+        double ringOuter = OrbitRadius + 29;
+        orbitRing = new Ellipse
         {
-            Width = OrbitRadius * 2,
-            Height = OrbitRadius * 2,
-            StrokeThickness = 1,
-            StrokeDashArray = new DoubleCollection { 3, 4 },
+            Width = ringOuter * 2,
+            Height = ringOuter * 2,
+            StrokeThickness = 1.0,
             IsHitTestVisible = false
         };
-        Canvas.SetLeft(orbitGuide, WheelCenter - OrbitRadius);
-        Canvas.SetTop(orbitGuide, WheelCenter - OrbitRadius);
+        Canvas.SetLeft(orbitRing, WheelCenter - ringOuter);
+        Canvas.SetTop(orbitRing, WheelCenter - ringOuter);
 
-        innerGuide = new Ellipse
+        // MD3E fusion connector bridge linking center hub smoothly to active preview node
+        fusionBridge = new Line
         {
-            Width = InnerRingRadius * 2,
-            Height = InnerRingRadius * 2,
-            StrokeThickness = 1,
-            IsHitTestVisible = false
-        };
-        Canvas.SetLeft(innerGuide, WheelCenter - InnerRingRadius);
-        Canvas.SetTop(innerGuide, WheelCenter - InnerRingRadius);
-
-        sectorBeam = new XamlPath { IsHitTestVisible = false };
-        pointerRay = new Line
-        {
-            StrokeThickness = 2,
+            StrokeThickness = 22,
             StrokeStartLineCap = PenLineCap.Round,
             StrokeEndLineCap = PenLineCap.Round,
             IsHitTestVisible = false
         };
 
-        wheelCanvas.Children.Add(orbitGuide);
-        wheelCanvas.Children.Add(innerGuide);
-        wheelCanvas.Children.Add(sectorBeam);
-        wheelCanvas.Children.Add(pointerRay);
+        // Subtle inner indicator bead on the hub edge pointing toward preview node
+        fusionAnchorDot = new Ellipse
+        {
+            Width = 7,
+            Height = 7,
+            IsHitTestVisible = false
+        };
+
+        wheelCanvas.Children.Add(orbitRing);
+        wheelCanvas.Children.Add(fusionBridge);
+        wheelCanvas.Children.Add(fusionAnchorDot);
 
         coreOrb = new DualCircleOrb(OrbSize.Core);
         coreModeName = new TextBlock
         {
-            FontSize = 13,
+            FontSize = 13.5,
             FontWeight = FontWeights.SemiBold,
             HorizontalAlignment = HorizontalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
         coreSubCaption = new TextBlock
         {
-            FontSize = 10,
-            Opacity = 0.74,
-            MaxWidth = 114,
+            FontSize = 10.5,
+            Opacity = 0.72,
+            MaxWidth = 108,
             HorizontalAlignment = HorizontalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
@@ -379,7 +364,7 @@ internal sealed class RadialOverlay : IDisposable
             Width = CoreDiameter,
             Height = CoreDiameter,
             CornerRadius = new CornerRadius(CoreRadius),
-            BorderThickness = new Thickness(1.2),
+            BorderThickness = new Thickness(1.5),
             Child = new StackPanel
             {
                 Spacing = 2,
@@ -394,31 +379,97 @@ internal sealed class RadialOverlay : IDisposable
 
         RebuildWheelNodes(ProtocolTheme.StandardModes);
 
-        // --- Right column: circular glass satellite buttons mapped to △ / □ / × / R1 ---
-        (pauseBtn, pauseGlyph) = CreateSatelliteButton("\uE769", "△", "暂停 / 恢复 (△)", () => { if (!gamepadMode) PauseToggled?.Invoke(activeEpoch); });
-        (hidHideBtn, hidHideGlyph) = CreateSatelliteButton("\uE83D", "□", "HidHide 全局接管 (□)", () => { if (!gamepadMode) HidHideToggled?.Invoke(activeEpoch); });
-        (saveGameBtn, saveGameGlyph) = CreateSatelliteButton("\uE74E", "×", "为当前游戏保存当前方案 (×)", () => { if (!gamepadMode) SaveGameProfileRequested?.Invoke(activeEpoch, previewMode); });
-        (remapBtn, remapGlyph) = CreateSatelliteButton("\uE765", "R1", "按键映射配置 (R1)", () =>
+        // --- Right column: R1 Bumper Pill + Spacious PlayStation Diamond (△ □ ○ ×) ---
+        remapTag = new TextBlock
+        {
+            Text = "R1",
+            FontSize = 12,
+            FontWeight = FontWeights.Bold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        remapCaption = new TextBlock
+        {
+            Text = "改键",
+            FontSize = 11.5,
+            FontWeight = FontWeights.SemiBold,
+            Opacity = 0.88,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        remapBtn = new Button
+        {
+            Width = 96,
+            Height = 32,
+            MinWidth = 0,
+            MinHeight = 0,
+            Padding = new Thickness(10, 0, 10, 0),
+            CornerRadius = new CornerRadius(12),
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 7,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { remapTag, remapCaption }
+            }
+        };
+        AutomationProperties.SetName(remapBtn, "按键映射配置 (R1)");
+        ToolTipService.SetToolTip(remapBtn, "按键映射配置 (R1)");
+        remapBtn.Click += (_, _) =>
         {
             if (gamepadMode || currentMode == OutputMode.Direct) return;
             long closing = activeEpoch;
             HideInternal();
             OpenMappingRequested?.Invoke(closing);
             Closed?.Invoke(closing);
-        });
+        };
+
+        var bumperSlot = new Grid
+        {
+            Height = 36,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Children = { remapBtn }
+        };
+
+        pauseAction = CreateFaceActionButton(PsSymbol.Triangle, "暂停", "暂停 / 恢复 (△)",
+            () => { if (!gamepadMode) PauseToggled?.Invoke(activeEpoch); });
+        hidHideAction = CreateFaceActionButton(PsSymbol.Square, "隐藏", "HidHide 隐藏实体手柄 (□)",
+            () => { if (!gamepadMode && !paused && !waiting && currentMode is not (OutputMode.Direct or OutputMode.Keyboard)) HidHideToggled?.Invoke(activeEpoch); });
+        exitAction = CreateFaceActionButton(PsSymbol.Circle, "退出", "关闭轮盘 (○)",
+            () => { if (!gamepadMode) Close(); });
+        saveGameAction = CreateFaceActionButton(PsSymbol.Cross, "方案", "为当前游戏保存当前方案 (×)",
+            () => { if (!gamepadMode) SaveGameProfileRequested?.Invoke(activeEpoch, previewMode); });
+
+        // Authentic PlayStation diamond geometry: 44x44 buttons inside 110x128 canvas (zero overlap, 7+ DIP breathing gap)
+        var diamondCanvas = new Canvas
+        {
+            Width = 110,
+            Height = 128,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        Canvas.SetLeft(pauseAction.Button, 33);    Canvas.SetTop(pauseAction.Button, 0);
+        Canvas.SetLeft(hidHideAction.Button, 0);   Canvas.SetTop(hidHideAction.Button, 42);
+        Canvas.SetLeft(exitAction.Button, 66);     Canvas.SetTop(exitAction.Button, 42);
+        Canvas.SetLeft(saveGameAction.Button, 33); Canvas.SetTop(saveGameAction.Button, 84);
+        diamondCanvas.Children.Add(pauseAction.Button);
+        diamondCanvas.Children.Add(hidHideAction.Button);
+        diamondCanvas.Children.Add(exitAction.Button);
+        diamondCanvas.Children.Add(saveGameAction.Button);
 
         var rightColumn = new StackPanel
         {
-            Spacing = 10,
+            Spacing = 14,
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center,
-            Children = { pauseBtn, hidHideBtn, saveGameBtn, remapBtn }
+            Children = { bumperSlot, diamondCanvas }
         };
 
         var mainColumns = new Grid();
-        mainColumns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(54) });
-        mainColumns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         mainColumns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(60) });
+        mainColumns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        mainColumns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(116) });
 
         Grid.SetColumn(leftColumn, 0);
         Grid.SetColumn(wheelCanvas, 1);
@@ -429,12 +480,12 @@ internal sealed class RadialOverlay : IDisposable
 
         hintBar = new TextBlock
         {
-            Text = "左摇杆调音量/震动 · 右摇杆选模式松手确认 · △暂停 □接管 ×存方案 · R1改键 · ○退出",
+            Text = "左摇杆调音量/震动 · 右摇杆选模式松手确认 · △暂停 □隐藏 ×存方案 ○退出",
             FontSize = 10.5,
-            Opacity = 0.68,
+            Opacity = 0.64,
             HorizontalAlignment = HorizontalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            Margin = new Thickness(0, 2, 0, 0)
+            Margin = new Thickness(0, 4, 0, 0)
         };
 
         rootGrid = new Grid
@@ -474,6 +525,7 @@ internal sealed class RadialOverlay : IDisposable
             }
         };
 
+        Dashboard.ApplyAccentResources(shellBorder.Resources, accentColor, dark);
         window.Content = shellBorder;
 
         drainTimer = window.DispatcherQueue.CreateTimer();
@@ -481,6 +533,12 @@ internal sealed class RadialOverlay : IDisposable
         drainTimer.Tick += (_, _) => DrainBoundReducer();
 
         RefreshVisuals();
+    }
+
+    static Color ResolveDefaultAccent()
+    {
+        try { return UiSettings.GetColorValue(UIColorType.Accent); }
+        catch { return ProtocolTheme.DS5Light; }
     }
 
     nint HandleWindowMessage(nint h, uint msg, nint w, nint l, nuint id, nuint data)
@@ -506,23 +564,37 @@ internal sealed class RadialOverlay : IDisposable
         catch { }
     }
 
-    static (Button Button, FontIcon Glyph) CreateSatelliteButton(string glyphCode, string keyTag, string tooltip, Action onClick)
+    static FaceActionButton CreateFaceActionButton(PsSymbol symbol, string captionText, string tooltip, Action onClick)
     {
-        var icon = new FontIcon
+        var symbolPath = new XamlPath
         {
-            Glyph = glyphCode,
-            FontFamily = IconFont,
-            FontSize = 14
+            Width = 18,
+            Height = 18,
+            Stretch = Stretch.None,
+            StrokeThickness = 2.35,
+            StrokeLineJoin = PenLineJoin.Round,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+            Data = BuildPsSymbolGeometry(symbol),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false
         };
-        var badge = new TextBlock
+
+        var caption = new TextBlock
         {
-            Text = keyTag,
+            Text = captionText,
             FontSize = 9.5,
             FontWeight = FontWeights.SemiBold,
-            Opacity = 0.74,
+            Opacity = 0.80,
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, -1, 0, 0)
         };
+
+        var hoverBg = new SolidColorBrush(Color.FromArgb(44, 255, 255, 255));
+        var hoverBorder = new SolidColorBrush(Color.FromArgb(145, 255, 255, 255));
+        var pressedBg = new SolidColorBrush(Color.FromArgb(72, 255, 255, 255));
+
         var btn = new Button
         {
             Width = 44,
@@ -539,23 +611,69 @@ internal sealed class RadialOverlay : IDisposable
                 Spacing = 1,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
-                Children = { icon, badge }
+                Children = { symbolPath, caption }
             }
         };
+        btn.Resources["ButtonBackgroundPointerOver"] = hoverBg;
+        btn.Resources["ButtonBorderBrushPointerOver"] = hoverBorder;
+        btn.Resources["ButtonBackgroundPressed"] = pressedBg;
+        btn.Resources["ButtonBorderBrushPressed"] = hoverBorder;
+
         AutomationProperties.SetName(btn, tooltip);
         ToolTipService.SetToolTip(btn, tooltip);
         btn.Click += (_, _) => onClick();
-        return (btn, icon);
+
+        return new FaceActionButton
+        {
+            Button = btn,
+            SymbolPath = symbolPath,
+            Caption = caption,
+            HoverBg = hoverBg,
+            HoverBorder = hoverBorder,
+            PressedBg = pressedBg
+        };
     }
 
-    internal void SetTheme(bool dark, GlassLevel level)
+    static PathGeometry BuildPsSymbolGeometry(PsSymbol symbol)
+    {
+        var geo = new PathGeometry();
+        switch (symbol)
+        {
+            case PsSymbol.Triangle:
+            {
+                var fig = new PathFigure { StartPoint = new Point(9.0, 2.2), IsClosed = true, IsFilled = false };
+                fig.Segments.Add(new LineSegment { Point = new Point(15.6, 14.8) });
+                fig.Segments.Add(new LineSegment { Point = new Point(2.4, 14.8) });
+                geo.Figures.Add(fig);
+                break;
+            }
+            case PsSymbol.Square:
+            {
+                var fig = new PathFigure { StartPoint = new Point(3.0, 3.0), IsClosed = true, IsFilled = false };
+                fig.Segments.Add(new LineSegment { Point = new Point(15.0, 3.0) });
+                fig.Segments.Add(new LineSegment { Point = new Point(15.0, 15.0) });
+                fig.Segments.Add(new LineSegment { Point = new Point(3.0, 15.0) });
+                geo.Figures.Add(fig);
+                break;
+            }
+            case PsSymbol.Circle:
+                return OrbGeometry.FullCircle(9.0, 9.0, 6.4, filled: false);
+            case PsSymbol.Cross:
+                return OrbGeometry.Cross(9.0, 9.0, 5.6);
+        }
+        return geo;
+    }
+
+    internal void SetTheme(bool dark, GlassLevel level, Color? accent = null)
     {
         this.dark = dark;
         this.level = level;
+        if (accent.HasValue) accentColor = accent.Value;
         if (disposed) return;
 
         backdrop.Apply(dark, level);
         shellBorder.RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light;
+        Dashboard.ApplyAccentResources(shellBorder.Resources, accentColor, dark);
         RefreshVisuals();
     }
 
@@ -638,8 +756,6 @@ internal sealed class RadialOverlay : IDisposable
                 this.currentMode != OutputMode.Keyboard, 0, now);
         }
 
-        // Disable mouse hit-testing inside the wheel when opened in non-activating gamepad mode
-        // so stationary cursor hover never fights the player's stick selection.
         rootGrid.IsHitTestVisible = !fromGamepad;
 
         RefreshVisuals();
@@ -659,8 +775,6 @@ internal sealed class RadialOverlay : IDisposable
 
         if (fromGamepad)
         {
-            // Non-activating topmost overlay: floats cleanly above borderless/windowed games
-            // without stealing focus or causing fullscreen minimization.
             ShowWindow(hwnd, SwShowNoActivate);
             SetWindowPos(hwnd, new nint(-1), 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpFrameChanged);
         }
@@ -768,7 +882,6 @@ internal sealed class RadialOverlay : IDisposable
         }
     }
 
-    // Deterministic synchronous feed helper for --smoke & unit verification.
     internal void FeedGamepad(Frame frame, long? nowMs = null)
     {
         if (!IsOpen || disposed) return;
@@ -792,7 +905,6 @@ internal sealed class RadialOverlay : IDisposable
     {
         IsOpen = false;
         pendingEntrance = false;
-        draggingMeter = false;
         boundReducer = null;
         drainTimer.Stop();
         ResetVisualTransform();
@@ -867,38 +979,13 @@ internal sealed class RadialOverlay : IDisposable
         }
     }
 
-    void OnMeterPointerPressed(object sender, PointerRoutedEventArgs e)
+    void OnMeterSliderValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
-        if (gamepadMode || currentMode == OutputMode.Keyboard) return;
-        if (!e.GetCurrentPoint(meterTrack).Properties.IsLeftButtonPressed) return;
-        draggingMeter = meterTrack.CapturePointer(e.Pointer);
-        ApplyMeterPointer(e.GetCurrentPoint(meterTrack).Position.Y);
-        e.Handled = true;
-    }
-
-    void OnMeterPointerMoved(object sender, PointerRoutedEventArgs e)
-    {
-        if (!draggingMeter) return;
-        ApplyMeterPointer(e.GetCurrentPoint(meterTrack).Position.Y);
-        e.Handled = true;
-    }
-
-    void OnMeterPointerReleased(object sender, PointerRoutedEventArgs e)
-    {
-        if (!draggingMeter) return;
-        draggingMeter = false;
-        meterTrack.ReleasePointerCapture(e.Pointer);
-        ApplyMeterPointer(e.GetCurrentPoint(meterTrack).Position.Y);
-        e.Handled = true;
-    }
-
-    void ApplyMeterPointer(double y)
-    {
-        double ratio = 1.0 - Math.Clamp(y / MeterTrackHeight, 0.0, 1.0);
-        int next = (int)Math.Round(ratio * 100.0);
+        if (syncingSlider || gamepadMode || currentMode == OutputMode.Keyboard) return;
+        int next = Math.Clamp((int)Math.Round(e.NewValue), 0, 100);
         if (next == intensity) return;
         intensity = next;
-        UpdateMeterVisual();
+        meterReadout.Text = intensity + "%";
         IntensityChanged?.Invoke(activeEpoch, intensity);
     }
 
@@ -937,18 +1024,39 @@ internal sealed class RadialOverlay : IDisposable
             double cx = WheelCenter + OrbitRadius * Math.Cos(rad);
             double cy = WheelCenter + OrbitRadius * Math.Sin(rad);
 
-            var swatch = new ProtocolSwatch(24, directBandWidth: 3.25, withGlint: true)
+            var iconCanvas = new Canvas
             {
-                HorizontalAlignment = HorizontalAlignment.Center
+                Width = 30,
+                Height = 30,
+                UseLayoutRounding = false,
+                IsHitTestVisible = false
             };
 
-            var label = new TextBlock
+            var glyphFill = new XamlPath
             {
-                Text = ProtocolTheme.OutputShortName(m),
-                FontSize = 11,
-                FontWeight = FontWeights.SemiBold,
-                HorizontalAlignment = HorizontalAlignment.Center
+                Width = 30,
+                Height = 30,
+                Stretch = Stretch.None,
+                StrokeThickness = 0,
+                Data = BuildNodeGlyphFill(m),
+                IsHitTestVisible = false
             };
+            var glyphStroke = new XamlPath
+            {
+                Width = 30,
+                Height = 30,
+                Stretch = Stretch.None,
+                StrokeThickness = 2.6,
+                StrokeLineJoin = PenLineJoin.Round,
+                Data = BuildNodeGlyphStroke(m),
+                IsHitTestVisible = false
+            };
+            iconCanvas.Children.Add(glyphFill);
+            iconCanvas.Children.Add(glyphStroke);
+
+            var hoverBg = new SolidColorBrush(Color.FromArgb(56, 255, 255, 255));
+            var hoverBorder = new SolidColorBrush(Color.FromArgb(180, 255, 255, 255));
+            var pressedBg = new SolidColorBrush(Color.FromArgb(84, 255, 255, 255));
 
             var btn = new Button
             {
@@ -958,23 +1066,14 @@ internal sealed class RadialOverlay : IDisposable
                 MinHeight = 0,
                 Padding = new Thickness(0),
                 CornerRadius = new CornerRadius(OrbButtonSize * 0.5),
-                BorderThickness = new Thickness(1.4),
+                BorderThickness = new Thickness(1.5),
                 HorizontalContentAlignment = HorizontalAlignment.Center,
                 VerticalContentAlignment = VerticalAlignment.Center,
-                Content = new StackPanel
-                {
-                    Spacing = 3,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Children = { swatch, label }
-                }
+                Content = iconCanvas
             };
             AutomationProperties.SetName(btn, ProtocolTheme.OutputFullName(m));
             ToolTipService.SetToolTip(btn, ProtocolTheme.OutputFullName(m));
 
-            var hoverBg = new SolidColorBrush(Color.FromArgb(64, 255, 255, 255));
-            var hoverBorder = new SolidColorBrush(Color.FromArgb(200, 255, 255, 255));
-            var pressedBg = new SolidColorBrush(Color.FromArgb(88, 255, 255, 255));
             btn.Resources["ButtonBackgroundPointerOver"] = hoverBg;
             btn.Resources["ButtonBorderBrushPointerOver"] = hoverBorder;
             btn.Resources["ButtonBackgroundPressed"] = pressedBg;
@@ -993,14 +1092,36 @@ internal sealed class RadialOverlay : IDisposable
                 Mode = m,
                 AngleDeg = angle,
                 Button = btn,
-                Swatch = swatch,
-                Label = label,
+                GlyphFill = glyphFill,
+                GlyphStroke = glyphStroke,
                 HoverBg = hoverBg,
                 HoverBorder = hoverBorder,
                 PressedBg = pressedBg
             });
         }
     }
+
+    static PathGeometry? BuildNodeGlyphFill(OutputMode mode)
+    {
+        var origin = new Point(15.0, 15.0);
+        if (mode == OutputMode.Direct)
+        {
+            // Target/concentric ring + center dot (◎) so Direct is unmistakable from DS4's hollow circle (○) by shape too!
+            var geo = OrbGeometry.CircleBand(15.0, 15.0, 9.8, 6.7);
+            var dot = OrbGeometry.FullCircle(15.0, 15.0, 3.3, filled: true);
+            while (dot.Figures.Count > 0)
+            {
+                var f = dot.Figures[0];
+                dot.Figures.RemoveAt(0);
+                geo.Figures.Add(f);
+            }
+            return geo;
+        }
+        return OrbGeometry.OutputGlyphFill(mode, origin, isCore: false);
+    }
+
+    static PathGeometry? BuildNodeGlyphStroke(OutputMode mode) =>
+        OrbGeometry.OutputGlyphStroke(mode, new Point(15.0, 15.0), isCore: false);
 
     void StepPreview(int delta)
     {
@@ -1034,17 +1155,19 @@ internal sealed class RadialOverlay : IDisposable
         shellBorder.BorderThickness = GlassBackdrop.WindowBorderThickness(hc, scale);
         shellBorder.BorderBrush = GlassBackdrop.WindowBorderBrush(dark, hc);
 
-        Color inColor = ProtocolTheme.InputColor(model, paused, waiting);
-        Color previewColor = ProtocolTheme.OutputColor(previewMode, model, false, false);
-        Color previewHi = ProtocolTheme.OutputHiColor(previewMode, model, false, false);
+        Color previewColor = ProtocolTheme.OutputColor(previewMode, model, false, false, dark);
         Color previewText = ProtocolTheme.OutputTextColor(previewMode, model, false, false, dark);
 
-        bloomLayer.Background = GlassBackdrop.AmbientBloom(inColor, previewColor, dark, paused);
+        // Theme-harmonized ambient wash (zero forced blue cast!)
+        bloomLayer.Background = GlassBackdrop.ThemeAmbientBloom(accentColor, dark, paused);
 
-        Color guideColor = dark ? Color.FromArgb(44, 255, 255, 255) : Color.FromArgb(42, 20, 32, 54);
-        orbitGuide.Stroke = new SolidColorBrush(guideColor);
-        innerGuide.Stroke = new SolidColorBrush(Color.FromArgb(
-            dark ? (byte)32 : (byte)28, guideColor.R, guideColor.G, guideColor.B));
+        // Soft neutral MD3E orbital ring container
+        orbitRing.Fill = new SolidColorBrush(dark
+            ? Color.FromArgb(14, 255, 255, 255)
+            : Color.FromArgb(18, 0, 0, 0));
+        orbitRing.Stroke = new SolidColorBrush(dark
+            ? Color.FromArgb(24, 255, 255, 255)
+            : Color.FromArgb(20, 0, 0, 0));
 
         var modes = ProtocolTheme.ModesFor(model, currentMode);
         if (!ReferenceEquals(modes, activeModes)) RebuildWheelNodes(modes);
@@ -1052,28 +1175,33 @@ internal sealed class RadialOverlay : IDisposable
         ModeNode? previewNode = modeNodes.Find(n => n.Mode == previewMode);
         if (previewNode != null)
         {
-            double angleDeg = previewNode.AngleDeg;
-            double halfSpan = modeNodes.Count == 4 ? 38.0 : 30.0;
-            sectorBeam.Visibility = Visibility.Visible;
-            pointerRay.Visibility = Visibility.Visible;
-            sectorBeam.Data = BuildSectorBeamGeometry(angleDeg, halfSpan);
-            sectorBeam.Fill = BuildBeamBrush(previewColor, dark);
+            double rad = previewNode.AngleDeg * Math.PI / 180.0;
+            fusionBridge.Visibility = Visibility.Visible;
+            fusionBridge.X1 = WheelCenter + (CoreRadius + 1) * Math.Cos(rad);
+            fusionBridge.Y1 = WheelCenter + (CoreRadius + 1) * Math.Sin(rad);
+            fusionBridge.X2 = WheelCenter + (OrbitRadius - 8) * Math.Cos(rad);
+            fusionBridge.Y2 = WheelCenter + (OrbitRadius - 8) * Math.Sin(rad);
+            fusionBridge.Stroke = new SolidColorBrush(
+                ProtocolTheme.WithAlpha(previewColor, dark ? (byte)76 : (byte)56));
 
-            double rad = angleDeg * Math.PI / 180.0;
-            pointerRay.X1 = WheelCenter + (CoreRadius + 3) * Math.Cos(rad);
-            pointerRay.Y1 = WheelCenter + (CoreRadius + 3) * Math.Sin(rad);
-            pointerRay.X2 = WheelCenter + (OrbitRadius - 30) * Math.Cos(rad);
-            pointerRay.Y2 = WheelCenter + (OrbitRadius - 30) * Math.Sin(rad);
-            pointerRay.Stroke = new SolidColorBrush(previewHi);
+            double dotR = CoreRadius + 1.5;
+            fusionAnchorDot.Visibility = Visibility.Visible;
+            fusionAnchorDot.Fill = new SolidColorBrush(previewColor);
+            Canvas.SetLeft(fusionAnchorDot, WheelCenter + dotR * Math.Cos(rad) - 3.5);
+            Canvas.SetTop(fusionAnchorDot, WheelCenter + dotR * Math.Sin(rad) - 3.5);
         }
         else
         {
-            sectorBeam.Visibility = Visibility.Collapsed;
-            pointerRay.Visibility = Visibility.Collapsed;
+            fusionBridge.Visibility = Visibility.Collapsed;
+            fusionAnchorDot.Visibility = Visibility.Collapsed;
         }
 
-        coreBorder.Background = GlassBackdrop.CardFill(dark, level);
-        coreBorder.BorderBrush = new SolidColorBrush(ProtocolTheme.WithAlpha(previewColor, dark ? (byte)165 : (byte)145));
+        // Center hub: clean neutral surface with tonal preview ring
+        coreBorder.Background = new SolidColorBrush(dark
+            ? Color.FromArgb(228, 30, 30, 33)
+            : Color.FromArgb(238, 252, 252, 253));
+        coreBorder.BorderBrush = new SolidColorBrush(
+            ProtocolTheme.WithAlpha(previewColor, dark ? (byte)175 : (byte)165));
         coreOrb.Update(
             model,
             previewMode,
@@ -1089,45 +1217,54 @@ internal sealed class RadialOverlay : IDisposable
                 ? "松开右摇杆确认"
                 : profileName;
 
+        // MD3E Expressive Fusion icon-only orbital nodes:
+        // Active preview morphs from circle (27) to expressive squircle (17) with solid flat MD3E fill & deep AAA ink!
         foreach (var node in modeNodes)
         {
-            Color nodeColor = ProtocolTheme.OutputColor(node.Mode, model, false, false);
+            Color nodeColor = ProtocolTheme.OutputColor(node.Mode, model, false, false, dark);
+            Color inkOnFill = ProtocolTheme.OutputGlyphInk(node.Mode, model, false, false, dark);
             bool isPreview = node.Mode == previewMode;
             bool isCurrent = node.Mode == currentMode;
 
-            node.Swatch.Update(node.Mode, model, dark);
-
-            node.HoverBg.Color = ProtocolTheme.WithAlpha(nodeColor, dark ? (byte)64 : (byte)42);
-            node.HoverBorder.Color = ProtocolTheme.WithAlpha(nodeColor, dark ? (byte)228 : (byte)204);
-            node.PressedBg.Color = ProtocolTheme.WithAlpha(nodeColor, dark ? (byte)92 : (byte)64);
+            node.HoverBg.Color = isPreview
+                ? nodeColor
+                : ProtocolTheme.WithAlpha(nodeColor, dark ? (byte)64 : (byte)42);
+            node.HoverBorder.Color = ProtocolTheme.WithAlpha(nodeColor, dark ? (byte)220 : (byte)200);
+            node.PressedBg.Color = ProtocolTheme.WithAlpha(nodeColor, dark ? (byte)120 : (byte)86);
 
             if (isPreview)
             {
-                node.Button.Background = new SolidColorBrush(
-                    ProtocolTheme.WithAlpha(nodeColor, dark ? (byte)58 : (byte)36));
-                node.Button.BorderBrush = new SolidColorBrush(
-                    ProtocolTheme.WithAlpha(nodeColor, dark ? (byte)220 : (byte)195));
-                node.Label.Foreground = new SolidColorBrush(
-                    ProtocolTheme.OutputTextColor(node.Mode, model, false, false, dark));
+                node.Button.CornerRadius = new CornerRadius(17);
+                node.Button.Background = new SolidColorBrush(nodeColor);
+                node.Button.BorderBrush = new SolidColorBrush(nodeColor);
+                var inkBrush = new SolidColorBrush(inkOnFill);
+                node.GlyphFill.Fill = inkBrush;
+                node.GlyphStroke.Stroke = inkBrush;
             }
             else if (isCurrent)
             {
-                node.Button.Background = GlassBackdrop.CardFill(dark, level);
+                node.Button.CornerRadius = new CornerRadius(OrbButtonSize * 0.5);
+                node.Button.Background = new SolidColorBrush(
+                    ProtocolTheme.WithAlpha(nodeColor, dark ? (byte)36 : (byte)24));
                 node.Button.BorderBrush = new SolidColorBrush(
-                    ProtocolTheme.WithAlpha(nodeColor, dark ? (byte)120 : (byte)110));
-                node.Label.ClearValue(TextBlock.ForegroundProperty);
+                    ProtocolTheme.WithAlpha(nodeColor, dark ? (byte)165 : (byte)155));
+                var tintBrush = new SolidColorBrush(nodeColor);
+                node.GlyphFill.Fill = tintBrush;
+                node.GlyphStroke.Stroke = tintBrush;
             }
             else
             {
-                node.Button.Background = new SolidColorBrush(
-                    dark ? Color.FromArgb(52, 24, 30, 44) : Color.FromArgb(105, 255, 255, 255));
+                node.Button.CornerRadius = new CornerRadius(OrbButtonSize * 0.5);
+                node.Button.Background = GlassBackdrop.CardFill(dark, level);
                 node.Button.BorderBrush = GlassBackdrop.CardStroke(dark);
-                node.Label.ClearValue(TextBlock.ForegroundProperty);
+                var tintBrush = new SolidColorBrush(ProtocolTheme.WithAlpha(nodeColor, dark ? (byte)230 : (byte)225));
+                node.GlyphFill.Fill = tintBrush;
+                node.GlyphStroke.Stroke = tintBrush;
             }
         }
 
         UpdateMeterVisual();
-        UpdateSatelliteVisuals();
+        UpdateActionClusterVisuals();
     }
 
     void UpdateMeterVisual()
@@ -1136,96 +1273,81 @@ internal sealed class RadialOverlay : IDisposable
         bool kbdMode = currentMode == OutputMode.Keyboard;
         leftColumn.Opacity = kbdMode ? 0.36 : 1.0;
         meterIcon.Glyph = directMode ? "\uE767" : "\uE877";
-        Color accent = ProtocolTheme.OutputColor(currentMode, model, paused || kbdMode, false);
-
-        meterTrackBg.Background = new SolidColorBrush(
-            dark ? Color.FromArgb(52, 255, 255, 255) : Color.FromArgb(42, 20, 32, 54));
-        meterFill.Background = new SolidColorBrush(accent);
-        meterThumb.Background = new SolidColorBrush(ProtocolTheme.OutputHiColor(currentMode, model, paused || kbdMode, false));
+        meterSlider.IsEnabled = !kbdMode;
 
         int displayVal = intensity < 0 ? 100 : Math.Clamp(intensity, 0, 100);
-        double fillH = Math.Max(4.0, MeterTrackHeight * displayVal / 100.0);
-        meterFill.Height = fillH;
-        double thumbBottom = Math.Clamp(fillH - meterThumb.Height * 0.5, 0, MeterTrackHeight - meterThumb.Height);
-        meterThumb.Margin = new Thickness(0, 0, 0, thumbBottom);
+        syncingSlider = true;
+        meterSlider.Value = displayVal;
+        syncingSlider = false;
+
         meterReadout.Text = kbdMode ? "—" : intensity < 0 ? "保持" : intensity + "%";
     }
 
-    void UpdateSatelliteVisuals()
+    void UpdateActionClusterVisuals()
     {
-        pauseGlyph.Glyph = paused ? "\uE768" : "\uE769";
-        StyleSatellite(pauseBtn, paused, ProtocolTheme.Keyboard);
+        // △ Pause / Resume
+        pauseAction.Caption.Text = paused ? "继续" : "暂停";
+        StyleFaceAction(pauseAction, active: paused, enabled: true,
+            activeColor: ProtocolTheme.OutputColor(OutputMode.Keyboard, model, false, false, dark),
+            restSymbolColor: dark ? Color.FromArgb(240, 0x7A, 0xD9, 0xA8) : Color.FromArgb(240, 0x1E, 0x8E, 0x5A));
 
-        bool showHidHide = !paused && !waiting && currentMode is not (OutputMode.Direct or OutputMode.Keyboard);
-        hidHideBtn.Visibility = showHidHide ? Visibility.Visible : Visibility.Collapsed;
-        hidHideBtn.IsEnabled = showHidHide;
-        if (showHidHide) StyleSatellite(hidHideBtn, managed, ProtocolTheme.DS5);
+        // □ HidHide (keeps authentic PlayStation diamond intact; dimmed when Direct or Keyboard)
+        bool allowHidHide = !paused && !waiting && currentMode is not (OutputMode.Direct or OutputMode.Keyboard);
+        StyleFaceAction(hidHideAction, active: allowHidHide && managed, enabled: allowHidHide,
+            activeColor: ProtocolTheme.OutputColor(OutputMode.DS5, model, false, false, dark),
+            restSymbolColor: dark ? Color.FromArgb(240, 0xE6, 0x9F, 0xC6) : Color.FromArgb(240, 0xB8, 0x4B, 0x8A));
 
-        StyleSatellite(saveGameBtn, false, ProtocolTheme.XInput);
+        // ○ Exit
+        StyleFaceAction(exitAction, active: false, enabled: true,
+            activeColor: ProtocolTheme.OutputColor(OutputMode.DS4, model, false, false, dark),
+            restSymbolColor: dark ? Color.FromArgb(240, 0xFF, 0x94, 0x98) : Color.FromArgb(240, 0xCF, 0x44, 0x4E));
 
+        // × Save current profile for foreground game
+        StyleFaceAction(saveGameAction, active: false, enabled: true,
+            activeColor: accentColor,
+            restSymbolColor: dark ? Color.FromArgb(240, 0x8B, 0xBC, 0xFF) : Color.FromArgb(240, 0x35, 0x6F, 0xCC));
+
+        // R1 Bumper pill (visible in mapping/virtual modes)
         bool showRemap = !paused && currentMode != OutputMode.Direct;
         remapBtn.Visibility = showRemap ? Visibility.Visible : Visibility.Collapsed;
         remapBtn.IsEnabled = showRemap;
-        if (showRemap) StyleSatellite(remapBtn, false, ProtocolTheme.DS4);
+        if (showRemap)
+        {
+            remapBtn.Background = GlassBackdrop.CardFill(dark, level);
+            remapBtn.BorderBrush = GlassBackdrop.CardStroke(dark);
+            remapTag.Foreground = new SolidColorBrush(accentColor);
+        }
 
         hintBar.Text = currentMode == OutputMode.Direct
-            ? "左摇杆调音量 · 右摇杆选模式松手确认 · △暂停 ×存方案 · ○退出"
+            ? "左摇杆调音量 · 右摇杆选模式松手确认 · △暂停 ×存方案 ○退出"
             : currentMode == OutputMode.Keyboard
                 ? "右摇杆选模式松手确认 · △暂停 ×存方案 · R1改键 · ○退出"
-                : "左摇杆调震动 · 右摇杆选模式松手确认 · △暂停 □接管 ×存方案 · R1改键 · ○退出";
+                : "左摇杆调震动 · 右摇杆选模式松手确认 · △暂停 □隐藏 ×存方案 · R1改键 · ○退出";
     }
 
-    void StyleSatellite(Button btn, bool active, Color activeColor)
+    void StyleFaceAction(FaceActionButton action, bool active, bool enabled, Color activeColor, Color restSymbolColor)
     {
+        action.Button.IsEnabled = enabled;
+        action.Button.Opacity = enabled ? 1.0 : 0.28;
+
+        action.HoverBg.Color = ProtocolTheme.WithAlpha(activeColor, dark ? (byte)54 : (byte)36);
+        action.HoverBorder.Color = ProtocolTheme.WithAlpha(activeColor, dark ? (byte)190 : (byte)170);
+        action.PressedBg.Color = ProtocolTheme.WithAlpha(activeColor, dark ? (byte)84 : (byte)56);
+
         if (active)
         {
-            btn.Background = new SolidColorBrush(
-                ProtocolTheme.WithAlpha(activeColor, dark ? (byte)64 : (byte)40));
-            btn.BorderBrush = new SolidColorBrush(
+            action.Button.Background = new SolidColorBrush(
+                ProtocolTheme.WithAlpha(activeColor, dark ? (byte)64 : (byte)42));
+            action.Button.BorderBrush = new SolidColorBrush(
                 ProtocolTheme.WithAlpha(activeColor, dark ? (byte)215 : (byte)185));
+            action.SymbolPath.Stroke = new SolidColorBrush(activeColor);
         }
         else
         {
-            btn.Background = GlassBackdrop.CardFill(dark, level);
-            btn.BorderBrush = GlassBackdrop.CardStroke(dark);
+            action.Button.Background = GlassBackdrop.CardFill(dark, level);
+            action.Button.BorderBrush = GlassBackdrop.CardStroke(dark);
+            action.SymbolPath.Stroke = new SolidColorBrush(restSymbolColor);
         }
-    }
-
-    static PathGeometry BuildSectorBeamGeometry(double centerDeg, double halfSpanDeg = 30.0)
-    {
-        double rInner = CoreRadius + 2;
-        double rOuter = OrbitRadius + 18;
-        double a1 = (centerDeg - halfSpanDeg) * Math.PI / 180.0;
-        double a2 = (centerDeg + halfSpanDeg) * Math.PI / 180.0;
-
-        var pInner1 = new Point(WheelCenter + rInner * Math.Cos(a1), WheelCenter + rInner * Math.Sin(a1));
-        var pOuter1 = new Point(WheelCenter + rOuter * Math.Cos(a1), WheelCenter + rOuter * Math.Sin(a1));
-        var pOuter2 = new Point(WheelCenter + rOuter * Math.Cos(a2), WheelCenter + rOuter * Math.Sin(a2));
-        var pInner2 = new Point(WheelCenter + rInner * Math.Cos(a2), WheelCenter + rInner * Math.Sin(a2));
-
-        var geo = new PathGeometry();
-        var fig = new PathFigure { StartPoint = pInner1, IsClosed = true, IsFilled = true };
-        fig.Segments.Add(new LineSegment { Point = pOuter1 });
-        fig.Segments.Add(new ArcSegment { Point = pOuter2, Size = new Size(rOuter, rOuter), IsLargeArc = false, SweepDirection = SweepDirection.Clockwise });
-        fig.Segments.Add(new LineSegment { Point = pInner2 });
-        fig.Segments.Add(new ArcSegment { Point = pInner1, Size = new Size(rInner, rInner), IsLargeArc = false, SweepDirection = SweepDirection.Counterclockwise });
-        geo.Figures.Add(fig);
-        return geo;
-    }
-
-    static RadialGradientBrush BuildBeamBrush(Color color, bool dark)
-    {
-        var brush = new RadialGradientBrush
-        {
-            Center = new Point(0.5, 0.5),
-            GradientOrigin = new Point(0.5, 0.5),
-            RadiusX = 0.72,
-            RadiusY = 0.72
-        };
-        brush.GradientStops.Add(new GradientStop { Color = ProtocolTheme.WithAlpha(color, dark ? (byte)76 : (byte)52), Offset = 0.0 });
-        brush.GradientStops.Add(new GradientStop { Color = ProtocolTheme.WithAlpha(color, dark ? (byte)28 : (byte)18), Offset = 0.65 });
-        brush.GradientStops.Add(new GradientStop { Color = ProtocolTheme.WithAlpha(color, 0), Offset = 1.0 });
-        return brush;
     }
 
     RectInt32 ResolveTargetWorkArea(nint targetHwnd)

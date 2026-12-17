@@ -137,10 +137,10 @@ public partial class App
         OpenCompanion(CompanionRoute.Log, toggleIfSame: false);
         Tick();
         await Task.Delay(160);
-        Check(companion.Route == CompanionRoute.Log && logging, "log popout activates input recording");
+        Check(companion.Route == CompanionRoute.SettingsDebug && logging, "log route opens Debug settings and activates input recording");
         Coordinator.CloseCompanion();
         Tick();
-        Check(!Coordinator.IsCompanionVisible && !logging, "closing log popout stops input recording");
+        Check(!Coordinator.IsCompanionVisible && !logging, "closing debug settings stops input recording");
 
         // ---- General Options, 5-Slot Shortcuts & Press-to-Record Dialog ----
         Check(!StartAtLogin && !General.Silent && !StartInTray("--login", false, false) &&
@@ -262,15 +262,33 @@ public partial class App
             companion.Render(demoInput, "");
             if (isDark) await Capture(companion, "companion-feel-dark");
 
-            // Companion: Settings Popouts (General / Drivers + 1000Hz / About)
+            // Companion: Settings Popouts (All 5 Win11 Flat Zero-Scroll Tabs: 通用 / 外观 / 驱动 / 调试 / 关于)
             OpenCompanion(CompanionRoute.SettingsGeneral, toggleIfSame: false);
+            await Task.Delay(60);
             Check(companion.TrayScrollToggle != null, "tray scroll toggle present in General settings");
+            Check(companion.SettingsScrollableHeight <= 1.0, $"General settings zero-scroll (actual={companion.SettingsScrollableHeight:F1})");
             await Capture(companion, "companion-settings-general" + (isDark ? "-dark" : ""));
+
+            OpenCompanion(CompanionRoute.SettingsAppearance, toggleIfSame: false);
+            await Task.Delay(60);
+            Check(companion.SettingsScrollableHeight <= 1.0, $"Appearance settings zero-scroll (actual={companion.SettingsScrollableHeight:F1})");
+            if (isDark) await Capture(companion, "companion-settings-appearance-dark");
+
             OpenCompanion(CompanionRoute.SettingsDrivers, toggleIfSame: false);
+            await Task.Delay(60);
+            Check(companion.SettingsScrollableHeight <= 1.0, $"Drivers settings zero-scroll (actual={companion.SettingsScrollableHeight:F1})");
             await Capture(companion, "companion-settings-drivers" + (isDark ? "-dark" : ""));
+
             if (isDark)
             {
+                OpenCompanion(CompanionRoute.SettingsDebug, toggleIfSame: false);
+                await Task.Delay(80);
+                Check(logging, "Debug settings activates embedded input logging");
+                await Capture(companion, "companion-settings-debug-dark");
+
                 OpenCompanion(CompanionRoute.SettingsAbout, toggleIfSame: false);
+                await Task.Delay(60);
+                Check(companion.SettingsScrollableHeight <= 1.0, $"About settings zero-scroll (actual={companion.SettingsScrollableHeight:F1})");
                 await Capture(companion, "companion-settings-about-dark");
             }
             Coordinator.CloseCompanion();
@@ -332,6 +350,14 @@ public partial class App
                 OpenCompanion(CompanionRoute.KeyboardMapping, toggleIfSame: false);
                 await Capture(companion, "companion-keyboard-dark");
                 Coordinator.CloseCompanion();
+
+                // Paused state (two orbs turn muted gray and pull apart cleanly!)
+                Paused = true;
+                Mode(OutputMode.XInput); Save();
+                quickView.Render(demoInput, "");
+                await Task.Delay(40);
+                await Capture(quickView, "tray-paused-dark");
+                Paused = false;
 
                 // Waiting state
                 Mode(OutputMode.Direct); Save();

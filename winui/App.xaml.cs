@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.IO;
@@ -73,8 +74,13 @@ public partial class App : Application
     internal RadialOverlay? radial;
     Shell? shell;
     DispatcherQueueTimer? timer;
-    bool quitting, dirty, dark;
-    long nextFocus, nextInfo, saveAt;
+    bool quitting, dirty, dark, pendingLaunchIntro;
+    long nextFocus, nextInfo, saveAt, nextRunScan;
+    int focusPolling;
+    int bgFocusReady;
+    volatile string bgForegroundPath = "";
+    volatile bool bgGameBar;
+    volatile HashSet<string> bgRunningPaths = new(StringComparer.OrdinalIgnoreCase);
     string focused = "", conflict = "", saveError = "";
     internal string Audio = "";
     internal string Recent { get; private set; } = "";
@@ -121,7 +127,8 @@ public partial class App : Application
         if (name.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("ShellExperienceHost.exe", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("StartMenuExperienceHost.exe", StringComparison.OrdinalIgnoreCase) ||
-            name.Equals("ControllerHelper.exe", StringComparison.OrdinalIgnoreCase)) return;
+            name.Equals("ControllerHelper.exe", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("DualFusion.exe", StringComparison.OrdinalIgnoreCase)) return;
         Recent = path;
     }
 
@@ -298,12 +305,20 @@ public partial class App : Application
                 {
                     companion.ShowRoute(route);
                     quickView.HighlightActiveRoute(route);
-                    if (route == CompanionRoute.Log) Tick();
+                    if (route is CompanionRoute.Log or CompanionRoute.SettingsDebug) Tick();
                 },
                 VisibilityChanged = visible =>
                 {
                     if (engine != null) engine.TelemetryRequested = visible && !Paused;
-                    if (visible) quickView.OnPrimaryOpened();
+                    if (visible)
+                    {
+                        quickView.OnPrimaryOpened();
+                        if (pendingLaunchIntro)
+                        {
+                            pendingLaunchIntro = false;
+                            quickView.Orb.PlayFusionIntro();
+                        }
+                    }
                 }
             };
             hud = new OverlayHud(dark, Look.Glass);
@@ -350,15 +365,19 @@ public partial class App : Application
             timer.Start();
             try { Windows.Gaming.UI.GameBar.IsInputRedirectedChanged += BarChanged; } catch (Exception) { }
             Observe(Native.Foreground());
-            if (restart && command.Contains("--permissions"))
-            {
-                ShowQuick();
-                OpenCompanion(CompanionRoute.SettingsGeneral, toggleIfSame: false);
-            }
-            else if (!trayLaunch || !shell.HasTray)
-            {
-                ShowQuick();
-            }
+                bool isLogin = mode == "--login";
+                bool firstLaunch = !File.Exists(Settings.FileName) && !File.Exists(GeneralFile);
+                pendingLaunchIntro = !restart && !isLogin && (firstLaunch || !trayLaunch);
+                if (firstLaunch) trayLaunch = false;
+                if (restart && command.Contains("--permissions"))
+                {
+                    ShowQuick();
+                    OpenCompanion(CompanionRoute.SettingsGeneral, toggleIfSame: false);
+                }
+                else if (!trayLaunch || !shell.HasTray)
+                {
+                    ShowQuick();
+                }
             Tick();
             updateRequest = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\ControllerHelper.Update." + Environment.ProcessId);
         }
@@ -374,7 +393,7 @@ public partial class App : Application
 
     Window CreateQuickWindow()
     {
-        var window = new Window { Title = "ControllerHelper" };
+        var window = new Window { Title = "DualFusion" };
         quickView = new QuickFlyout(this, window);
         window.Content = quickView;
         var appWin = window.AppWindow;
@@ -397,7 +416,7 @@ public partial class App : Application
 
     Window CreateCompanionWindow()
     {
-        var window = new Window { Title = "ControllerHelper · 弹出配置" };
+        var window = new Window { Title = "DualFusion · 配置" };
         companion = new Dashboard(this, window);
         window.Content = companion;
         var appWin = window.AppWindow;
@@ -1005,7 +1024,7 @@ public partial class App : Application
         }
         var p = PreviewingProfile && Coordinator.IsAnyVisible
             ? Edited
-            : Config.Resolve(focused, active, RunningPath);
+            : Config.Resolve(focused, active, IsPathRunningCached);
         if (!force && p == active) return;
         bool switchedAuto = !force && active != null && p != active && !PreviewingProfile;
         if (engine != null) engine.Desired = p.Effective(Manage, Paused, Triggers);
@@ -1017,6 +1036,46 @@ public partial class App : Application
                 p.Mode == OutputMode.Direct ? "自动切换 · 原生直连" : "自动切换方案已生效",
                 modeOverride: p.Mode);
         }
+    }
+
+    bool IsPathRunningCached(string path) =>
+        !string.IsNullOrEmpty(path) && bgRunningPaths.Contains(path);
+
+    void TriggerBackgroundFocusPoll(bool scanProcesses)
+    {
+        if (Testing || quitting) return;
+        if (Interlocked.CompareExchange(ref focusPolling, 1, 0) != 0) return;
+
+        string[] watchPaths = scanProcesses
+            ? Config.Profiles
+                .Where(p => !string.IsNullOrEmpty(p.Exe) && (p.WhileRunning ?? Config.KeepRunning))
+                .Select(p => p.Exe)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray()
+            : [];
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                string path = Native.Foreground();
+                bool bar = Settings.IsOverlay(path) || BarInput();
+                if (scanProcesses)
+                {
+                    var running = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var wp in watchPaths)
+                    {
+                        if (RunningPath(wp)) running.Add(wp);
+                    }
+                    bgRunningPaths = running;
+                }
+                bgForegroundPath = path;
+                bgGameBar = bar;
+                Volatile.Write(ref bgFocusReady, 1);
+            }
+            catch { }
+            finally { Interlocked.Exchange(ref focusPolling, 0); }
+        });
     }
 
     static bool RunningPath(string path)
@@ -1126,19 +1185,26 @@ public partial class App : Application
         if (themeDue > 0 && now >= themeDue) SaveAppearance();
         if (dirty && now >= saveAt) Save();
         bool opening = engine != null && Interlocked.Read(ref engine.GuideUntil) > now;
-        if (now >= Interlocked.Read(ref nextFocus) || opening || engine?.GameBarFocused == true)
+        if (!Testing)
         {
-            bool due = now >= Interlocked.Read(ref nextFocus);
-            if (due) Interlocked.Exchange(ref nextFocus, now + 220);
-            string before = focused;
-            if (!Testing)
+            if (Volatile.Read(ref bgFocusReady) != 0)
             {
-                string path = Native.Foreground();
-                bool bar = Settings.IsOverlay(path) || BarInput();
+                Volatile.Write(ref bgFocusReady, 0);
+                string before = focused;
+                string path = bgForegroundPath;
+                bool bar = bgGameBar;
                 if (engine != null) engine.GameBarFocused = bar;
                 Observe(bar || (opening && (path == "" || Path.GetFileName(path).Equals("ShellExperienceHost.exe", StringComparison.OrdinalIgnoreCase))) ? "GameBar.exe" : path);
+                if (before != focused || bgRunningPaths.Count > 0) Apply();
             }
-            if (due || before != focused) Apply();
+            long interval = opening || engine?.GameBarFocused == true ? 100 : 240;
+            if (now >= Interlocked.Read(ref nextFocus))
+            {
+                Interlocked.Exchange(ref nextFocus, now + interval);
+                bool scanProcs = now >= nextRunScan;
+                if (scanProcs) nextRunScan = now + 700;
+                TriggerBackgroundFocusPoll(scanProcs);
+            }
         }
 
         var s = CurrentStatusSnapshot;
@@ -1153,11 +1219,19 @@ public partial class App : Application
             nextInfo = now + 3000;
             if (!Testing)
             {
-                if (engine != null) engine.UseGameBarShortcut = GuideSwitch.SystemEnabled() == false;
+                _ = Task.Run(() =>
+                {
+                    try
+                    {
+                        bool sysDisabled = GuideSwitch.SystemEnabled() == false;
+                        if (engine != null) engine.UseGameBarShortcut = sysDisabled;
+                    }
+                    catch { }
+                });
                 if (visible)
                 {
-                    bool diagTab = comp && companion.Route == CompanionRoute.SettingsDrivers;
-                    if (diagTab) companion.RefreshComponents();
+                    bool diagTab = comp && companion.Route is CompanionRoute.SettingsDrivers or CompanionRoute.SettingsDebug;
+                    if (comp && companion.Route == CompanionRoute.SettingsDrivers) companion.RefreshComponents();
                     RefreshDiagnosticsAsync(s.Xbox, diagTab);
                 }
             }
@@ -1190,16 +1264,17 @@ public partial class App : Application
         string trayState = ProtocolTheme.TrayIconName(s, Paused);
         shell?.SetTrayIcon(trayState);
 
+        // Omit volatile live Hz jitter from the taskbar tooltip so Shell_NotifyIconW IPC only fires on real state transitions!
         string linkInfo = s.Connected
-            ? $"{(s.Raw is Frame tf ? (tf.BT ? "蓝牙" : "USB") : s.ProbedBluetooth ? "蓝牙" : "USB")}{(s.Rate > 0 ? $" · {s.Rate}Hz" : "")}{(s.EffectiveBattery >= 0 ? $" · 约 {s.EffectiveBattery}%" : "")}"
+            ? $"{(s.Raw is Frame tf ? (tf.BT ? "蓝牙" : "USB") : s.ProbedBluetooth ? "蓝牙" : "USB")}{(s.EffectiveBattery >= 0 ? $" · 约 {s.EffectiveBattery}%" : "")}"
             : "等待连接";
         string topTip = !s.Connected
-            ? $"ControllerHelper · {(Paused ? "已暂停" : s.Note)}"
+            ? $"DualFusion · {(Paused ? "已暂停" : s.Note)}"
             : $"{s.Model} ({linkInfo}) → {(Paused ? "已暂停" : ProtocolTheme.OutputShortName(s.Released ? OutputMode.Direct : s.Mode))}";
         string botTip = $"方案：{(active ?? Edited).Title}{(s.Managed ? " · 实体手柄已隐藏" : "")}";
         shell?.Tip(topTip + "\n" + botTip);
 
-        UpdateLog(comp && companion.Route == CompanionRoute.Log);
+        UpdateLog(comp && companion.Route is CompanionRoute.Log or CompanionRoute.SettingsDebug);
         if (!Testing) ScheduleUpdates(now);
         if (!visible) return;
         string alert = CurrentWarningText;

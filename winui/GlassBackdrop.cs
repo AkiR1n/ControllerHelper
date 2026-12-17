@@ -155,14 +155,15 @@ internal sealed class GlassBackdrop : IDisposable
     {
         if (controller == null) return;
 
+        // Pure neutral Windows 11 charcoal / alabaster acrylic tints (zero forced blue cast!).
         bool workbench = Role == GlassRole.Workbench;
         controller.TintColor = dark
-            ? (workbench ? Color.FromArgb(255, 18, 22, 30) : Color.FromArgb(255, 14, 18, 26))
-            : (workbench ? Color.FromArgb(255, 245, 248, 253) : Color.FromArgb(255, 248, 250, 255));
+            ? (workbench ? Color.FromArgb(255, 28, 28, 30) : Color.FromArgb(255, 24, 24, 26))
+            : (workbench ? Color.FromArgb(255, 248, 248, 249) : Color.FromArgb(255, 250, 250, 251));
 
         controller.FallbackColor = dark
-            ? Color.FromArgb(255, 20, 24, 34)
-            : Color.FromArgb(255, 242, 246, 252);
+            ? Color.FromArgb(255, 30, 30, 32)
+            : Color.FromArgb(255, 245, 245, 247);
 
         switch (level)
         {
@@ -222,17 +223,18 @@ internal sealed class GlassBackdrop : IDisposable
     {
         if (acrylicActive && level != GlassLevel.Solid) return new SolidColorBrush(Microsoft.UI.Colors.Transparent);
 
+        // Neutral Fluent 2 charcoal / light-gray surfaces (zero navy-blue tint).
         Color fill = dark
             ? level switch
             {
-                GlassLevel.Ultra => Color.FromArgb(236, 20, 23, 30),
-                GlassLevel.High => Color.FromArgb(244, 24, 27, 34),
-                _ => Color.FromArgb(255, 28, 31, 38)
+                GlassLevel.Ultra => Color.FromArgb(236, 26, 26, 28),
+                GlassLevel.High => Color.FromArgb(244, 30, 30, 32),
+                _ => Color.FromArgb(255, 32, 32, 34)
             }
             : level switch
             {
-                GlassLevel.Ultra => Color.FromArgb(238, 246, 248, 252),
-                GlassLevel.High => Color.FromArgb(246, 243, 245, 249),
+                GlassLevel.Ultra => Color.FromArgb(238, 248, 248, 249),
+                GlassLevel.High => Color.FromArgb(246, 245, 245, 247),
                 _ => Color.FromArgb(255, 243, 243, 243)
             };
 
@@ -241,12 +243,13 @@ internal sealed class GlassBackdrop : IDisposable
 
     internal static Brush CardFill(bool dark, GlassLevel level)
     {
+        // Authentic Windows 11 Settings single-level neutral card surface.
         Color fill = dark
             ? level switch
             {
-                GlassLevel.Ultra => Color.FromArgb(88, 34, 38, 48),
-                GlassLevel.High => Color.FromArgb(128, 36, 40, 50),
-                _ => Color.FromArgb(255, 38, 41, 48)
+                GlassLevel.Ultra => Color.FromArgb(16, 255, 255, 255),
+                GlassLevel.High => Color.FromArgb(20, 255, 255, 255),
+                _ => Color.FromArgb(255, 43, 43, 45)
             }
             : level switch
             {
@@ -304,33 +307,33 @@ internal sealed class GlassBackdrop : IDisposable
     // Kept for legacy callers; softened to subtle Win11 Fluent 2 elevation stroke (no bright white edge).
     internal static Brush SpecularBorder(bool dark) => CardStroke(dark);
 
-    internal static Brush AmbientBloom(Color inColor, Color outColor, bool dark, bool muted)
+    // Subtle theme-harmonized ambient wash driven by the user's Windows / custom accent color
+    // (eliminates the old hardcoded blue wash while keeping gentle Win11 warmth/depth).
+    internal static Brush ThemeAmbientBloom(Color accentColor, bool dark, bool muted)
     {
         var brush = new LinearGradientBrush
         {
             StartPoint = new Point(0.0, 0.0),
             EndPoint = new Point(1.0, 1.0)
         };
-
         if (muted)
         {
-            byte a = dark ? (byte)14 : (byte)10;
-            Color neutral = ProtocolTheme.WithAlpha(ProtocolTheme.MutedGray, a);
-            brush.GradientStops.Add(new GradientStop { Color = neutral, Offset = 0.0 });
-            brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0, neutral.R, neutral.G, neutral.B), Offset = 1.0 });
+            byte a = dark ? (byte)10 : (byte)8;
+            Color n = ProtocolTheme.WithAlpha(ProtocolTheme.MutedGray, a);
+            brush.GradientStops.Add(new GradientStop { Color = n, Offset = 0.0 });
+            brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0, n.R, n.G, n.B), Offset = 1.0 });
             return brush;
         }
-
-        byte edgeIn = dark ? (byte)32 : (byte)20;
-        byte center = dark ? (byte)10 : (byte)7;
-        byte edgeOut = dark ? (byte)34 : (byte)22;
-        Color mid = ProtocolTheme.Mix(inColor, outColor, 0.5);
-
-        brush.GradientStops.Add(new GradientStop { Color = ProtocolTheme.WithAlpha(inColor, edgeIn), Offset = 0.0 });
-        brush.GradientStops.Add(new GradientStop { Color = ProtocolTheme.WithAlpha(mid, center), Offset = 0.50 });
-        brush.GradientStops.Add(new GradientStop { Color = ProtocolTheme.WithAlpha(outColor, edgeOut), Offset = 1.0 });
+        byte edge = dark ? (byte)22 : (byte)14;
+        byte mid = dark ? (byte)8 : (byte)5;
+        brush.GradientStops.Add(new GradientStop { Color = ProtocolTheme.WithAlpha(accentColor, edge), Offset = 0.0 });
+        brush.GradientStops.Add(new GradientStop { Color = ProtocolTheme.WithAlpha(accentColor, mid), Offset = 0.55 });
+        brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0, accentColor.R, accentColor.G, accentColor.B), Offset = 1.0 });
         return brush;
     }
+
+    internal static Brush AmbientBloom(Color inColor, Color outColor, bool dark, bool muted) =>
+        ThemeAmbientBloom(outColor, dark, muted);
 
     internal static string ApplyChrome(nint hwnd, bool dark, bool highContrast = false, bool round = true)
     {

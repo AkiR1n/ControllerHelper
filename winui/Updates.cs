@@ -265,41 +265,40 @@ public sealed partial class Dashboard
         InstallUpdate.IsEnabled=!app.Updating;
         updateText.Text=app.UpdateStatus;
     }
-    void AddChannelSelector(Panel host,int expectedTab,int labelWidth,bool alignRight,Action? onChanged=null){
-        var channel=UpdateChannel=new PageComboBox{ItemsSource=new[]{"正式版","预览版"},SelectedIndex=app.Updates.Preview?1:0,MinWidth=132,
-            HorizontalAlignment=alignRight?HorizontalAlignment.Right:HorizontalAlignment.Left};
-        Row(host,"更新渠道",labelWidth,channel);
-        var feedback=new TextBlock{TextWrapping=TextWrapping.Wrap,Opacity=.8,Visibility=Visibility.Collapsed};
-        host.Children.Add(feedback);
-        bool restoring=false;
-        channel.SelectionChanged+=(_,_)=>{
-            if(restoring || channel.SelectedIndex<0 || Tab!=expectedTab)return;
-            bool preview=channel.SelectedIndex==1;
-            if(preview==app.Updates.Preview)return;
-            try{app.SetUpdates(app.Updates with{Preview=preview});feedback.Visibility=Visibility.Collapsed;onChanged?.Invoke();}
-            catch{
-                restoring=true;channel.SelectedIndex=app.Updates.Preview?1:0;restoring=false;
-                feedback.Text="无法保存，请使用已安装的版本。";feedback.Visibility=Visibility.Visible;
-            }
-        };
-    }
-    void UpdateControls(){
-        var group=SupportGroup("更新 · "+DebugReport.Version,"\uE895");
-        CheckUpdate=new Button{Content="检查更新"};
-        InstallUpdate=new Button{Content="更新并重启"};
+    void UpdateSettingsRows(){
+        SettingsSection(Page,"软件更新");
+
+        CheckUpdate=new Button{Content="检查更新",Height=26,Padding=new(9,0,9,0),CornerRadius=new(4),FontSize=12};
+        InstallUpdate=new Button{Content="更新并重启",Height=26,Padding=new(9,0,9,0),CornerRadius=new(4),FontSize=12,Style=(Style)Application.Current.Resources["AccentButtonStyle"]};
         CheckUpdate.Click+=async (_,_)=>await app.RunUpdate(false);
         InstallUpdate.Click+=async (_,_)=>{
             if(App.Testing || await app.ConfirmAsync(XamlRoot,RequestedTheme,"更新并重启","安装时会短暂断开手柄并重启到托盘，确定现在更新？"))
                 await app.RunUpdate(true);
         };
-        updateText=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=12.5,Opacity=.76};
-        group.Children.Add(updateText);
-        group.Children.Add(new StackPanel{Orientation=Orientation.Horizontal,Spacing=8,Children={
-            CheckUpdate,InstallUpdate,ProjectLink("发布记录",Release.Latest)}});
-        GeneralSwitch("启动时检查",app.Updates.Startup,v=>app.SetUpdates(app.Updates with{Startup=v}),group,120);
-        AutoUpdate=GeneralSwitch("空闲自动更新",app.Automatic,v=>app.SetUpdates(app.Updates with{Automatic=v}),group,120);
-        AddChannelSelector(group,6,120,true,RefreshUpdate);
-        Hint(group,"收起面板且直连或暂停时自动安装。");
+        var row1Grid=MakeInlineRow("\uE895","检查更新",app.UpdateStatus,
+            new StackPanel{Orientation=Orientation.Horizontal,Spacing=6,Children={CheckUpdate,InstallUpdate,ProjectLink("发布",Release.Latest)}});
+        updateText=(TextBlock)((StackPanel)row1Grid.Children[1]).Children[1];
+
+        var startupToggle=CreateBoundToggle("启动时自动检查",app.Updates.Startup,v=>app.SetUpdates(app.Updates with{Startup=v}));
+        var row2=MakeInlineRow("\uE777","启动时自动检查",null,startupToggle);
+
+        AutoUpdate=CreateBoundToggle("空闲时自动安装",app.Automatic,v=>app.SetUpdates(app.Updates with{Automatic=v}));
+        var row3=MakeInlineRow("\uE896","空闲时自动安装","收起面板且直连或暂停时",AutoUpdate);
+
+        var channel=UpdateChannel=new PageComboBox{ItemsSource=new[]{"正式版","预览版"},SelectedIndex=app.Updates.Preview?1:0,Width=124};
+        var row4=MakeInlineRow("\uE74C","更新渠道",null,channel);
+        bool restoring=false;
+        channel.SelectionChanged+=(_,_)=>{
+            if(restoring || channel.SelectedIndex<0 || Tab!=6)return;
+            bool preview=channel.SelectedIndex==1;
+            if(preview==app.Updates.Preview)return;
+            try{app.SetUpdates(app.Updates with{Preview=preview});RefreshUpdate();}
+            catch{
+                restoring=true;channel.SelectedIndex=app.Updates.Preview?1:0;restoring=false;
+                if(updateText!=null)updateText.Text="无法保存，请使用已安装的版本。";
+            }
+        };
+        Page.Children.Add(SettingsGroupCard(row1Grid,row2,row3,row4));
         RefreshUpdate();
     }
 }

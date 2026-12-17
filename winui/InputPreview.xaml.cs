@@ -21,15 +21,15 @@ public sealed partial class InputPreview : UserControl
     static readonly FontFamily ClockFont=new("Consolas");
     Grid Line(){
         CreatedRows++;
-        var row=new Grid{MinHeight=32};
+        var row=new Grid{MinHeight=26};
         row.ColumnDefinitions.Add(new());
-        row.ColumnDefinitions.Add(new(){Width=new(32)});
+        row.ColumnDefinitions.Add(new(){Width=new(24)});
         row.ColumnDefinitions.Add(new());
-        row.ColumnDefinitions.Add(new(){Width=new(80)});
-        var time=new TextBlock{FontFamily=ClockFont,Opacity=.72,VerticalAlignment=VerticalAlignment.Center};
+        row.ColumnDefinitions.Add(new(){Width=new(68)});
+        var time=new TextBlock{FontFamily=ClockFont,FontSize=11.5,Opacity=.72,VerticalAlignment=VerticalAlignment.Center};
         Grid.SetColumn(time,3);row.Children.Add(time);
         void Cell(int column,string value){
-            var block=new TextBlock{Text=value,TextWrapping=TextWrapping.Wrap,Margin=new(0,3,12,3),
+            var block=new TextBlock{Text=value,FontSize=12,TextWrapping=TextWrapping.Wrap,Margin=new(0,2,8,2),
                 Opacity=value=="—"?.5:1,VerticalAlignment=VerticalAlignment.Center};
             Grid.SetColumn(block,column-1);row.Children.Add(block);
         }
@@ -48,7 +48,7 @@ public sealed partial class InputPreview : UserControl
         Events=events;
         InitializeComponent();
         Rows.SizeChanged+=(_,_)=>{if(Freeze.IsChecked!=true)History.ChangeView(null,History.ScrollableHeight,null,true);};
-        Freeze.Click+=(_,_)=>{Freeze.Content=Freeze.IsChecked==true?"继续显示":"暂停显示";Drain();};
+        Freeze.Click+=(_,_)=>{Freeze.Content=Freeze.IsChecked==true?"继续":"暂停";Drain();};
         Clear.Click+=(_,_)=>ClearLog();
     }
     internal void ClearLog(){
@@ -56,7 +56,7 @@ public sealed partial class InputPreview : UserControl
         Summary.Text="最多显示 500 条，关闭所有面板后清空。";
     }
     internal void ApplyLook(Appearance a,bool dark,ImageSource? image,FontFamily family,Brush brush){
-        Surface.Apply(a,dark,image);FontFamily=family;Card.Background=brush;
+        FontFamily=family;Card.Background=GlassBackdrop.CardFill(dark,a.Glass);Card.BorderBrush=GlassBackdrop.CardStroke(dark);
     }
     internal void Drain(){
         Events.Drain();

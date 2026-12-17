@@ -424,8 +424,8 @@ sealed class Engine : IDisposable
                 }
                 if(Restart)failedExclusive=null;
                 Restart=false;
-                if(filter.Active)filter.Release();
                 var initial=Desired;
+                if(filter.Active)filter.Release(cycleOnRelease: initial.Mode == OutputMode.Direct);
                 if(initial.Mode==OutputMode.Direct){
                     using var directAudio=new AudioGuard();
                     long seenMicGen = Interlocked.Read(ref manualMicGen);
@@ -684,6 +684,23 @@ sealed class Engine : IDisposable
                 rawReceiver.Stop();
                 var d=Reports.Find();
                 if(!ReferenceEquals(initial,Desired))continue;
+                string preFilterWarning = "";
+                if(initial.Virtual && initial.Managed){
+                    try{
+                        if(!filter.Active)filter.Start(d.DevicePath, cycleHandle: true);
+                        if(filter.SteamAllowlisted)preFilterWarning="HidHide 白名单包含 Steam，请在 HidHide 中移除 Steam 避免双输入。";
+                        // Re-acquire HidDevice after HID devnode hot-reload so InputStream binds to the fresh interface.
+                        HidDevice? refreshed = null;
+                        for(int attempt=0;attempt<16 && !stop.WaitOne(0);attempt++){
+                            try{ refreshed = Reports.Find(); break; }
+                            catch(IOException){ Thread.Sleep(45); }
+                        }
+                        if(refreshed!=null)d=refreshed;
+                    }catch(Exception ex){
+                        filter.Release(cycleOnRelease: false);
+                        preFilterWarning="未接管 · "+ex.Message;
+                    }
+                }
                 string activePath = Reports.NormalizeDevicePath(d.DevicePath);
                 if (!activePath.Equals(lastSelectedPath, StringComparison.OrdinalIgnoreCase))
                 {
@@ -694,10 +711,11 @@ sealed class Engine : IDisposable
                 using var s=new InputStream(d,request,true);
                 try{
                     if(initial.Mode==OutputMode.Keyboard)KeyboardSession(d,s,initial);
-                    else Session(d,s,request,rawReceiver);
+                    else Session(d,s,request,rawReceiver,preFilterWarning);
                 }finally{
                     rawReceiver.Stop();
-                    try{ObserveInput?.Invoke(new(null));}finally{filter.Release();}
+                    bool goingDirect = Desired.Mode == OutputMode.Direct;
+                    try{ObserveInput?.Invoke(new(null));}finally{filter.Release(cycleOnRelease: goingDirect);}
                 }
             }catch(Exception e){
                 rawReceiver.Stop();
@@ -831,7 +849,7 @@ sealed class Engine : IDisposable
         }
     }
 
-    void Session(HidDevice d,InputStream stream,bool request,GameBarInput rawReceiver)
+    void Session(HidDevice d,InputStream stream,bool request,GameBarInput rawReceiver,string initialFilterWarning="")
     {
         var model=d.ProductID==0x0df2?"DualSense Edge":"DualSense";
         int size=d.GetMaxInputReportLength();
@@ -841,7 +859,7 @@ sealed class Engine : IDisposable
         Profile? last=null;
         Profile effective=new();
         long checkFilter=0;
-        string filterWarning="";
+        string filterWarning=initialFilterWarning;
         ITarget? target=null;
         using var audio=new AudioGuard();
         long seenMicGen = Interlocked.Read(ref manualMicGen);
@@ -855,7 +873,8 @@ sealed class Engine : IDisposable
         var barMapper=new Mapper();
         rawReceiver.SetTargetPath(d.DevicePath);
         bool previousBar=false,rawInput=false,wasRadialSuppressed=false,pendingFeedback=false;
-        long quietSince=-1;
+        long quietSince=-1,lastPresentCheck=0;
+        Frame? lastFrame=null;
         int seq=0,motors=0,rate=0,count=0,calN=0,invalid=0;
         double pitch=0,yaw=0;
         var clock=Stopwatch.StartNew();
@@ -886,6 +905,9 @@ sealed class Engine : IDisposable
                 // A foreground change can interrupt a pending HID read before the UI
                 // receives IsInputRedirectedChanged. Keep the virtual slot across it.
                 if(!Desired.Virtual)break;
+                // If user turns HidHide ON mid-session while not yet cloaked, restart session cleanly so Run()
+                // engages HidHide and cycles the HID node to sever pre-existing Steam/game handles immediately!
+                if(Desired.Managed && !filter.Active && string.IsNullOrEmpty(filterWarning) && last!=null)break;
                 bool xbox=target is Xbox || Desired.Xbox;
                 if(rawInput && (!xbox || !GameBarFocused)){
                     rawReceiver.Stop();
@@ -896,7 +918,22 @@ sealed class Engine : IDisposable
                 bool fromOverlay=rawInput;
                 if(fromOverlay)len=rawReceiver.Read(raw);
                 if(len==0){
-                    if(fromOverlay && !GameBarFocused)continue;
+                    if(fromOverlay){
+                        if(!GameBarFocused)continue;
+                        // While Windows Game Bar holds exclusive input redirection, idle Raw Input returns 0
+                        // and HID ReadFile is suspended. Keep virtual Xbox + HidHide alive as long as the
+                        // physical DualSense devnode is still present!
+                        long tickBar=Environment.TickCount64;
+                        if(tickBar-lastPresentCheck>=400){
+                            lastPresentCheck=tickBar;
+                            if(!Reports.IsDevicePresent(d.DevicePath))throw new IOException("连接已断开");
+                        }
+                        if(clock.ElapsedMilliseconds-ui>=120 && target!=null){
+                            ui=clock.ElapsedMilliseconds;
+                            Current=new(model,effective.ModeName+" · Game Bar",lastFrame,default,rate,effective.Xbox,effective.Title,filterWarning!=""?filterWarning:warning,effective.Mode,filter.Active,false){OverlayInput=true,ProbedConnected=true,ProbedBluetooth=bt,DeviceGeneration=devGen,DevicePath=devPath};
+                        }
+                        continue;
+                    }
                     try{len=stream.Read(raw,xbox?48:450);}
                     catch(TimeoutException) when(xbox){
                         long tick=Environment.TickCount64;
@@ -904,11 +941,28 @@ sealed class Engine : IDisposable
                             quietSince=tick;
                             target?.Submit(default);
                         }
-                        if(GameBarFocused && !rawInput && rawReceiver.Start()){
-                            rawInput=true;
-                            Log.Write("Game Bar · 切换至 Raw Input");
+                        if(GameBarFocused){
+                            if(!rawInput && rawReceiver.Start()){
+                                rawInput=true;
+                                Log.Write("Game Bar · 切换至 Raw Input");
+                            }
+                            if(tick-lastPresentCheck>=400){
+                                lastPresentCheck=tick;
+                                if(!Reports.IsDevicePresent(d.DevicePath))throw new IOException("连接已断开");
+                            }
+                            if(clock.ElapsedMilliseconds-ui>=120 && target!=null){
+                                ui=clock.ElapsedMilliseconds;
+                                Current=new(model,effective.ModeName+" · Game Bar",lastFrame,default,rate,effective.Xbox,effective.Title,filterWarning!=""?filterWarning:warning,effective.Mode,filter.Active,false){OverlayInput=true,ProbedConnected=true,ProbedBluetooth=bt,DeviceGeneration=devGen,DevicePath=devPath};
+                            }
+                            continue;
                         }
-                        if(tick-quietSince>=450)throw;
+                        // Outside Game Bar: allow up to 1500 ms grace if the physical HID node is still present
+                        // (covers UAC / Game Bar opening before IsInputRedirected fires without dropping the slot!).
+                        if(tick-quietSince>=400 && tick-lastPresentCheck>=350){
+                            lastPresentCheck=tick;
+                            if(!Reports.IsDevicePresent(d.DevicePath))throw new IOException("连接已断开");
+                        }
+                        if(tick-quietSince>=1500)throw;
                         continue;
                     }
                     fromOverlay=false;
@@ -923,6 +977,7 @@ sealed class Engine : IDisposable
                     if(invalid>45)throw new IOException("无法解析手柄报告");
                     continue;
                 }
+                lastFrame=f;
                 invalid=0;error="";
                 var now=clock.ElapsedMilliseconds;
                 var wallNow=Environment.TickCount64;
@@ -1099,13 +1154,15 @@ sealed class Engine : IDisposable
                     if(p.Managed && ((change && !liveOnlyDelta) || now>=checkFilter)){
                         checkFilter=now+3000;
                         try{
-                            if(!filter.Active)filter.Start(d.DevicePath);
+                            if(!filter.Active)filter.Start(d.DevicePath, cycleHandle: false);
                             if(!filter.Valid())throw new IOException("HidHide 规则发生变化，请重新连接。");
-                            filterWarning="";
+                            filterWarning=filter.SteamAllowlisted
+                                ? "HidHide 白名单包含 Steam，请在 HidHide 中移除 Steam 避免双输入。"
+                                : "";
                         }catch(System.ComponentModel.Win32Exception e) when(filter.Active && e.NativeErrorCode==32){
                             filterWarning="HidHide 正忙，等待重新核验。";
                         }catch(Exception e){
-                            filter.Release();
+                            filter.Release(cycleOnRelease: false);
                             filterWarning="未接管 · "+e.Message;
                         }
                     }

@@ -82,6 +82,7 @@ internal sealed class OverlayHud : IDisposable
 
     bool dark;
     GlassLevel level;
+    Windows.UI.Color accentColor = ProtocolTheme.DS5;
     bool disposed;
 
     internal bool IsVisible { get; private set; }
@@ -92,7 +93,7 @@ internal sealed class OverlayHud : IDisposable
         this.dark = dark;
         this.level = level;
 
-        window = new Window { Title = "ControllerHelper HUD" };
+        window = new Window { Title = "DualFusion HUD" };
         hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
 
         var appWindow = window.AppWindow;
@@ -197,10 +198,11 @@ internal sealed class OverlayHud : IDisposable
         catch { }
     }
 
-    internal void SetTheme(bool dark, GlassLevel level)
+    internal void SetTheme(bool dark, GlassLevel level, Windows.UI.Color? accent = null)
     {
         this.dark = dark;
         this.level = level;
+        if (accent.HasValue) accentColor = accent.Value;
         if (disposed) return;
 
         backdrop.Apply(dark, level);
@@ -245,9 +247,7 @@ internal sealed class OverlayHud : IDisposable
 
         orb.Update(model, mode, paused, waiting, direct, dark: dark);
 
-        var inColor = ProtocolTheme.InputColor(model, paused, waiting);
-        var outColor = ProtocolTheme.OutputColor(mode, model, paused, waiting);
-        bloomLayer.Background = GlassBackdrop.AmbientBloom(inColor, outColor, dark, paused || waiting);
+        bloomLayer.Background = GlassBackdrop.ThemeAmbientBloom(accentColor, dark, paused || waiting);
 
         PositionBottomCenter();
         ApplyOverlayExStyles();

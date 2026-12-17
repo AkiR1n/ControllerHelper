@@ -91,6 +91,14 @@ sealed class Takeover : IDisposable
     Process? watcher;
     HideChange? lease;
     public bool Active=>lease!=null;
+    public string ActiveDeviceId=>lease?.Device??"";
+    public bool SteamAllowlisted {get;private set;}
+    public static bool HasSteamAllowlisted(){
+        try{
+            using var h=new HideDriver();
+            return !h.Inverse && h.Apps.Any(a=>a.EndsWith(@"\steam.exe",StringComparison.OrdinalIgnoreCase));
+        }catch{return false;}
+    }
     public static string DeviceId(string path){
         var parts=path.Split('#');
         if(parts.Length<4 || !parts[0].EndsWith(@"\hid",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("无效的手柄路径");
@@ -133,7 +141,7 @@ sealed class Takeover : IDisposable
         }
         return false;
     }
-    public void Start(string path){
+    public void Start(string path, bool cycleHandle = false){
         if(Active)return;
         string id=DeviceId(path);
         if(!Reports.IsPhysical(path) || !Reports.FilterAttached(id))throw new IOException("HidHide 未加载，请安装后重新插拔手柄。");
@@ -143,6 +151,7 @@ sealed class Takeover : IDisposable
         using var h=new HideDriver();
         var apps=h.Apps;
         var devices=h.Devices;
+        SteamAllowlisted = !h.Inverse && apps.Any(a=>a.EndsWith(@"\steam.exe",StringComparison.OrdinalIgnoreCase));
         var plan=HideChange.Plan(id,HideDriver.Image(),apps,devices,h.Active,h.Inverse);
         string tmp=Journal+".new";
         using(var file=new FileStream(tmp,FileMode.Create,FileAccess.Write,FileShare.None)){
@@ -156,21 +165,29 @@ sealed class Takeover : IDisposable
             if(plan.Activate)h.Active=true;
             if(!plan.Ready(h))throw new IOException("HidHide 规则校验失败");
             lease=plan;
-            Log.Write("HidHide 接管已验证 "+id);
+            Log.Write("HidHide 接管已验证 "+id+(SteamAllowlisted?"（警告：白名单含 Steam）":""));
         }catch{
             plan.Restore(h);
             File.Delete(Journal);
             throw;
         }
+        if(cycleHandle && VirtualSense.Elevated)
+            Reports.CycleHidDevice(id);
     }
     public bool Valid(){
         if(lease==null || watcher?.HasExited!=false)return false;
         using var h=new HideDriver();
         return lease.Ready(h);
     }
-    public void Release(){
+    public void Release(bool cycleOnRelease = false){
         if(lease==null)return;
-        if(Recover(Environment.ProcessId))lease=null;
+        string devId=lease.Device;
+        if(Recover(Environment.ProcessId)){
+            lease=null;
+            SteamAllowlisted=false;
+            if(cycleOnRelease && VirtualSense.Elevated && !string.IsNullOrEmpty(devId))
+                Reports.CycleHidDevice(devId);
+        }
         else throw new IOException("恢复失败，请关闭 HidHide 配置器后重连");
     }
     public void Dispose(){

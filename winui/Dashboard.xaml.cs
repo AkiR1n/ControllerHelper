@@ -36,14 +36,21 @@ public sealed partial class Dashboard : UserControl
     internal Slider? motor;
     internal bool OutputReady { get; private set; }
 
+    internal double SettingsScrollableHeight
+    {
+        get { Scroll.UpdateLayout(); return Scroll.ScrollableHeight; }
+    }
+
     internal int Tab => Route switch
     {
         CompanionRoute.Mapping or CompanionRoute.KeyboardMapping => 0,
         CompanionRoute.Axes => 1,
         CompanionRoute.Feel => 2,
         CompanionRoute.SettingsDrivers => 4,
+        CompanionRoute.SettingsAppearance => 5,
         CompanionRoute.SettingsAbout => 6,
         CompanionRoute.SettingsGeneral => 7,
+        CompanionRoute.SettingsDebug or CompanionRoute.Log => 8,
         _ => 0
     };
 
@@ -79,7 +86,14 @@ public sealed partial class Dashboard : UserControl
         {
             if (navigating) return;
             int idx = SettingsTabs.Items.IndexOf(SettingsTabs.SelectedItem);
-            var next = idx switch { 1 => CompanionRoute.SettingsDrivers, 2 => CompanionRoute.SettingsAbout, _ => CompanionRoute.SettingsGeneral };
+            var next = idx switch
+            {
+                1 => CompanionRoute.SettingsAppearance,
+                2 => CompanionRoute.SettingsDrivers,
+                3 => CompanionRoute.SettingsDebug,
+                4 => CompanionRoute.SettingsAbout,
+                _ => CompanionRoute.SettingsGeneral
+            };
             if (next != Route) ShowRoute(next);
         };
 
@@ -182,14 +196,17 @@ public sealed partial class Dashboard : UserControl
             return;
         }
 
+        if (route == CompanionRoute.Log) route = CompanionRoute.SettingsDebug;
+
         navigating = true;
         Route = route;
 
         bool isMappingPair = (route is CompanionRoute.Mapping or CompanionRoute.Axes) && Edited.Mode != OutputMode.Keyboard;
         bool isKbdPair = route == CompanionRoute.KeyboardMapping || (route == CompanionRoute.Axes && Edited.Mode == OutputMode.Keyboard);
-        bool isSettings = route is CompanionRoute.SettingsGeneral or CompanionRoute.SettingsDrivers or CompanionRoute.SettingsAbout;
+        bool isSettings = route is CompanionRoute.SettingsGeneral or CompanionRoute.SettingsAppearance
+            or CompanionRoute.SettingsDrivers or CompanionRoute.SettingsDebug or CompanionRoute.SettingsAbout;
         bool isProfiles = route == CompanionRoute.Profiles;
-        bool isLog = route == CompanionRoute.Log;
+        bool isDebug = route == CompanionRoute.SettingsDebug;
 
         SelectorRow.Visibility = isMappingPair || isKbdPair || isSettings ? Visibility.Visible : Visibility.Collapsed;
         MappingTabs.Visibility = isMappingPair ? Visibility.Visible : Visibility.Collapsed;
@@ -201,11 +218,20 @@ public sealed partial class Dashboard : UserControl
         else if (isKbdPair)
             KeyboardTabs.SelectedItem = KeyboardTabs.Items[route == CompanionRoute.Axes ? 1 : 0];
         else if (isSettings)
-            SettingsTabs.SelectedItem = SettingsTabs.Items[route switch { CompanionRoute.SettingsDrivers => 1, CompanionRoute.SettingsAbout => 2, _ => 0 }];
+            SettingsTabs.SelectedItem = SettingsTabs.Items[route switch
+            {
+                CompanionRoute.SettingsAppearance => 1,
+                CompanionRoute.SettingsDrivers => 2,
+                CompanionRoute.SettingsDebug => 3,
+                CompanionRoute.SettingsAbout => 4,
+                _ => 0
+            }];
 
-        Scroll.Visibility = isLog ? Visibility.Collapsed : Visibility.Visible;
-        LogHost.Visibility = isLog ? Visibility.Visible : Visibility.Collapsed;
-        if (!isLog) TearDownEmbeddedLog();
+        Scroll.Visibility = isDebug ? Visibility.Collapsed : Visibility.Visible;
+        LogHost.Visibility = isDebug ? Visibility.Visible : Visibility.Collapsed;
+        Page.Margin = isSettings ? new Thickness(0) : new Thickness(0, 0, 8, 0);
+        Page.Spacing = isSettings ? 5 : 10;
+        if (!isDebug) TearDownEmbeddedLog();
 
         bool showEditorFooter = route is CompanionRoute.Mapping or CompanionRoute.Axes or CompanionRoute.Feel or CompanionRoute.KeyboardMapping;
         CompanionActions.Visibility = isProfiles || showEditorFooter ? Visibility.Visible : Visibility.Collapsed;
@@ -232,8 +258,10 @@ public sealed partial class Dashboard : UserControl
             1 => CompanionRoute.Axes,
             2 => CompanionRoute.Feel,
             4 => CompanionRoute.SettingsDrivers,
-            5 or 6 => CompanionRoute.SettingsAbout,
+            5 => CompanionRoute.SettingsAppearance,
+            6 => CompanionRoute.SettingsAbout,
             7 => CompanionRoute.SettingsGeneral,
+            8 => CompanionRoute.SettingsDebug,
             _ => CompanionRoute.Mapping
         };
         ShowRoute(route);
@@ -247,9 +275,10 @@ public sealed partial class Dashboard : UserControl
             CompanionRoute.Mapping or CompanionRoute.Axes => Edited.Mode == OutputMode.Keyboard ? "键盘映射与扳机" : "按键与摇杆配置",
             CompanionRoute.Feel => "高级手感与反馈",
             CompanionRoute.KeyboardMapping => "键盘映射配置",
-            CompanionRoute.SettingsGeneral or CompanionRoute.SettingsDrivers or CompanionRoute.SettingsAbout => "软件设置",
-            CompanionRoute.Log => "操作日志",
-            _ => "ControllerHelper"
+            CompanionRoute.SettingsGeneral or CompanionRoute.SettingsAppearance
+                or CompanionRoute.SettingsDrivers or CompanionRoute.SettingsDebug
+                or CompanionRoute.SettingsAbout or CompanionRoute.Log => "软件设置",
+            _ => "DualFusion"
         };
 
         RouteSubtitle.Text = Route switch
@@ -257,29 +286,18 @@ public sealed partial class Dashboard : UserControl
             CompanionRoute.Profiles => $"{app.Config.Profiles.Count} 个方案 · {(app.Config.Auto ? "自动切换已开" : "自动切换已关")}",
             CompanionRoute.Mapping or CompanionRoute.Axes or CompanionRoute.Feel or CompanionRoute.KeyboardMapping
                 => $"{Edited.Title} · {ProtocolTheme.OutputFullName(Edited.Mode)}",
-            CompanionRoute.SettingsGeneral => "启动、轮盘与快捷键",
+            CompanionRoute.SettingsGeneral => "启动、轮盘、权限与快捷键",
+            CompanionRoute.SettingsAppearance => "主题、玻璃透度与背景图",
             CompanionRoute.SettingsDrivers => "驱动状态、1000Hz 与隐藏手柄",
-            CompanionRoute.SettingsAbout => $"外观、更新与诊断 · {DebugReport.Version}",
-            CompanionRoute.Log => "仅打开此面板时记录实时输入",
+            CompanionRoute.SettingsDebug or CompanionRoute.Log => "操作日志、实时诊断与调试包",
+            CompanionRoute.SettingsAbout => $"DualFusion · v{DebugReport.Version}",
             _ => ""
         };
     }
 
     void MountEmbeddedLog()
     {
-        if (embeddedLog == null)
-        {
-            embeddedLog = new InputPreview(app.Events)
-            {
-                RequestedTheme = RequestedTheme,
-                IsTabStop = true
-            };
-            LogHost.Children.Clear();
-            LogHost.Children.Add(embeddedLog);
-            var family = app.Look.Font == "" ? FontFamily.XamlAutoFontFamily : new FontFamily(app.Look.Font);
-            var brush = ThemeSurface.Panel(app.Look, ActualTheme == ElementTheme.Dark, app.BackgroundPhoto != null);
-            embeddedLog.ApplyLook(app.Look, ActualTheme == ElementTheme.Dark, app.BackgroundPhoto, family, brush);
-        }
+        BuildDebugPage();
     }
 
     void TearDownEmbeddedLog()
@@ -603,7 +621,7 @@ public sealed partial class Dashboard : UserControl
                     "请先在「软件设置 → 驱动」安装官方 HidHide，关闭其配置器并确认没有开启反向名单。");
                 return;
             }
-            if (!await Confirm("开启全局接管", "允许 ControllerHelper 调整 HidHide 规则，隐藏当前实体手柄并允许本程序访问？已有白名单程序仍可访问。已连接的游戏可能需要重启。"))
+            if (!await Confirm("开启全局接管", "允许 DualFusion 调整 HidHide 规则，隐藏当前实体手柄并允许本程序访问？已有白名单程序仍可访问。"))
                 return;
         }
         app.SetManage(!app.Manage);
@@ -693,12 +711,12 @@ public sealed partial class Dashboard : UserControl
     }
 
     int lastPressedBits;
-    (Color In, Color Out, bool Dark, bool Muted, bool HasPhoto)? lastBloomKey;
+    (Color Accent, bool Dark, bool Muted, bool HasPhoto)? lastBloomKey;
 
     internal void Render(Status s, string warning)
     {
         bool isDark = ActualTheme == ElementTheme.Dark;
-        if (Route == CompanionRoute.Log) embeddedLog?.Drain();
+        if (Route is CompanionRoute.Log or CompanionRoute.SettingsDebug) embeddedLog?.Drain();
         AxisView?.Render(s.Released || app.Paused ? null : s.Raw);
 
         int bits = !app.Paused && !s.Released && s.Raw is Frame rf ? rf.Bits : 0;
@@ -716,14 +734,12 @@ public sealed partial class Dashboard : UserControl
         }
 
         bool waiting = !app.Paused && !s.Released && (s.Raw == null || s.Mode == OutputMode.Direct);
-        var inColor = ProtocolTheme.InputColor(s.Model, app.Paused, waiting);
-        var outColor = ProtocolTheme.OutputColor(s.Released ? OutputMode.Direct : s.Mode, s.Model, app.Paused, waiting);
-        var bloomKey = (inColor, outColor, isDark, app.Paused || waiting, app.BackgroundPhoto != null);
+        var bloomKey = (app.Accent, isDark, app.Paused || waiting, app.BackgroundPhoto != null);
         if (lastBloomKey != bloomKey)
         {
             lastBloomKey = bloomKey;
             BloomLayer.Background = app.BackgroundPhoto == null
-                ? GlassBackdrop.AmbientBloom(inColor, outColor, isDark, app.Paused || waiting)
+                ? GlassBackdrop.ThemeAmbientBloom(app.Accent, isDark, app.Paused || waiting)
                 : null;
         }
 
@@ -732,19 +748,25 @@ public sealed partial class Dashboard : UserControl
             s.Mode == OutputMode.Direct ? "转换未就绪" : s.Note;
         if (managedState != null) managedState.Text = FormatManagedState(s, current);
 
-        if (!app.Paused && !s.Released && s.Raw is Frame f)
+        if (Route is CompanionRoute.SettingsDebug or CompanionRoute.Log)
         {
-            if (Route == CompanionRoute.SettingsDrivers && readings != null)
+            if (readings != null)
             {
-                var o = s.Mapped;
-                readings.Text = $"原始摇杆   {f.LX}, {f.LY}   /   {f.RX}, {f.RY}\n陀螺仪   {f.Pitch}, {f.Yaw}\n映射摇杆   {o.LX}, {o.LY}   /   {o.RX}, {o.RY}\n按键   0x{o.Buttons:X4}      LT / RT   {o.LT} / {o.RT}";
+                if (!app.Paused && !s.Released && s.Raw is Frame f)
+                {
+                    var o = s.Mapped;
+                    readings.Text = $"摇杆 L({f.LX},{f.LY}) R({f.RX},{f.RY}) → ({o.LX},{o.LY}) ({o.RX},{o.RY}) · 键 0x{o.Buttons:X4} · 扳机 {o.LT}/{o.RT}";
+                }
+                else
+                {
+                    readings.Text = s.Released ? "原生直连 · 已停止采集" : "等待手柄输入";
+                }
+            }
+            if (diag != null)
+            {
+                diag.Text = FormatDebugDiag(s);
             }
         }
-        else if (readings != null)
-        {
-            readings.Text = s.Released ? "已停止采集" : "等待输入";
-        }
-        if (diag != null) diag.Text = $"{app.Audio}\n实体手柄    {s.Note}\n当前方案    {s.Name}\n{s.Warning}".Trim();
     }
 
     internal void Dispose() => backdrop.Dispose();

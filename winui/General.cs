@@ -131,35 +131,51 @@ public sealed partial class Dashboard
         return toggle;
     }
     void GeneralPage(){
-        Header(Page,"启动与托盘");
-        LoginToggle=GeneralSwitch("开机自启动",app.StartAtLogin,app.SetLogin);
+        SettingsSection(Page,"启动与浮层");
+        LoginToggle=CreateBoundToggle("开机自启动",app.StartAtLogin,app.SetLogin);
         LoginToggle.IsEnabled=app.LoginAvailable;
-        SilentToggle=GeneralSwitch("启动时静默收至托盘",app.General.Silent,v=>app.SaveGeneral(app.General with {Silent=v}));
-        TrayScrollToggle=GeneralSwitch("托盘图标滚轮切模式",app.General.TrayScroll,v=>app.SaveGeneral(app.General with {TrayScroll=v}));
-        Hint(Page,"托盘左键打开、中键暂停；滚轮预选后 1 秒生效。");
+        SilentToggle=CreateBoundToggle("启动静默至托盘",app.General.Silent,v=>app.SaveGeneral(app.General with {Silent=v}));
+        TrayScrollToggle=CreateBoundToggle("托盘滚轮切模式",app.General.TrayScroll,v=>app.SaveGeneral(app.General with {TrayScroll=v}));
+        HudToggle=CreateBoundToggle("底部切换提示",app.General.HudEnabled,v=>app.SaveGeneral(app.General with {HudEnabled=v}));
 
-        Header(Page,"浮层与轮盘");
-        HudToggle=GeneralSwitch("底部切换提示（HUD）",app.General.HudEnabled,v=>app.SaveGeneral(app.General with {HudEnabled=v}));
+        var toggleGrid=new Grid{ColumnSpacing=18,RowSpacing=6};
+        toggleGrid.ColumnDefinitions.Add(new());
+        toggleGrid.ColumnDefinitions.Add(new());
+        toggleGrid.RowDefinitions.Add(new(){Height=GridLength.Auto});
+        toggleGrid.RowDefinitions.Add(new(){Height=GridLength.Auto});
+        void AddToggleCell(int r,int c,string label,ToggleSwitch sw){
+            var cell=MakeInlineRow(null,label,null,sw);
+            Grid.SetRow(cell,r);Grid.SetColumn(cell,c);
+            toggleGrid.Children.Add(cell);
+        }
+        AddToggleCell(0,0,"开机自启动",LoginToggle);
+        AddToggleCell(0,1,"静默收至托盘",SilentToggle);
+        AddToggleCell(1,0,"托盘滚轮切模式",TrayScrollToggle);
+        AddToggleCell(1,1,"底部切换提示",HudToggle);
+        Page.Children.Add(SettingsCard(toggleGrid,new Thickness(12,7,12,7)));
+
+        SettingsSection(Page,"轮盘与权限");
         var radialChoice=new PageComboBox{
             ItemsSource=RadialTriggers.Labels,
             SelectedIndex=(int)app.General.RadialTrigger,
-            HorizontalAlignment=HorizontalAlignment.Stretch
+            MinWidth=164,
+            HorizontalAlignment=HorizontalAlignment.Right
         };
         Describe(radialChoice,"呼出轮盘组合键");
         var radialSaveBtn=new Button{
             Content="保存",
-            Height=32,
-            Padding=new(12,0,12,0),
+            Height=28,
+            Padding=new(9,0,9,0),
             CornerRadius=new(4),
+            FontSize=12,
             Style=(Style)Application.Current.Resources["AccentButtonStyle"],
             Visibility=Visibility.Collapsed
         };
-        var radialRow=new Grid{ColumnSpacing=6};
-        radialRow.ColumnDefinitions.Add(new());
-        radialRow.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
-        radialRow.Children.Add(radialChoice);
-        Grid.SetColumn(radialSaveBtn,1);
-        radialRow.Children.Add(radialSaveBtn);
+        var radialTrailing=new StackPanel{
+            Orientation=Orientation.Horizontal,
+            Spacing=6,
+            Children={radialChoice,radialSaveBtn}
+        };
         radialChoice.SelectionChanged+=(_,_)=>{
             if(radialChoice.SelectedIndex<0 || syncing)return;
             bool dirty=(RadialTrigger)radialChoice.SelectedIndex!=app.General.RadialTrigger;
@@ -170,14 +186,26 @@ public sealed partial class Dashboard
             app.SaveGeneral(app.General with{RadialTrigger=(RadialTrigger)radialChoice.SelectedIndex});
             radialSaveBtn.Visibility=Visibility.Collapsed;
         };
-        Row(Page,"呼出轮盘",116,radialRow);
-        Hint(Page,"左摇杆调音量 · 右摇杆选模式 · △ 暂停 · □ 隐藏 · × 存方案 · R1 改键 · ○ 退出");
+        var radialRow=MakeInlineRow("\uE762","呼出轮盘",null,radialTrailing);
+        var permRow=BuildPermissionInlineRow();
+        Page.Children.Add(SettingsGroupCard(radialRow,permRow));
 
-        Header(Page,"全局快捷键");
+        SettingsSection(Page,"全局快捷键");
+        var shortcutGrid=new Grid{ColumnSpacing=12,RowSpacing=6};
+        shortcutGrid.ColumnDefinitions.Add(new());
+        shortcutGrid.ColumnDefinitions.Add(new());
+        for(int r=0;r<3;r++)shortcutGrid.RowDefinitions.Add(new(){Height=GridLength.Auto});
         for(int i=0;i<Shortcut.Count;i++){
             int slot=i;
-            var button=BindingButtons[i]=new Button{MinWidth=164,Height=32,Padding=new(8,0,8,0),
-                HorizontalAlignment=HorizontalAlignment.Right,VerticalContentAlignment=VerticalAlignment.Center};
+            var button=BindingButtons[i]=new Button{
+                Height=32,
+                MinWidth=92,
+                Padding=new(7,0,7,0),
+                CornerRadius=new(4),
+                FontSize=11.5,
+                HorizontalAlignment=HorizontalAlignment.Right,
+                VerticalContentAlignment=VerticalAlignment.Center
+            };
             void Refresh(){
                 var key=app.General.Bindings[slot];
                 string name=key.ToString()+(key!=default && !app.Bound(slot)?"（占用）":"");
@@ -189,9 +217,23 @@ public sealed partial class Dashboard
                 await EditShortcut(slot);
                 Refresh();
             });
-            Row(Page,Shortcut.Labels[i],116,button);
+            var cell=new Grid{ColumnSpacing=6};
+            cell.ColumnDefinitions.Add(new());
+            cell.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+            cell.Children.Add(new TextBlock{
+                Text=Shortcut.Labels[i],
+                FontSize=12,
+                VerticalAlignment=VerticalAlignment.Center,
+                TextTrimming=TextTrimming.CharacterEllipsis
+            });
+            Grid.SetColumn(button,1);
+            cell.Children.Add(button);
+            Grid.SetRow(cell,i/2);
+            Grid.SetColumn(cell,i%2);
+            if(i==Shortcut.Count-1 && Shortcut.Count%2==1)Grid.SetColumnSpan(cell,2);
+            shortcutGrid.Children.Add(cell);
         }
-        PermissionPage();
+        Page.Children.Add(SettingsCard(shortcutGrid,new Thickness(12,8,12,8)));
     }
     internal ContentDialog ShortcutDialog(int slot)=>
         HotkeyBox.CreateShortcutDialog(XamlRoot,RequestedTheme,Shortcut.Labels[slot],app.General.Bindings[slot],key=>app.ChangeShortcut(slot,key));

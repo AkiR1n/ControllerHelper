@@ -23,8 +23,8 @@
   <ItemGroup>
     <Reference Include="HIDMaestro.Core" HintPath="../vendor/HIDMaestro/HIDMaestro.Core.dll" Private="true"/>
     <Compile Include="../src/AudioGuard.cs;../src/Overclock.cs;../src/KeyboardOutput.cs;../src/VirtualOutputs.cs;../src/Devices.cs;../src/GameBarInput.cs;../src/RadialSession.cs;../src/CommitModel.cs;../src/Engine.cs;../src/HidHide.cs;../src/Profiles.cs;../src/Mapping.cs;../src/Tests.cs" LinkBase="Core" />
-    <Content Include="../src/controller.png" Link="controller.png" CopyToOutputDirectory="PreserveNewest"/>
-    <Content Include="../src/controller.ico" Link="controller.ico" CopyToOutputDirectory="PreserveNewest"/>
+    <Content Include="../src/controller.png" Link="controller.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+    <Content Include="../src/controller.ico" Link="controller.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
     <Content Include="../vendor/hidusbf/hidusbf.sys" Link="drivers/hidusbf.sys" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
     <Content Include="../vendor/hidusbf/NOTICE.txt" Link="drivers/NOTICE-hidusbf.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
     <Content Include="../src/tray/circles/*.ico" Link="tray/%(Filename)%(Extension)"
@@ -43,7 +43,7 @@
   <!-- The unpackaged .NET publish pipeline omits the XAML compiler outputs. -->
   <Target Name="PublishWinUIResources" AfterTargets="Publish">
     <ItemGroup>
-      <WinUIResource Include="$(TargetDir)$(AssemblyName).pri;$(TargetDir)App.xbf;$(TargetDir)Dashboard.xbf;$(TargetDir)OperationLog.xbf;$(TargetDir)InputPreview.xbf"/>
+      <WinUIResource Include="$(TargetDir)$(AssemblyName).pri;$(TargetDir)App.xbf;$(TargetDir)Dashboard.xbf;$(TargetDir)OperationLog.xbf;$(TargetDir)InputPreview.xbf;$(TargetDir)controller.png;$(TargetDir)controller.ico"/>
     </ItemGroup>
     <Copy SourceFiles="@(WinUIResource)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true"/>
   </Target>

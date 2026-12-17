@@ -20,7 +20,9 @@ internal enum CompanionRoute
     Feel,
     KeyboardMapping,
     SettingsGeneral,
+    SettingsAppearance,
     SettingsDrivers,
+    SettingsDebug,
     SettingsAbout,
     Log
 }
@@ -36,8 +38,8 @@ internal sealed class TrayCoordinator : IDisposable
     internal const int PrimaryBaseHeightDip = 496;
     internal const int PrimaryMinHeightDip = 320;
     internal const int PrimaryMaxHeightDip = 580;
-    internal const int CompanionWidthDip = 448;
-    internal const int CompanionHeightDip = 552;
+    internal const int CompanionWidthDip = 476;
+    internal const int CompanionHeightDip = 556;
     const int PairGapDip = 8;
     const int EdgeMarginDip = 12;
 

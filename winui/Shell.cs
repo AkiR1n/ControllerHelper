@@ -119,7 +119,7 @@ internal sealed class Shell : IDisposable
         if(!SetWindowSubclass(hwnd,hook,1,0))throw new InvalidOperationException("托盘窗口初始化失败");
         int pixels=(int)Math.Round(16*GetDpiForWindow(hwnd)/96d);
         data=new(){size=Marshal.SizeOf<Notice>(),hwnd=hwnd,id=1,flags=7,message=0x8041,
-            icon=LoadImage(0,Icon,1,pixels,pixels,0x10),tip="ControllerHelper",info="",title=""};
+            icon=LoadImage(0,Icon,1,pixels,pixels,0x10),tip="DualFusion",info="",title=""};
         HasTray=Shell_NotifyIcon(0,ref data);
     }
 
@@ -197,7 +197,7 @@ internal sealed class Shell : IDisposable
     public void Notify(string text){
         if(!HasTray || App.Testing)return;
         var notice=data;
-        notice.flags=0x10;notice.title="ControllerHelper · 更新";notice.info=text;notice.infoFlags=1;
+        notice.flags=0x10;notice.title="DualFusion · 更新";notice.info=text;notice.infoFlags=1;
         Shell_NotifyIcon(1,ref notice);
     }
     string? trayState;

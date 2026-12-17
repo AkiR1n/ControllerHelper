@@ -68,63 +68,76 @@ internal static class Components
 
 public sealed partial class Dashboard
 {
-    TextBlock[]? componentRows;
+    TextBlock?[]? componentRows;
     string[]? lastComponents;
     bool querying,componentPending;
-    internal string ComponentStatus=>string.Join(" | ",componentRows?.Select((r,i)=>Components.Names[i].Name+" "+r.Text)??[]);
-    void ApplyComponents(TextBlock[] rows,string[] result){
+    internal string ComponentStatus=>string.Join(" | ",componentRows?.Select((r,i)=>r==null?null:Components.Names[i].Name+" "+r.Text).Where(s=>s!=null)??[]);
+    void ApplyComponents(TextBlock?[] rows,string[] result){
         bool isDark=ActualTheme==ElementTheme.Dark;
         for(int i=0;i<result.Length && i<rows.Length;i++){
             var row=rows[i];
+            if(row==null)continue;
             row.Text=result[i];
-            if(result[i]=="运行中" || result[i].StartsWith("已启用 · 1000Hz") || result[i].StartsWith("运行中 · NoPatch"))
-                row.Foreground=new SolidColorBrush(isDark?ProtocolTheme.XInputHi:ProtocolTheme.XInputDarkText);
-            else if(result[i].Contains("未") || result[i].Contains("无法") || result[i]=="缺失" || result[i].Contains("非 NoPatch"))
-                row.Foreground=new SolidColorBrush(isDark?ProtocolTheme.KeyboardHi:ProtocolTheme.KeyboardDarkText);
-            else
-                row.ClearValue(TextBlock.ForegroundProperty);
+            if(i<4){
+                if(result[i]=="运行中" || result[i].StartsWith("已启用 · 1000Hz") || result[i].StartsWith("运行中 · NoPatch"))
+                    row.Foreground=new SolidColorBrush(isDark?ProtocolTheme.XInput:ProtocolTheme.XInputDarkText);
+                else if(result[i].Contains("未") || result[i].Contains("无法") || result[i]=="缺失" || result[i].Contains("非 NoPatch"))
+                    row.Foreground=new SolidColorBrush(isDark?ProtocolTheme.Keyboard:ProtocolTheme.KeyboardDarkText);
+                else
+                    row.ClearValue(TextBlock.ForegroundProperty);
+            }
         }
     }
-    void ComponentPanel(){
-        var title=new Grid();
-        Header(title,"驱动状态");
-        var refresh=new Button{Content="刷新",Height=28,Padding=new(10,0,10,0),FontSize=12,HorizontalAlignment=HorizontalAlignment.Right};
+    void CoreDriversSection(){
+        var refresh=new Button{
+            Height=24,Padding=new(8,0,8,0),CornerRadius=new(4),FontSize=11.5,
+            Style=(Style)Application.Current.Resources["SubtleButtonStyle"],
+            Content=new StackPanel{Orientation=Orientation.Horizontal,Spacing=5,Children={
+                new FontIcon{Glyph="\uE72C",FontSize=11,VerticalAlignment=VerticalAlignment.Center},
+                new TextBlock{Text="刷新",VerticalAlignment=VerticalAlignment.Center}}}
+        };
         refresh.Click+=(_,_)=>RefreshComponents(true);
-        title.Children.Add(refresh);Page.Children.Add(title);
-        var panel=new Grid{RowSpacing=6,ColumnSpacing=8};
-        panel.ColumnDefinitions.Add(new(){Width=new(96)});
+        SettingsSection(Page,"驱动状态",refresh);
+
+        var panel=new Grid{RowSpacing=7,ColumnSpacing=8};
+        panel.ColumnDefinitions.Add(new(){Width=new(94)});
         panel.ColumnDefinitions.Add(new());
         panel.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
-        componentRows=new TextBlock[Components.Names.Length];
-        // Show the 4 core drivers prominently; keep the 6 runtime library versions tucked cleanly inside an Expander.
+        componentRows=new TextBlock?[Components.Names.Length];
         for(int i=0;i<4;i++){
             panel.RowDefinitions.Add(new(){Height=GridLength.Auto});
             var item=Components.Names[i];
             void Cell(TextBlock t,int col){Grid.SetRow(t,i);Grid.SetColumn(t,col);panel.Children.Add(t);}
-            Cell(new(){Text=item.Name,FontSize=13},0);
-            Cell(new(){Text=item.Feature,FontSize=12,Opacity=.68,TextTrimming=TextTrimming.CharacterEllipsis},1);
-            Cell(componentRows[i]=new(){Text="检测中…",FontSize=12.5,HorizontalAlignment=HorizontalAlignment.Right},2);
+            Cell(new(){Text=item.Name,FontSize=12.5,FontWeight=Microsoft.UI.Text.FontWeights.Medium},0);
+            Cell(new(){Text=item.Feature,FontSize=12,Opacity=.66,TextTrimming=TextTrimming.CharacterEllipsis},1);
+            Cell(componentRows[i]=new(){Text="检测中…",FontSize=12,HorizontalAlignment=HorizontalAlignment.Right},2);
         }
-        Page.Children.Add(panel);
-        var libPanel=new Grid{RowSpacing=5,ColumnSpacing=8};
-        libPanel.ColumnDefinitions.Add(new(){Width=new(124)});
-        libPanel.ColumnDefinitions.Add(new());
-        libPanel.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
-        for(int i=4;i<componentRows.Length;i++){
-            int r=i-4;
-            libPanel.RowDefinitions.Add(new(){Height=GridLength.Auto});
-            var item=Components.Names[i];
-            void Cell(TextBlock t,int col){Grid.SetRow(t,r);Grid.SetColumn(t,col);libPanel.Children.Add(t);}
-            Cell(new(){Text=item.Name,FontSize=12},0);
-            Cell(new(){Text=item.Feature,FontSize=11.5,Opacity=.66,TextTrimming=TextTrimming.CharacterEllipsis},1);
-            Cell(componentRows[i]=new(){Text="—",FontSize=12,HorizontalAlignment=HorizontalAlignment.Right},2);
+        Page.Children.Add(SettingsCard(panel,new Thickness(12,9,12,9)));
+        if(lastComponents!=null)ApplyComponents(componentRows,lastComponents);
+        RefreshComponents();
+    }
+    void RuntimeLibrariesSection(){
+        SettingsSection(Page,"运行库");
+        var libGrid=new Grid{RowSpacing=5,ColumnSpacing=14};
+        libGrid.ColumnDefinitions.Add(new());
+        libGrid.ColumnDefinitions.Add(new());
+        componentRows=new TextBlock?[Components.Names.Length];
+        for(int idx=4;idx<Components.Names.Length;idx++){
+            int k=idx-4;
+            int r=k/2, c=k%2;
+            if(c==0)libGrid.RowDefinitions.Add(new(){Height=GridLength.Auto});
+            var item=Components.Names[idx];
+            var cell=new Grid{ColumnSpacing=6};
+            cell.ColumnDefinitions.Add(new());
+            cell.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+            cell.Children.Add(new TextBlock{Text=item.Name,FontSize=11.5,Opacity=.74,TextTrimming=TextTrimming.CharacterEllipsis});
+            var val=componentRows[idx]=new TextBlock{Text="—",FontSize=11.5,Opacity=.9,HorizontalAlignment=HorizontalAlignment.Right,TextTrimming=TextTrimming.CharacterEllipsis};
+            Grid.SetColumn(val,1);
+            cell.Children.Add(val);
+            Grid.SetRow(cell,r);Grid.SetColumn(cell,c);
+            libGrid.Children.Add(cell);
         }
-        Page.Children.Add(new Expander{
-            Header="运行库版本",
-            HorizontalAlignment=HorizontalAlignment.Stretch,
-            HorizontalContentAlignment=HorizontalAlignment.Stretch,
-            Content=libPanel
-        });
+        Page.Children.Add(SettingsCard(libGrid,new Thickness(12,8,12,8)));
         if(lastComponents!=null)ApplyComponents(componentRows,lastComponents);
         RefreshComponents();
     }

@@ -132,13 +132,13 @@ internal sealed class QuickFlyout : UserControl
     readonly Microsoft.UI.Dispatching.DispatcherQueueTimer savedFadeTimer;
     readonly Button radialBtn;
     readonly Button reconnectBtn;
-    readonly Button logBtn;
     internal readonly Button SettingsBtn;
     readonly Button quitBtn;
 
     bool syncing;
     bool dark = true;
     GlassLevel glassLevel = GlassLevel.High;
+    Color accentColor = ProtocolTheme.DS5Light;
     OutputMode lastVirtualMode = OutputMode.XInput;
     long lastRumbleShakeTick;
     long nextAudioCheckTick;
@@ -823,9 +823,8 @@ internal sealed class QuickFlyout : UserControl
             app.RefreshInfo();
             ShowSaveFeedback(saving: false, error: false, customText: "已重新扫描");
         });
-        logBtn = FooterGlyph("\uE81C", "操作日志", () => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.Log); });
-        SettingsBtn = FooterGlyph("\uE713", "软件设置（通用 / 驱动 / 1000Hz / 外观）", () => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.SettingsGeneral); });
-        quitBtn = FooterGlyph("\uE7E8", "退出 ControllerHelper", () => app.Quit());
+        SettingsBtn = FooterGlyph("\uE713", "软件设置", () => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.SettingsGeneral); });
+        quitBtn = FooterGlyph("\uE7E8", "退出 DualFusion", () => app.Quit());
 
         footer = new Grid { Height = 32, Margin = new Thickness(0, 2, 0, 0) };
         footer.Children.Add(savedBadge);
@@ -835,7 +834,7 @@ internal sealed class QuickFlyout : UserControl
             Spacing = 2,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { radialBtn, reconnectBtn, logBtn, SettingsBtn, quitBtn }
+            Children = { radialBtn, reconnectBtn, SettingsBtn, quitBtn }
         });
 
         // Fixed top hero section keeps the DualCircleOrb at an invariant Y-offset across all modes
@@ -925,7 +924,7 @@ internal sealed class QuickFlyout : UserControl
             }
         };
 
-        ApplyLook(dark, glassLevel);
+        ApplyLook(dark, glassLevel, app.Accent);
     }
 
     internal void ShowSaveFeedback(bool saving, bool error = false, string? customText = null)
@@ -1395,7 +1394,7 @@ internal sealed class QuickFlyout : UserControl
                 return;
             }
             if (!await app.ConfirmAsync(XamlRoot, RequestedTheme, "开启实体手柄隐藏",
-                "允许 ControllerHelper 在虚拟输出时通过 HidHide 自动隐藏实体手柄，避免游戏双输入？"))
+                "允许 DualFusion 在虚拟输出时通过 HidHide 自动隐藏实体手柄，避免游戏双输入？"))
                 return;
         }
         app.SetManage(!app.Manage);
@@ -1481,6 +1480,7 @@ internal sealed class QuickFlyout : UserControl
         try
         {
             lastOc = await Task.Run(Overclock.Inspect);
+            lastTelemetryKey = default;
             Render(app.CurrentStatusSnapshot, app.CurrentWarningText);
         }
         catch { }
@@ -1628,10 +1628,9 @@ internal sealed class QuickFlyout : UserControl
 
     internal void HighlightActiveRoute(CompanionRoute route)
     {
-        void StyleTrigger(Button btn, bool active) =>
-            btn.Style = (Style)Application.Current.Resources[active ? "AccentButtonStyle" : "SubtleButtonStyle"];
-        StyleTrigger(logBtn, route == CompanionRoute.Log);
-        StyleTrigger(SettingsBtn, route is CompanionRoute.SettingsGeneral or CompanionRoute.SettingsDrivers or CompanionRoute.SettingsAbout);
+        bool isSettings = route is CompanionRoute.SettingsGeneral or CompanionRoute.SettingsAppearance
+            or CompanionRoute.SettingsDrivers or CompanionRoute.SettingsDebug or CompanionRoute.SettingsAbout or CompanionRoute.Log;
+        SettingsBtn.Style = (Style)Application.Current.Resources[isSettings ? "AccentButtonStyle" : "SubtleButtonStyle"];
     }
 
     void UpdateWindowTargetSize()
@@ -1645,12 +1644,24 @@ internal sealed class QuickFlyout : UserControl
         app.Coordinator.SetPrimarySize(TrayCoordinator.PrimaryWidthDip, baseH);
     }
 
-    internal void ApplyLook(bool isDark, GlassLevel level)
+    internal void ApplyAccent(Color accent, bool isDark)
+    {
+        if (accentColor == accent && dark == isDark) return;
+        accentColor = accent;
+        dark = isDark;
+        Dashboard.ApplyAccentResources(Resources, accentColor, dark);
+        lastVisualKey = default;
+        lastTelemetryKey = default;
+    }
+
+    internal void ApplyLook(bool isDark, GlassLevel level, Color? accent = null)
     {
         dark = isDark;
         glassLevel = level;
+        if (accent.HasValue) accentColor = accent.Value;
 
         RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light;
+        Dashboard.ApplyAccentResources(Resources, accentColor, dark);
         backdrop.Apply(dark, level);
 
         double scale = XamlRoot?.RasterizationScale ?? 1.0;
@@ -1667,6 +1678,7 @@ internal sealed class QuickFlyout : UserControl
         footerDivider.Background = div;
 
         lastVisualKey = default;
+        lastTelemetryKey = default;
         ApplyAudioHealth();
         ApplyMicButtons();
     }
@@ -1721,11 +1733,15 @@ internal sealed class QuickFlyout : UserControl
         keyboardSection.Visibility = mode == OutputMode.Keyboard ? Visibility.Visible : Visibility.Collapsed;
 
         ApplyMicButtons();
+        lastTelemetryKey = default;
+        lastStatusKey = default;
         syncing = false;
         UpdateWindowTargetSize();
     }
 
-    (string Model, OutputMode OrbMode, OutputMode Committed, bool Paused, bool Waiting, bool Direct, bool Dark, GlassLevel Glass)? lastVisualKey;
+    (string Model, OutputMode OrbMode, OutputMode Committed, bool Paused, bool Waiting, bool Direct, bool Dark, GlassLevel Glass, Color Accent)? lastVisualKey;
+    (string Rate, bool CanOc, bool OcOn, bool OcBusy, bool Paused, bool Connected, bool ShowHid, bool Managed, bool ManageOn, string Model, OutputMode OrbMode, bool Dark, int Bat, bool Chg, Color Accent)? lastTelemetryKey;
+    (bool Previewing, bool EditingOther, string ActiveTitle, string EditedTitle, string Message, bool Problem, bool BtNoUsb, bool CanRumble)? lastStatusKey;
 
     internal void Render(Status s, string warning)
     {
@@ -1747,13 +1763,11 @@ internal sealed class QuickFlyout : UserControl
         var modes = ProtocolTheme.ModesFor(model, orbMode);
         if (!ReferenceEquals(modes, activeModes)) RebuildProtocolRail(modes);
 
-        var visualKey = (model, orbMode, committed, paused, waiting, isDirectOrb, dark, glassLevel);
+        var visualKey = (model, orbMode, committed, paused, waiting, isDirectOrb, dark, glassLevel, accentColor);
         if (lastVisualKey != visualKey)
         {
             lastVisualKey = visualKey;
-            var inColor = ProtocolTheme.InputColor(model, paused, waiting);
-            var outColor = ProtocolTheme.OutputColor(orbMode, model, paused, waiting);
-            bloomLayer.Background = GlassBackdrop.AmbientBloom(inColor, outColor, dark, paused || waiting);
+            bloomLayer.Background = GlassBackdrop.ThemeAmbientBloom(accentColor, dark, paused || waiting);
             profileSwatch.Update(committed, model, dark);
 
             for (int i = 0; i < activeModes.Length; i++)
@@ -1761,8 +1775,8 @@ internal sealed class QuickFlyout : UserControl
                 var m = activeModes[i];
                 bool selected = !paused && orbMode == m;
                 var c = m == OutputMode.Direct
-                    ? ProtocolTheme.InputColor(model, false, false)
-                    : ProtocolTheme.OutputColor(m, model, false, false);
+                    ? ProtocolTheme.InputColor(model, false, false, dark)
+                    : ProtocolTheme.OutputColor(m, model, false, false, dark);
                 railSwatches[i].Update(m, model, dark);
                 railRings[i].BorderBrush = selected
                     ? new SolidColorBrush(ProtocolTheme.WithAlpha(c, 228))
@@ -1776,7 +1790,7 @@ internal sealed class QuickFlyout : UserControl
             }
         }
 
-        // ---- Unified Frameless USB Hz + 1000Hz Overclock Telemetry ----
+        // ---- Unified Frameless USB Hz + 1000Hz Overclock Telemetry (dirty-gated to avoid 40ms UI churn) ----
         bool isBt = s.Raw is Frame rf ? rf.BT : s.ProbedBluetooth;
         bool isEdge = ProtocolTheme.IsEdge(model);
         string linkLabel = isBt ? "蓝牙" : "USB";
@@ -1799,119 +1813,94 @@ internal sealed class QuickFlyout : UserControl
         else
             rateText = $"{linkLabel} · 连接中";
 
-        hwText.Text = rateText;
-        string batTip = bat >= 0 ? $" · 电量 {bat}%{(chg ? "（充电中）" : "")}" : "";
-
-        // Standard DualSense over USB: fuse 1000Hz overclock toggle directly into the USB Hz readout!
         bool canInlineOc = !paused && connected && !isBt && !isEdge;
-        if (canInlineOc)
-        {
-            bool ocOn = lastOc?.FilterEnabled == true || s.Rate >= 700;
-            hwRateBtn.IsHitTestVisible = true;
-            hwRateBtn.IsEnabled = !ocToggleBusy;
-            hwDot.Visibility = ocOn ? Visibility.Collapsed : Visibility.Visible;
-            hwDot.Background = new SolidColorBrush(ProtocolTheme.InputColor(model, false, false));
-            hwOcActiveIcon.Visibility = ocOn ? Visibility.Visible : Visibility.Collapsed;
-            hwOcHintIcon.Visibility = ocOn ? Visibility.Collapsed : Visibility.Visible;
+        bool ocOn = canInlineOc && (lastOc?.FilterEnabled == true || s.Rate >= 700);
+        bool showHidHide = !paused && connected && committed is not (OutputMode.Direct or OutputMode.Keyboard);
 
-            var accentBrush = new SolidColorBrush(ocOn
-                ? (dark ? ProtocolTheme.XInputHi : ProtocolTheme.XInputDarkText)
-                : (dark ? ProtocolTheme.DS5Hi : ProtocolTheme.DS5DarkText));
-            hwOcActiveIcon.Foreground = accentBrush;
-            hwOcHintIcon.Foreground = accentBrush;
-            if (ocOn)
+        var teleKey = (rateText, canInlineOc, ocOn, ocToggleBusy, paused, connected, showHidHide, s.Managed, app.Manage, model, orbMode, dark, bat, chg, accentColor);
+        if (lastTelemetryKey != teleKey)
+        {
+            lastTelemetryKey = teleKey;
+            hwText.Text = rateText;
+            string batTip = bat >= 0 ? $" · 电量 {bat}%{(chg ? "（充电中）" : "")}" : "";
+
+            if (canInlineOc)
             {
-                hwText.Foreground = accentBrush;
-                hwText.Opacity = 0.94;
-                hwText.FontWeight = FontWeights.SemiBold;
+                hwRateBtn.IsHitTestVisible = true;
+                hwRateBtn.IsEnabled = !ocToggleBusy;
+                hwDot.Visibility = ocOn ? Visibility.Collapsed : Visibility.Visible;
+                hwDot.Background = new SolidColorBrush(ProtocolTheme.InputColor(model, false, false, dark));
+                hwOcActiveIcon.Visibility = ocOn ? Visibility.Visible : Visibility.Collapsed;
+                hwOcHintIcon.Visibility = ocOn ? Visibility.Collapsed : Visibility.Visible;
+
+                var ocBrush = new SolidColorBrush(ocOn
+                    ? (dark ? ProtocolTheme.XInput : ProtocolTheme.XInputDarkText)
+                    : accentColor);
+                hwOcActiveIcon.Foreground = ocBrush;
+                hwOcHintIcon.Foreground = ocBrush;
+                if (ocOn)
+                {
+                    hwText.Foreground = ocBrush;
+                    hwText.Opacity = 0.94;
+                    hwText.FontWeight = FontWeights.SemiBold;
+                }
+                else
+                {
+                    hwText.ClearValue(TextBlock.ForegroundProperty);
+                    hwText.Opacity = 0.84;
+                    hwText.FontWeight = FontWeights.Normal;
+                }
+
+                string ocTip = ocOn
+                    ? $"已开启 USB 1000Hz 超频 · 点击恢复默认 250Hz{batTip}"
+                    : $"当前 {rateText} · 点击开启 1000Hz 超频（免关内存完整性）{batTip}";
+                ToolTipService.SetToolTip(hwRateBtn, ocTip);
+                ToolTipService.SetToolTip(hwContainer, null);
             }
             else
             {
+                hwRateBtn.IsHitTestVisible = false;
+                hwRateBtn.IsEnabled = true;
+                hwDot.Visibility = Visibility.Visible;
+                hwDot.Background = new SolidColorBrush(paused || !connected
+                    ? ProtocolTheme.MutedGray
+                    : ProtocolTheme.InputColor(model, false, false, dark));
+                hwOcActiveIcon.Visibility = Visibility.Collapsed;
+                hwOcHintIcon.Visibility = Visibility.Collapsed;
                 hwText.ClearValue(TextBlock.ForegroundProperty);
-                hwText.Opacity = 0.84;
+                hwText.Opacity = 0.78;
                 hwText.FontWeight = FontWeights.Normal;
+                ToolTipService.SetToolTip(hwRateBtn, null);
+                ToolTipService.SetToolTip(hwContainer, connected
+                    ? (isEdge && !isBt ? $"{model} · 原生 {rateText}{batTip}" : $"{model} · {rateText}{batTip}")
+                    : null);
             }
 
-            string ocTip = ocOn
-                ? $"已开启 USB 1000Hz 超频 · 点击恢复默认 250Hz{batTip}"
-                : $"当前 {rateText} · 点击开启 1000Hz 超频（免关内存完整性）{batTip}";
-            ToolTipService.SetToolTip(hwRateBtn, ocTip);
-            ToolTipService.SetToolTip(hwContainer, null);
-
-            if (!App.Testing && Environment.TickCount64 >= nextOcCheckTick)
+            shieldPill.Visibility = showHidHide ? Visibility.Visible : Visibility.Collapsed;
+            telemetryShieldCol.Width = showHidHide ? GridLength.Auto : new GridLength(0);
+            telemetryRow.ColumnSpacing = showHidHide ? 8 : 0;
+            hwContainer.HorizontalAlignment = showHidHide ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+            hwRateBtn.HorizontalAlignment = showHidHide ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+            if (showHidHide)
             {
-                nextOcCheckTick = Environment.TickCount64 + 12000;
-                RefreshOverclockHealthAsync();
+                shieldText.Text = s.Managed ? "已隐藏实体手柄" : app.Manage ? "正在隐藏…" : "未隐藏";
+                shieldPill.Style = (Style)Application.Current.Resources[s.Managed ? "AccentButtonStyle" : "SubtleButtonStyle"];
             }
-        }
-        else
-        {
-            hwRateBtn.IsHitTestVisible = false;
-            hwRateBtn.IsEnabled = true;
-            hwDot.Visibility = Visibility.Visible;
-            hwDot.Background = new SolidColorBrush(paused || !connected
-                ? ProtocolTheme.MutedGray
-                : ProtocolTheme.InputColor(model, false, false));
-            hwOcActiveIcon.Visibility = Visibility.Collapsed;
-            hwOcHintIcon.Visibility = Visibility.Collapsed;
-            hwText.ClearValue(TextBlock.ForegroundProperty);
-            hwText.Opacity = 0.78;
-            hwText.FontWeight = FontWeights.Normal;
-            ToolTipService.SetToolTip(hwRateBtn, null);
-            ToolTipService.SetToolTip(hwContainer, connected
-                ? (isEdge && !isBt ? $"{model} · 原生 {rateText}{batTip}" : $"{model} · {rateText}{batTip}")
-                : null);
+
+            readoutIn.Text = !connected ? "等待手柄" : model;
+            readoutOut.Text = paused ? "已暂停" : ProtocolTheme.OutputFullName(orbMode);
+            readoutOut.Foreground = new SolidColorBrush(ProtocolTheme.OutputTextColor(orbMode, model, paused, waiting, dark));
         }
 
-        // ---- HidHide Visibility: STRICTLY hidden in Direct / Keyboard / Paused / Waiting ----
-        bool showHidHide = !paused && connected && committed is not (OutputMode.Direct or OutputMode.Keyboard);
-        shieldPill.Visibility = showHidHide ? Visibility.Visible : Visibility.Collapsed;
-        telemetryShieldCol.Width = showHidHide ? GridLength.Auto : new GridLength(0);
-        telemetryRow.ColumnSpacing = showHidHide ? 8 : 0;
-        hwContainer.HorizontalAlignment = showHidHide ? HorizontalAlignment.Left : HorizontalAlignment.Center;
-        hwRateBtn.HorizontalAlignment = showHidHide ? HorizontalAlignment.Left : HorizontalAlignment.Center;
-        if (showHidHide)
+        if (canInlineOc && !App.Testing && Environment.TickCount64 >= nextOcCheckTick)
         {
-            shieldText.Text = s.Managed ? "已隐藏实体手柄" : app.Manage ? "正在隐藏…" : "未隐藏";
-            shieldPill.Style = (Style)Application.Current.Resources[s.Managed ? "AccentButtonStyle" : "SubtleButtonStyle"];
+            nextOcCheckTick = Environment.TickCount64 + 12000;
+            RefreshOverclockHealthAsync();
         }
-
-        // ---- Mode Readout (Smoothly shows pending candidate mode during directional fill!) ----
-        readoutIn.Text = !connected ? "等待手柄" : model;
-        readoutOut.Text = paused ? "已暂停" : ProtocolTheme.OutputFullName(orbMode);
-        readoutOut.Foreground = new SolidColorBrush(ProtocolTheme.OutputTextColor(orbMode, model, paused, waiting, dark));
 
         bool editingOther = app.active != null && Edited != app.active;
-        if (app.PreviewingProfile)
-        {
-            previewStatusText.Text = $"正在试玩「{Edited.Title}」";
-            inlinePreviewBtn.Content = "停止";
-            inlinePreviewBtn.Visibility = Visibility.Visible;
-            previewStatusLine.Visibility = Visibility.Visible;
-        }
-        else if (editingOther)
-        {
-            previewStatusText.Text = $"编辑中 · 当前生效：{app.active!.Title}";
-            inlinePreviewBtn.Content = "试玩";
-            inlinePreviewBtn.Visibility = Visibility.Visible;
-            previewStatusLine.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            inlinePreviewBtn.Visibility = Visibility.Collapsed;
-            previewStatusLine.Visibility = Visibility.Collapsed;
-        }
-
-        // ---- Direct USB vs Bluetooth Collapse ----
         bool btNoUsbAudio = connected && isBt && lastAudio.RenderState == EndpointState.Missing && lastAudio.CaptureState == EndpointState.Missing;
-        directUsbPanel.Visibility = btNoUsbAudio ? Visibility.Collapsed : Visibility.Visible;
-        directBtOnlyText.Visibility = btNoUsbAudio ? Visibility.Visible : Visibility.Collapsed;
-
-        // Virtual rumble test enabled only when live virtual output is active
         bool canRumble = !paused && !s.Released && s.Virtual && s.Raw != null && Edited.Rumble > 0;
-        rumbleTestBtn.IsEnabled = canRumble;
-
-        // Actionable Warning / DS5 Prerequisite Notice
         bool waitingRaw = s.Raw == null && !s.Released && !app.Paused;
         bool needDs5Admin = committed is OutputMode.DS5 or OutputMode.DSE && !VirtualSense.Elevated;
         bool problem = warning != "" || needDs5Admin || (waitingRaw && s.Note is not ("等待 DualSense 接入" or "正在扫描 USB 与蓝牙…"));
@@ -1919,10 +1908,41 @@ internal sealed class QuickFlyout : UserControl
             : needDs5Admin ? $"{ProtocolTheme.OutputFullName(committed)} 需要管理员权限与 HIDMaestro 驱动。"
             : waitingRaw && problem ? s.Note
             : app.index > 0 && !app.Config.Auto ? "自动切换已关闭，当前使用全局方案。" : "";
-        if (Notice.Message != message) Notice.Message = message;
-        Notice.Severity = problem ? InfoBarSeverity.Warning : InfoBarSeverity.Informational;
-        Notice.IsOpen = message != "";
-        Notice.Visibility = message != "" ? Visibility.Visible : Visibility.Collapsed;
+
+        var statusKey = (app.PreviewingProfile, editingOther, app.active?.Title ?? "", Edited.Title, message, problem, btNoUsbAudio, canRumble);
+        if (lastStatusKey != statusKey)
+        {
+            lastStatusKey = statusKey;
+            if (app.PreviewingProfile)
+            {
+                previewStatusText.Text = $"正在试玩「{Edited.Title}」";
+                inlinePreviewBtn.Content = "停止";
+                inlinePreviewBtn.Visibility = Visibility.Visible;
+                previewStatusLine.Visibility = Visibility.Visible;
+            }
+            else if (editingOther)
+            {
+                previewStatusText.Text = $"编辑中 · 当前生效：{app.active!.Title}";
+                inlinePreviewBtn.Content = "试玩";
+                inlinePreviewBtn.Visibility = Visibility.Visible;
+                previewStatusLine.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                inlinePreviewBtn.Visibility = Visibility.Collapsed;
+                previewStatusLine.Visibility = Visibility.Collapsed;
+            }
+
+            directUsbPanel.Visibility = btNoUsbAudio ? Visibility.Collapsed : Visibility.Visible;
+            directBtOnlyText.Visibility = btNoUsbAudio ? Visibility.Visible : Visibility.Collapsed;
+            rumbleTestBtn.IsEnabled = canRumble;
+
+            if (Notice.Message != message) Notice.Message = message;
+            Notice.Severity = problem ? InfoBarSeverity.Warning : InfoBarSeverity.Informational;
+            Notice.IsOpen = message != "";
+            Notice.Visibility = message != "" ? Visibility.Visible : Visibility.Collapsed;
+            UpdateWindowTargetSize();
+        }
 
         // Invalidate cached audio health when controller device generation changes!
         if (lastAudioDeviceGen != s.DeviceGeneration)
@@ -1945,7 +1965,6 @@ internal sealed class QuickFlyout : UserControl
         }
 
         RefreshCandidateVisuals();
-        UpdateWindowTargetSize();
     }
 
     internal void Dispose()

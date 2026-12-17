@@ -98,6 +98,54 @@ static class Reports
     static extern int CM_Get_Parent(out uint parent,uint node,int flags);
     [DllImport("cfgmgr32.dll",CharSet=CharSet.Unicode)]
     static extern int CM_Get_Device_IDW(uint node,System.Text.StringBuilder id,int length,int flags);
+    [DllImport("cfgmgr32.dll")]
+    static extern int CM_Disable_DevNode(uint node,uint flags);
+    [DllImport("cfgmgr32.dll")]
+    static extern int CM_Enable_DevNode(uint node,uint flags);
+    [DllImport("cfgmgr32.dll")]
+    static extern int CM_Reenumerate_DevNode(uint node,uint flags);
+
+    public static bool IsDevicePresent(string path){
+        var parts=path.Split('#');
+        if(parts.Length<4)return false;
+        return CM_Locate_DevNodeW(out _,@"HID\"+parts[1]+@"\"+parts[2],0)==0;
+    }
+
+    // Cycles ONLY the single HID collection devnode (e.g. HID\VID_054C&PID_0CE6&MI_03\...)
+    // without touching the USB composite parent or MI_00/01/02 audio/mic endpoints.
+    // Severing pre-existing handles (such as Steam's persistent DualSense handle opened in Direct mode)
+    // ensures HidHide cloaking takes effect immediately without replugging USB or restarting Steam.
+    public static bool CycleHidDevice(string instanceId){
+        if(!VirtualSense.Elevated || string.IsNullOrWhiteSpace(instanceId))return false;
+        try{
+            if(CM_Locate_DevNodeW(out uint node,instanceId,0)!=0)return false;
+            int crDis=CM_Disable_DevNode(node,0);
+            if(crDis!=0){
+                Log.Write($"HID 节点热重载跳过 (disable CR=0x{crDis:X}) {instanceId}");
+                return false;
+            }
+            System.Threading.Thread.Sleep(90);
+            int crEn=CM_Enable_DevNode(node,0);
+            if(crEn!=0){
+                System.Threading.Thread.Sleep(120);
+                crEn=CM_Enable_DevNode(node,0);
+            }
+            if(crEn==0){
+                // Wait briefly for Windows PnP to recreate the HID interface path.
+                for(int i=0;i<15;i++){
+                    System.Threading.Thread.Sleep(25);
+                    if(CM_Locate_DevNodeW(out _,instanceId,0)==0)break;
+                }
+                Log.Write("HID 节点已热重载（断开已有占用） "+instanceId);
+                return true;
+            }
+            Log.Write($"HID 节点重新启用失败 (enable CR=0x{crEn:X}) {instanceId}");
+            return false;
+        }catch(Exception ex){
+            Log.Write("HID 节点热重载异常："+ex.Message);
+            return false;
+        }
+    }
     // Follow the entire HID collection parent chain to its bus. Virtual personas spoof Sony VID/PID,
     // so never short-circuit on USB before ruling out HIDMaestro / ViGEm / VirtualPad anywhere in the chain.
     public static bool IsPhysical(string path){

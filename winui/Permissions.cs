@@ -107,31 +107,32 @@ public partial class App
 
 public sealed partial class Dashboard
 {
-    void PermissionPage(){
+    Grid BuildPermissionInlineRow(){
         bool elevated=VirtualSense.Elevated;
-        Header(Page,"运行权限");
-        var statusRow=new Grid{ColumnSpacing=8,MinHeight=30};
-        statusRow.ColumnDefinitions.Add(new());
-        statusRow.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
-        var label=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8,VerticalAlignment=VerticalAlignment.Center};
-        label.Children.Add(new FontIcon{Glyph="\uEA18",FontSize=15,VerticalAlignment=VerticalAlignment.Center});
-        label.Children.Add(new TextBlock{Text=elevated?"当前：管理员权限":"当前：标准权限",VerticalAlignment=VerticalAlignment.Center});
-        statusRow.Children.Add(label);
-        var note=new TextBlock{TextWrapping=TextWrapping.Wrap,Opacity=.76,FontSize=12,Visibility=Visibility.Collapsed};
+        AdminToggle=CreateBoundToggle("每次启动以管理员运行",app.AlwaysAdmin==true,app.SetPermission);
+        FrameworkElement trailing=AdminToggle;
         if(!elevated){
-            var once=new Button{Content="以管理员重启",Height=30,Padding=new(10,0,10,0),FontSize=12};
-            once.Click+=(_,_)=>{
+            var elevateBtn=new Button{
+                Content="提权重启",
+                Height=26,
+                Padding=new(8,0,8,0),
+                CornerRadius=new(4),
+                FontSize=11.5
+            };
+            elevateBtn.Click+=(_,_)=>{
                 if(app.Busy)return;
                 app.Busy=true;
-                try{if(!app.RequestAdmin(settings:true)){note.Text="本次未提权，当前连接保持不变。";note.Visibility=Visibility.Visible;}}
+                try{app.RequestAdmin(settings:true);}
                 finally{app.Busy=false;}
             };
-            Grid.SetColumn(once,1);
-            statusRow.Children.Add(once);
+            trailing=new StackPanel{
+                Orientation=Orientation.Horizontal,
+                Spacing=8,
+                VerticalAlignment=VerticalAlignment.Center,
+                Children={elevateBtn,AdminToggle}
+            };
         }
-        Page.Children.Add(statusRow);
-        Page.Children.Add(note);
-        AdminToggle=GeneralSwitch("每次启动以管理员运行",app.AlwaysAdmin==true,app.SetPermission);
-        Hint(Page,"仅虚拟 DS5 与 USB 1000Hz 超频需要管理员权限。");
+        string sub=elevated?"当前：管理员权限":"当前：标准权限（1000Hz 与虚拟 DS5 需提权）";
+        return MakeInlineRow("\uEA18","每次启动以管理员运行",sub,trailing);
     }
 }

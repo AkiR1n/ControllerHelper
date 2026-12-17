@@ -641,33 +641,201 @@ public sealed partial class Dashboard
             Hint(Page, "按下实体手柄任意按键，上方对应源键图标将实时高亮；已改按键带高亮边框。");
     }
 
-    // ==================== GROUP SETTINGS CARDS ====================
-    void GroupSettings()
+    // ==================== WIN11 SETTINGS FLAT ROW HELPERS (ZERO NESTED BOXES) ====================
+
+    static TextBlock SettingsSection(Panel host, string title, FrameworkElement? trailing = null)
     {
-        var items = Page.Children.ToArray();
-        Page.Children.Clear();
-        StackPanel? group = null;
-        foreach (var item in items)
+        var label = new TextBlock
         {
-            if (item is TextBlock { Tag: "section" } heading)
+            Text = title,
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            Opacity = 0.72,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        if (trailing == null)
+        {
+            label.Margin = new Thickness(2, host.Children.Count == 0 ? 0 : 6, 0, 1);
+            host.Children.Add(label);
+        }
+        else
+        {
+            var bar = new Grid
             {
-                Page.Children.Add(heading);
-                group = null;
-                continue;
-            }
-            if (group == null)
+                Margin = new Thickness(2, host.Children.Count == 0 ? 0 : 6, 0, 1),
+                ColumnSpacing = 8
+            };
+            bar.ColumnDefinitions.Add(new());
+            bar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            bar.Children.Add(label);
+            Grid.SetColumn(trailing, 1);
+            bar.Children.Add(trailing);
+            host.Children.Add(bar);
+        }
+        return label;
+    }
+
+    Border SettingsCard(FrameworkElement content, Thickness? padding = null)
+    {
+        bool isDark = ActualTheme == ElementTheme.Dark;
+        return new Border
+        {
+            Padding = padding ?? new Thickness(12, 7, 12, 7),
+            CornerRadius = new CornerRadius(6),
+            Background = GlassBackdrop.CardFill(isDark, app.Look.Glass),
+            BorderBrush = GlassBackdrop.CardStroke(isDark),
+            BorderThickness = new Thickness(1),
+            Child = content
+        };
+    }
+
+    Border SettingsGroupCard(params FrameworkElement[] rows)
+    {
+        var stack = new StackPanel { Spacing = 0 };
+        bool isDark = ActualTheme == ElementTheme.Dark;
+        for (int i = 0; i < rows.Length; i++)
+        {
+            if (i > 0)
             {
-                group = new StackPanel { Spacing = 8 };
-                Page.Children.Add(new Border
+                stack.Children.Add(new Border
                 {
-                    Style = (Style)Resources["Card"],
-                    Background = GlassBackdrop.CardFill(ActualTheme == ElementTheme.Dark, app.Look.Glass),
-                    BorderBrush = GlassBackdrop.SpecularBorder(ActualTheme == ElementTheme.Dark),
-                    Child = group
+                    Height = 1,
+                    Margin = new Thickness(0, 5, 0, 5),
+                    Background = GlassBackdrop.SubtleDividerBrush(isDark)
                 });
             }
-            group.Children.Add(item);
+            stack.Children.Add(rows[i]);
         }
+        return SettingsCard(stack, new Thickness(12, 8, 12, 8));
+    }
+
+    static Grid MakeInlineRow(string? glyph, string title, string? subtitle, FrameworkElement trailing)
+    {
+        var grid = new Grid { ColumnSpacing = 9, MinHeight = subtitle == null ? 30 : 34 };
+        int col = 0;
+        if (!string.IsNullOrEmpty(glyph))
+        {
+            grid.ColumnDefinitions.Add(new() { Width = new GridLength(16) });
+            var icon = new FontIcon { Glyph = glyph, FontSize = 13.5, Opacity = 0.82, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+            Grid.SetColumn(icon, col++);
+            grid.Children.Add(icon);
+        }
+        grid.ColumnDefinitions.Add(new());
+        var textCol = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
+        textCol.Children.Add(new TextBlock { Text = title, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis });
+        if (subtitle != null)
+            textCol.Children.Add(new TextBlock { Text = subtitle, FontSize = 11, Opacity = 0.64, TextTrimming = TextTrimming.CharacterEllipsis });
+        Grid.SetColumn(textCol, col++);
+        grid.Children.Add(textCol);
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        trailing.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(trailing, col);
+        grid.Children.Add(trailing);
+        return grid;
+    }
+
+    ToggleSwitch CreateBoundToggle(string label, bool enabled, Action<bool> apply)
+    {
+        var toggle = new ToggleSwitch
+        {
+            IsOn = enabled,
+            OnContent = "",
+            OffContent = "",
+            MinWidth = 0,
+            Width = 40,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Describe(toggle, label);
+        bool rollback = false;
+        toggle.Toggled += async (_, _) =>
+        {
+            if (rollback) return;
+            try { apply(toggle.IsOn); }
+            catch (Exception ex)
+            {
+                rollback = true; toggle.IsOn = !toggle.IsOn; rollback = false;
+                await app.ShowMessageAsync(XamlRoot, RequestedTheme, "无法保存设置", ex.Message);
+            }
+        };
+        return toggle;
+    }
+
+    Border SettingsRow(Panel host, string? glyph, string title, string? subtitle, FrameworkElement trailing, out TextBlock? subtitleBlock, double minHeight = 38)
+    {
+        var grid = new Grid { ColumnSpacing = 10, MinHeight = minHeight - 12 };
+        int col = 0;
+        if (!string.IsNullOrEmpty(glyph))
+        {
+            grid.ColumnDefinitions.Add(new() { Width = new GridLength(18) });
+            var icon = new FontIcon { Glyph = glyph, FontSize = 14, Opacity = 0.82, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+            Grid.SetColumn(icon, col++);
+            grid.Children.Add(icon);
+        }
+
+        grid.ColumnDefinitions.Add(new());
+        var textCol = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
+        textCol.Children.Add(new TextBlock { Text = title, FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis });
+        if (subtitle != null)
+        {
+            subtitleBlock = new TextBlock { Text = subtitle, FontSize = 11, Opacity = 0.66, TextTrimming = TextTrimming.CharacterEllipsis };
+            textCol.Children.Add(subtitleBlock);
+        }
+        else
+        {
+            subtitleBlock = null;
+        }
+        Grid.SetColumn(textCol, col++);
+        grid.Children.Add(textCol);
+
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        trailing.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(trailing, col);
+        grid.Children.Add(trailing);
+
+        var card = SettingsCard(grid, new Thickness(12, 6, 12, 6));
+        host.Children.Add(card);
+        return card;
+    }
+
+    Border SettingsRow(Panel host, string? glyph, string title, string? subtitle, FrameworkElement trailing, double minHeight = 38) =>
+        SettingsRow(host, glyph, title, subtitle, trailing, out _, minHeight);
+
+    ToggleSwitch SettingsToggleRow(Panel host, string? glyph, string title, string? subtitle, bool enabled, Action<bool> apply, FrameworkElement? extraAction = null)
+    {
+        var toggle = new ToggleSwitch
+        {
+            IsOn = enabled,
+            OnContent = "",
+            OffContent = "",
+            MinWidth = 0,
+            Width = 40,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Describe(toggle, title);
+        FrameworkElement trailing = extraAction == null
+            ? toggle
+            : new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { extraAction, toggle }
+            };
+        SettingsRow(host, glyph, title, subtitle, trailing, minHeight: subtitle == null ? 36 : 42);
+        bool rollback = false;
+        toggle.Toggled += async (_, _) =>
+        {
+            if (rollback) return;
+            try { apply(toggle.IsOn); }
+            catch (Exception ex)
+            {
+                rollback = true; toggle.IsOn = !toggle.IsOn; rollback = false;
+                await app.ShowMessageAsync(XamlRoot, RequestedTheme, "无法保存设置", ex.Message);
+            }
+        };
+        return toggle;
     }
 
     internal void BuildEditor()
@@ -685,7 +853,7 @@ public sealed partial class Dashboard
         var draft = app.Draft.Working;
         motor = null; componentRows = null; diag = null; readings = null; managedState = null;
         CheckUpdate = null; InstallUpdate = null; updateText = null; AutoUpdate = null; UpdateChannel = null; DebugExport = null;
-        LoginToggle = null; SilentToggle = null; AdminToggle = null; HudToggle = null; swatch = null;
+        LoginToggle = null; SilentToggle = null; AdminToggle = null; HudToggle = null; TrayScrollToggle = null; swatch = null;
         Array.Clear(BindingButtons);
         MappingTiles = null; AxisView = null;
         sourceBadges.Clear();
@@ -693,7 +861,7 @@ public sealed partial class Dashboard
         Page.Children.Clear();
         Heading();
 
-        if (Route == CompanionRoute.Log)
+        if (Route is CompanionRoute.Log or CompanionRoute.SettingsDebug)
         {
             MountEmbeddedLog();
             return;
@@ -709,21 +877,28 @@ public sealed partial class Dashboard
 
         if (Route == CompanionRoute.SettingsGeneral)
         {
-            GeneralPage(); GroupSettings();
+            GeneralPage();
+            Scroll.ChangeView(null, 0, null, true);
+            Rise(Page);
+            return;
+        }
+        if (Route == CompanionRoute.SettingsAppearance)
+        {
+            ThemePage();
             Scroll.ChangeView(null, 0, null, true);
             Rise(Page);
             return;
         }
         if (Route == CompanionRoute.SettingsDrivers)
         {
-            DiagnosticsPage(p); GroupSettings(); app.RefreshInfo();
+            DriversPage(p); app.RefreshInfo();
             Scroll.ChangeView(null, 0, null, true);
             Rise(Page);
             return;
         }
         if (Route == CompanionRoute.SettingsAbout)
         {
-            SupportPage();
+            AboutPage();
             Scroll.ChangeView(null, 0, null, true);
             Rise(Page);
             return;
@@ -842,65 +1017,67 @@ public sealed partial class Dashboard
             : "未隐藏 · " + s.Warning;
     }
 
-    void AddOverclockSection()
+    void AddOverclockRow()
     {
-        Header(Page, "USB 1000Hz 超频");
-        var statusText = new TextBlock { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, Text = "正在检测…" };
-        var detailText = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.72 };
-        var feedbackText = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.86, Visibility = Visibility.Collapsed };
+        var primaryBtn = new Button
+        {
+            Content = "开启 1000Hz",
+            Height = 28,
+            Padding = new(10, 0, 10, 0),
+            CornerRadius = new(4),
+            FontSize = 12,
+            Style = (Style)Application.Current.Resources["AccentButtonStyle"]
+        };
+        var uninstallBtn = new Button
+        {
+            Content = "卸载",
+            Height = 28,
+            Padding = new(8, 0, 8, 0),
+            CornerRadius = new(4),
+            FontSize = 12,
+            Visibility = Visibility.Collapsed
+        };
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            Children = { primaryBtn, uninstallBtn }
+        };
 
-        var primaryBtn = new Button { Content = "开启 1000Hz", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
-        var uninstallBtn = new Button { Content = "卸载驱动" };
-        var refreshBtn = new Button { Content = "刷新" };
-        var actionRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { primaryBtn, uninstallBtn, refreshBtn } };
-
-        Page.Children.Add(statusText);
-        Page.Children.Add(detailText);
-        Page.Children.Add(actionRow);
-        Page.Children.Add(feedbackText);
-        Hint(Page, "免关内存完整性（HIDUSBF NoPatch），也可在主面板直接点击 USB 频率切换。");
+        SettingsRow(Page, "\uE945", "USB 1000Hz 超频", "正在检测…", actions, out var ocSubtitle, minHeight: 46);
+        TextBlock detailText = ocSubtitle!;
 
         OverclockHealth? latest = null;
         async Task RefreshOc()
         {
             if (App.Testing)
             {
-                statusText.Text = "标准 DualSense · 当前 250 Hz";
-                detailText.Text = "内存完整性已开启 · 支持免关闭 1000Hz";
+                detailText.Text = "标准 DualSense · 250 Hz · HVCI 兼容（免关内存完整性）";
                 uninstallBtn.Visibility = Visibility.Collapsed;
                 return;
             }
-            primaryBtn.IsEnabled = uninstallBtn.IsEnabled = refreshBtn.IsEnabled = false;
+            primaryBtn.IsEnabled = uninstallBtn.IsEnabled = false;
             try
             {
                 latest = await Task.Run(Overclock.Inspect);
-                statusText.Text = latest.DualSenseEdgeFound && !latest.DualSenseUsbFound
-                    ? "DualSense Edge 原生 1000 Hz（无需超频）"
+                string baseState = latest.DualSenseEdgeFound && !latest.DualSenseUsbFound
+                    ? "DualSense Edge 原生 1000 Hz"
                     : !latest.DualSenseUsbFound
-                        ? "未检测到 USB 连接的标准 DualSense"
-                        : latest.FilterEnabled ? "已开启 USB 1000 Hz" : "标准 DualSense · 默认 250 Hz";
-                string hvciLabel = latest.MemoryIntegrityOn ? "HVCI 已开（兼容）" : "HVCI 未开";
-                string drvLabel = !latest.ServiceInstalled && !latest.DriverFileExists
-                    ? "驱动待部署"
-                    : latest.DriverIsNoPatch ? "NoPatch 已就绪" : "需升级 NoPatch";
-                detailText.Text = $"{hvciLabel}  ·  {drvLabel}";
+                        ? "未检测到 USB 标准 DualSense"
+                        : latest.FilterEnabled ? "已开启 1000 Hz" : "标准 DualSense · 250 Hz";
+                string hvci = latest.MemoryIntegrityOn ? "HVCI 兼容" : "HVCI 未开";
+                detailText.Text = $"{baseState} · {hvci}";
 
                 bool canToggle = latest.DualSenseUsbFound || latest.FilterEnabled;
-                if (!VirtualSense.Elevated)
-                {
-                    primaryBtn.Content = latest.FilterEnabled ? "管理员恢复 250Hz" : "管理员开启 1000Hz";
-                    primaryBtn.IsEnabled = canToggle;
-                }
-                else
-                {
-                    primaryBtn.Content = latest.FilterEnabled ? "恢复 250Hz" : "开启 1000Hz";
-                    primaryBtn.IsEnabled = canToggle;
-                }
+                primaryBtn.Content = !VirtualSense.Elevated
+                    ? (latest.FilterEnabled ? "提权恢复 250Hz" : "提权开启 1000Hz")
+                    : (latest.FilterEnabled ? "恢复 250Hz" : "开启 1000Hz");
+                primaryBtn.Style = (Style)Application.Current.Resources[latest.FilterEnabled ? "DefaultButtonStyle" : "AccentButtonStyle"];
+                primaryBtn.IsEnabled = canToggle;
                 uninstallBtn.Visibility = latest.ServiceInstalled || latest.DriverFileExists ? Visibility.Visible : Visibility.Collapsed;
                 uninstallBtn.IsEnabled = VirtualSense.Elevated && (latest.ServiceInstalled || latest.DriverFileExists);
             }
-            catch (Exception ex) { statusText.Text = "检测失败：" + ex.Message; }
-            finally { refreshBtn.IsEnabled = true; }
+            catch (Exception ex) { detailText.Text = "检测失败：" + ex.Message; }
         }
 
         primaryBtn.Click += async (_, _) => await Guard(async () =>
@@ -913,24 +1090,19 @@ public sealed partial class Dashboard
                 return;
             }
             bool turningOn = latest?.FilterEnabled != true;
-            if (turningOn)
-            {
-                if (!await Confirm("开启 USB 1000Hz", "将部署微软签名 HIDUSBF NoPatch 并重启手柄 USB 约 1 秒。继续？"))
-                    return;
-            }
+            if (turningOn && !await Confirm("开启 USB 1000Hz", "将部署微软签名 HIDUSBF NoPatch 并重启手柄 USB 约 1 秒。继续？"))
+                return;
             primaryBtn.IsEnabled = uninstallBtn.IsEnabled = false;
-            feedbackText.Visibility = Visibility.Visible;
-            feedbackText.Text = turningOn ? "正在开启 1000Hz…" : "正在恢复 250Hz…";
+            detailText.Text = turningOn ? "正在开启 1000Hz…" : "正在恢复 250Hz…";
             try
             {
                 string msg = await Task.Run(() => turningOn
                     ? Overclock.Enable1000Hz(() => app.engine?.SuspendForRestart(1200))
                     : Overclock.RestoreDefault(() => app.engine?.SuspendForRestart(1200)));
-                feedbackText.Text = msg;
                 app.NotifyHud(turningOn ? "USB 1000Hz 已开启" : "已恢复默认 250Hz", msg);
                 RefreshComponents(false);
             }
-            catch (Exception ex) { feedbackText.Text = "操作未完成：" + ex.Message; }
+            catch (Exception ex) { detailText.Text = "操作未完成：" + ex.Message; }
             finally { await RefreshOc(); }
         });
 
@@ -940,74 +1112,89 @@ public sealed partial class Dashboard
             if (!await Confirm("卸载超频驱动", "将恢复 250Hz；若无其他外设使用 hidusbf，同时卸载驱动服务。继续？"))
                 return;
             primaryBtn.IsEnabled = uninstallBtn.IsEnabled = false;
-            feedbackText.Visibility = Visibility.Visible;
-            feedbackText.Text = "正在卸载…";
+            detailText.Text = "正在卸载…";
             try
             {
                 string msg = await Task.Run(() => Overclock.UninstallDriver(() => app.engine?.SuspendForRestart(1200)));
-                feedbackText.Text = msg;
                 app.NotifyHud("超频驱动已卸载", msg);
                 RefreshComponents(false);
             }
-            catch (Exception ex) { feedbackText.Text = "卸载未完成：" + ex.Message; }
+            catch (Exception ex) { detailText.Text = "卸载未完成：" + ex.Message; }
             finally { await RefreshOc(); }
         });
 
-        refreshBtn.Click += async (_, _) => await RefreshOc();
         _ = RefreshOc();
     }
 
-    void DiagnosticsPage(Profile p)
+    void DriversPage(Profile p)
     {
         var cur = app.engine?.Current ?? new Status();
-        diag = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.84, Text = $"{app.Audio}\n实体手柄    {cur.Note}\n当前方案    {cur.Name}\n{cur.Warning}".Trim() };
-        readings = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.84, Text = cur.Released ? "已停止采集" : "等待输入" };
 
-        ComponentPanel();
+        CoreDriversSection();
 
-        AddOverclockSection();
+        SettingsSection(Page, "设备与接管");
+        AddOverclockRow();
 
-        Header(Page, "隐藏实体手柄（HidHide）");
-        managedState = new() { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, Text = FormatManagedState(cur) };
-        Page.Children.Add(managedState);
-        var hidBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var toggleHid = new Button { Content = app.Manage ? "关闭隐藏" : "开启隐藏", Style = (Style)Application.Current.Resources[app.Manage ? "DefaultButtonStyle" : "AccentButtonStyle"] };
+        var toggleHid = new Button
+        {
+            Content = app.Manage ? "关闭" : "开启",
+            Height = 28,
+            Padding = new(10, 0, 10, 0),
+            CornerRadius = new(4),
+            FontSize = 12,
+            Style = (Style)Application.Current.Resources[app.Manage ? "DefaultButtonStyle" : "AccentButtonStyle"]
+        };
         toggleHid.Click += async (_, _) => await ToggleHidHideAsync();
-        var openHid = new Button { Content = "打开 HidHide ↗" };
+        var openHid = new Button
+        {
+            Content = "HidHide ↗",
+            Height = 28,
+            Padding = new(8, 0, 8, 0),
+            CornerRadius = new(4),
+            FontSize = 12
+        };
         openHid.Click += (_, _) =>
         {
             if (App.Testing) return;
             string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Nefarius Software Solutions\HidHide\x64\HidHideClient.exe");
             Process.Start(new ProcessStartInfo(File.Exists(path) ? path : "https://github.com/nefarius/HidHide/releases/latest") { UseShellExecute = true });
         };
-        hidBtns.Children.Add(toggleHid);
-        hidBtns.Children.Add(openHid);
-        Page.Children.Add(hidBtns);
-        Hint(Page, "虚拟输出时隐藏实体手柄防双输入；直连或退出自动恢复。");
+        string hidInit = FormatManagedState(cur);
+        SettingsRow(Page, "\uEA18", "隐藏实体手柄 (HidHide)", hidInit,
+            new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { toggleHid, openHid } },
+            out managedState, minHeight: 46);
+        if (!App.Testing)
+        {
+            var capturedState = managedState;
+            _ = Task.Run(Takeover.HasSteamAllowlisted).ContinueWith(t =>
+            {
+                if (t.Status == TaskStatus.RanToCompletion && t.Result)
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (capturedState != null && !capturedState.Text.Contains("Steam"))
+                            capturedState.Text += " · 检测到 Steam 在白名单";
+                    });
+            });
+        }
 
-        var advPanel = new StackPanel { Spacing = 8 };
-        ButtonRow(advPanel, "安装虚拟 DS5 驱动（HIDMaestro）…", async () =>
+        var installDs5 = new Button
+        {
+            Content = "安装驱动…",
+            Height = 28,
+            Padding = new(10, 0, 10, 0),
+            CornerRadius = new(4),
+            FontSize = 12
+        };
+        installDs5.Click += async (_, _) => await Guard(async () =>
         {
             if (App.Testing) return;
             if (!await Confirm("安装驱动", "将请求管理员权限安装 HIDMaestro 虚拟手柄驱动？")) return;
             using var setup = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--install-sony") { UseShellExecute = true, Verb = "runas" });
         });
-        Hint(advPanel, "仅 DualSense Edge 需虚拟为标准 DS5 时使用。");
+        SettingsRow(Page, "\uE7FC", "虚拟 DS5 (HIDMaestro)", "仅 DualSense Edge 需虚拟为标准 DS5 时安装", installDs5, minHeight: 46);
+
         if (!app.Manage)
-            Toggle(advPanel, "虚拟输出时尝试独占实体手柄", p.Exclusive, v => { p.Exclusive = v; app.RefreshInfo(); }, 220);
-        advPanel.Children.Add(diag);
-        advPanel.Children.Add(readings);
-        ButtonRow(advPanel, "打开配置与日志目录", () =>
-        {
-            Directory.CreateDirectory(Settings.Folder);
-            Process.Start(new ProcessStartInfo(Settings.Folder) { UseShellExecute = true });
-        });
-        Page.Children.Add(new Expander
-        {
-            Header = "高级驱动与诊断",
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Content = advPanel
-        });
+            SettingsToggleRow(Page, "\uE72E", "虚拟输出时独占实体手柄", "未开启 HidHide 时的备用防双输入方案", p.Exclusive,
+                v => { p.Exclusive = v; app.RefreshInfo(); });
     }
 }

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1568" height="1568" viewBox="239 239 1090 1090" role="img" aria-labelledby="title">
-  <title id="title">ControllerHelper</title>
+  <title id="title">DualFusion</title>
   <defs>
     <ellipse id="blue" cx="600.79" cy="622.11" rx="307.19" ry="309.02"/>
     <ellipse id="green" cx="967.13" cy="945.85" rx="307.33" ry="309.21"/>
@@ -157,16 +157,6 @@
     <filter id="fine" x="-10%" y="-10%" width="120%" height="120%" color-interpolation-filters="sRGB">
       <feGaussianBlur stdDeviation="2.4"/>
     </filter>
-    <linearGradient id="toA" x1="0" y1="0" x2="1" y2=".84">
-      <stop stop-color="#2077e4"/><stop offset=".55" stop-color="#299fe9"/><stop offset="1" stop-color="#3bc8ec"/>
-    </linearGradient>
-    <linearGradient id="toX" x1="0" y1="0" x2="1" y2=".84">
-      <stop stop-color="#2ca75e"/><stop offset=".55" stop-color="#45bc79"/><stop offset="1" stop-color="#69d998"/>
-    </linearGradient>
-    <filter id="arrowShade" x="-40%" y="-40%" width="180%" height="185%" color-interpolation-filters="sRGB">
-      <feGaussianBlur stdDeviation="14"/>
-    </filter>
-    <path id="turn" d="M943 419H1066A111 111 0 0 1 1177 530V621 M1103 547 1177 621 1251 547" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
   </defs>
 
   <g opacity=".48">
@@ -205,15 +195,5 @@
     </g>
     <use xlink:href="#cross"/>
     <use xlink:href="#letter"/>
-  </g>
-  <g id="arrows" stroke-width="50">
-    <g transform="translate(0 12)" opacity=".22">
-      <use xlink:href="#turn" stroke="#125da7" filter="url(#arrowShade)"/>
-      <use xlink:href="#turn" stroke="#157141" transform="rotate(180 784 784)" filter="url(#arrowShade)"/>
-    </g>
-    <use xlink:href="#turn" stroke="#217fd1" stroke-width="53"/>
-    <use xlink:href="#turn" stroke="url(#toA)"/>
-    <use xlink:href="#turn" transform="rotate(180 784 784)" stroke="#32a065" stroke-width="53"/>
-    <use xlink:href="#turn" transform="rotate(180 784 784)" stroke="url(#toX)"/>
   </g>
 </svg>

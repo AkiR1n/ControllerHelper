@@ -53,8 +53,12 @@ public partial class App
                 }
             }catch{desktopKey="";desktopColor=null;}
         }
-        if(!quitting && (companion.appliedColor!=Accent)){
-            companion.ApplyAccent();
+        if(!quitting){
+            var acc=Accent;
+            if(companion.appliedColor!=acc)companion.ApplyAccent();
+            quickView?.ApplyAccent(acc,dark);
+            hud?.SetTheme(dark,Look.Glass,acc);
+            radial?.SetTheme(dark,Look.Glass,acc);
         }
     }
 }
@@ -90,42 +94,42 @@ public sealed partial class Dashboard
         double l=.2126*Linear(color.R)+.7152*Linear(color.G)+.0722*Linear(color.B);
         return (l+.05)*(l+.05)>.0525?Microsoft.UI.Colors.Black:Microsoft.UI.Colors.White;
     }
+    internal static void ApplyAccentResources(ResourceDictionary target,Color color,bool isDark){
+        Color hover=ProtocolTheme.Mix(color,isDark?Microsoft.UI.Colors.White:Microsoft.UI.Colors.Black,0.10);
+        Color pressed=ProtocolTheme.Mix(color,isDark?Microsoft.UI.Colors.Black:Microsoft.UI.Colors.White,0.14);
+        var ink=AccentInk(color);
+        var pressedInk=Color.FromArgb(204,ink.R,ink.G,ink.B);
+        foreach(string key in PaletteKeys){
+            Color c;
+            if(key.StartsWith("ToggleSwitchKnob") || key.StartsWith("AccentButtonForeground"))
+                c=key.EndsWith("Pressed")?pressedInk:ink;
+            else if(key.EndsWith("PointerOver"))
+                c=hover;
+            else if(key.EndsWith("Pressed"))
+                c=pressed;
+            else
+                c=color;
+            if(target.ContainsKey(key) && target[key] is SolidColorBrush b)b.Color=c;
+            else target[key]=new SolidColorBrush(c);
+        }
+    }
     internal void ApplyAccent(){
         var color=app.Accent;
         bool isDark=RequestedTheme==ElementTheme.Dark;
-        Color hover=ProtocolTheme.Mix(color,isDark?Microsoft.UI.Colors.White:Microsoft.UI.Colors.Black,0.10);
-        Color pressed=ProtocolTheme.Mix(color,isDark?Microsoft.UI.Colors.Black:Microsoft.UI.Colors.White,0.14);
-        var accent=new SolidColorBrush(color);
-        var ink=AccentInk(color);
-        var pressedInk=Color.FromArgb(204,ink.R,ink.G,ink.B);
         if(appliedColor!=color){
-            foreach(string key in PaletteKeys){
-                Color c;
-                if(key.StartsWith("ToggleSwitchKnob") || key.StartsWith("AccentButtonForeground"))
-                    c=key.EndsWith("Pressed")?pressedInk:ink;
-                else if(key.EndsWith("PointerOver"))
-                    c=hover;
-                else if(key.EndsWith("Pressed"))
-                    c=pressed;
-                else
-                    c=color;
-                ((SolidColorBrush)Resources[key]).Color=c;
-            }
+            ApplyAccentResources(Resources,color,isDark);
             appliedColor=color;
         }
-        if(swatch!=null)swatch.Background=accent;
+        if(swatch!=null)swatch.Background=new SolidColorBrush(color);
     }
-    void PaletteControls(Panel? host=null){
-        var target=host??Page;
+    void PaletteSettingsRow(){
         var look=app.Look;
-        var panel=new Grid{ColumnSpacing=8};
-        panel.ColumnDefinitions.Add(new());panel.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
-        var choice=new PageComboBox{ItemsSource=new[]{"跟随系统","桌面壁纸","背景图取色","自选颜色"},SelectedIndex=look.Palette,HorizontalAlignment=HorizontalAlignment.Stretch};
-        swatch=new Border{Width=28,Height=18,CornerRadius=new(4),Background=new SolidColorBrush(app.Accent)};
-        var custom=new Button{Content=swatch};
+        var choice=new PageComboBox{ItemsSource=new[]{"跟随系统","桌面壁纸","背景图取色","自选颜色"},SelectedIndex=look.Palette,Width=120};
+        swatch=new Border{Width=22,Height=16,CornerRadius=new(3),Background=new SolidColorBrush(app.Accent)};
+        var custom=new Button{Content=swatch,Height=32,Padding=new(6,0,6,0),CornerRadius=new(4)};
         ToolTipService.SetToolTip(custom,"选择自定义主题色");
-        Grid.SetColumn(custom,1);panel.Children.Add(choice);panel.Children.Add(custom);
-        Row(target,"主题色",108,panel);
+        var trailing=new StackPanel{Orientation=Orientation.Horizontal,Spacing=6,Children={choice,custom}};
+        SettingsRow(Page,"\uE2B1","主题色",null,trailing,minHeight:42);
         choice.SelectionChanged+=async (_,_)=>{
             if(choice.SelectedIndex<0)return;
             look.Palette=choice.SelectedIndex;app.ApplyAppearance();await app.RefreshPalette();
