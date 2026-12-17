@@ -277,7 +277,7 @@ internal sealed class TrayCoordinator : IDisposable
         }
 
         RectInt32 work;
-        if (!preservePosition)
+        if (!preservePosition || !IsPrimaryVisible)
         {
             if (IsPrimaryVisible)
             {
@@ -302,7 +302,6 @@ internal sealed class TrayCoordinator : IDisposable
             return;
         }
 
-        if (preservePosition && IsPrimaryVisible)
         {
             var curPos = primary.AppWindow.Position;
             var curSize = primary.AppWindow.Size;
@@ -326,20 +325,7 @@ internal sealed class TrayCoordinator : IDisposable
             int x = Math.Clamp(rightHalf ? right - w : curPos.X, minX, maxX);
             int y = Math.Clamp(bottom - h, minY, maxY);
             primary.AppWindow.MoveAndResize(new RectInt32(x, y, w, h));
-            return;
         }
-
-        GetCursorPos(out var cursor);
-        work = DisplayArea.GetFromPoint(cursor, DisplayAreaFallback.Primary).WorkArea;
-        if (!IsPrimaryVisible) primary.AppWindow.Move(new PointInt32(work.X + 8, work.Y + 8));
-
-        double scale = Math.Max(1.0, GetDpiForWindow(primaryHwnd) / 96.0);
-        int margin = (int)Math.Round(EdgeMarginDip * scale);
-        int pw = Math.Min(Math.Max(160, work.Width - margin * 2), (int)Math.Ceiling(primaryWidthDip * scale));
-        int ph = Math.Min(Math.Max(160, work.Height - margin * 2), (int)Math.Ceiling(primaryHeightDip * scale));
-        int px = work.X + work.Width - pw - margin;
-        int py = work.Y + work.Height - ph - margin;
-        primary.AppWindow.MoveAndResize(new RectInt32(px, py, pw, ph));
     }
 
     void PlaceCompanion()

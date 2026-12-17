@@ -178,7 +178,7 @@ internal sealed class QuickFlyout : UserControl
         savedFadeTimer = window.DispatcherQueue.CreateTimer();
         savedFadeTimer.Interval = TimeSpan.FromMilliseconds(1300);
         savedFadeTimer.IsRepeating = false;
-        savedFadeTimer.Tick += (_, _) => savedBadge.Opacity = 0.0;
+        savedFadeTimer.Tick += (_, _) => { if (savedBadge != null) savedBadge.Opacity = 0.0; };
 
         var corner = GlassBackdrop.WindowCornerRadius(8);
         bloomLayer = new Border
