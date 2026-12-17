@@ -400,7 +400,7 @@ public sealed partial class Dashboard : UserControl
             Page.Children.Add(selectBtn);
         }
 
-        Hint(Page, "点击任意方案即可在左侧主面板直接滚动切换输出模式与滑块；绑定新游戏默认使用 Xbox 360 并在游戏运行期间保持生效。");
+        Hint(Page, "点击任意方案即可在主面板直接滚动切换输出模式与滑块；绑定新游戏默认使用 Xbox 360 并在游戏运行期间保持生效。");
     }
 
     void PopulateProfileRowMenu(MenuFlyout menu, int idx)
