@@ -1943,12 +1943,24 @@ internal sealed class QuickFlyout : UserControl
         if (layout == PanelLayout.Orbs)
         {
             int h = TrayCoordinator.PureOrbRestHeightDip;
-            if (app.ModeCandidate.Active) h += 34;
+            if (app.ModeCandidate.Active) h += 36;
             if (Notice.Visibility == Visibility.Visible) h += 46;
             if (openDrawer == OrbDrawerKind.Input)
-                h += pureInAudioBox.Visibility == Visibility.Visible ? 208 : 124;
+            {
+                h += 68;
+                if (pureInAudioBox.Visibility == Visibility.Visible) h += 132;
+                if (pureInHidRow.Visibility == Visibility.Visible) h += 38;
+                if (pureInOcBtn.Visibility == Visibility.Visible) h += 40;
+            }
             else if (openDrawer == OrbDrawerKind.Output)
-                h += CommittedMode == OutputMode.Keyboard ? 156 : 194;
+            {
+                h += CommittedMode switch
+                {
+                    OutputMode.Keyboard => 176,
+                    OutputMode.Direct => 204,
+                    _ => 232
+                };
+            }
             app.Coordinator.SetPrimarySize(TrayCoordinator.PureOrbWidthDip, h);
             return;
         }
