@@ -56,6 +56,8 @@ public partial class App : Application
     internal Settings Config = new();
     internal Engine? engine;
     internal Profile Edited => Config.Profiles[index];
+    internal readonly ModeCandidateController ModeCandidate = new();
+    internal readonly ProfileDraftSession Draft = new();
     internal Profile? active;
     internal bool Paused, Busy, Manage;
     internal bool PreviewingProfile { get; private set; }
@@ -170,6 +172,28 @@ public partial class App : Application
         return await dialog.ShowAsync() == ContentDialogResult.Primary;
     }
 
+    internal enum ThreeWayChoice { Cancel = 0, Save = 1, Discard = 2 }
+
+    internal async Task<ThreeWayChoice> ConfirmThreeWayAsync(XamlRoot? xamlRoot, ElementTheme theme, string title, string message, string saveLabel = "保存并继续", string discardLabel = "放弃更改", string stayLabel = "留在这里")
+    {
+        if (Testing || xamlRoot == null) return ThreeWayChoice.Discard;
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, MaxWidth = 380 },
+            PrimaryButtonText = saveLabel,
+            SecondaryButtonText = discardLabel,
+            CloseButtonText = stayLabel,
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = xamlRoot,
+            RequestedTheme = theme
+        };
+        var res = await dialog.ShowAsync();
+        return res == ContentDialogResult.Primary ? ThreeWayChoice.Save
+            : res == ContentDialogResult.Secondary ? ThreeWayChoice.Discard
+            : ThreeWayChoice.Cancel;
+    }
+
     internal async Task PickGameAsync(Window host, XamlRoot xamlRoot, ElementTheme theme)
     {
         var picker = new GamePicker(Config, Recent) { XamlRoot = xamlRoot, RequestedTheme = theme };
@@ -250,10 +274,16 @@ public partial class App : Application
             Coordinator = new TrayCoordinator(quickWindow, companionWindow)
             {
                 IsModalBusy = () => Busy,
+                GroupDeactivated = () =>
+                {
+                    if (ModeCandidate.Active && !ModeCandidate.FromTray)
+                        CancelModeCandidate();
+                },
                 GroupDismissing = () =>
                 {
-                    quickView.FlushPendingMode();
-                    companion.FlushPendingTriggerCommit();
+                    if (ModeCandidate.Active && !ModeCandidate.FromTray)
+                        CancelModeCandidate();
+                    quickView.OnPrimaryHidden();
                     if (PreviewingProfile)
                     {
                         PreviewingProfile = false;
@@ -265,6 +295,11 @@ public partial class App : Application
                     companion.ShowRoute(route);
                     quickView.HighlightActiveRoute(route);
                     if (route == CompanionRoute.Log) Tick();
+                },
+                VisibilityChanged = visible =>
+                {
+                    if (engine != null) engine.TelemetryRequested = visible && !Paused;
+                    if (visible) quickView.OnPrimaryOpened();
                 }
             };
             hud = new OverlayHud(dark, Look.Glass);
@@ -288,6 +323,8 @@ public partial class App : Application
             }
             Log.Write("ControllerHelper " + DebugReport.Version + " 启动，管理员=" + VirtualSense.Elevated);
             shell = new(Handle(quickWindow), id => quickWindow.DispatcherQueue.TryEnqueue(() => TrayAction(id)));
+            shell.TrayScrolled += delta => quickWindow.DispatcherQueue.TryEnqueue(() => OnTrayIconScrolled(delta));
+            shell.SetTrayScrollEnabled(General.TrayScroll);
             if (!shell.HasTray)
             {
                 try { quickWindow.AppWindow.IsShownInSwitchers = true; } catch (NotImplementedException) { }
@@ -368,6 +405,7 @@ public partial class App : Application
         r.ModeChosen += (epoch, mode) =>
         {
             if (epoch != 0 && radialEpoch != 0 && epoch != radialEpoch) return;
+            CancelModeCandidate();
             var target = radialTarget != null && Config.Profiles.Contains(radialTarget) ? radialTarget : active ?? Edited;
             if (Paused) Paused = false;
             target.Mode = mode;
@@ -375,7 +413,7 @@ public partial class App : Application
             if (companion.Route is CompanionRoute.Mapping or CompanionRoute.Axes or CompanionRoute.Feel or CompanionRoute.KeyboardMapping or CompanionRoute.Profiles)
                 companion.BuildEditor();
             NotifyHud($"{target.Title} · {ProtocolTheme.OutputFullName(mode)}",
-                mode == OutputMode.Direct ? "原生直连 · 音频与 4 声道触觉护航中" : (Manage ? "HidHide 已接管" : "轮盘切换已生效"));
+                mode == OutputMode.Direct ? "已切换至原生直连" : (Manage ? "切换已生效（已开启实体手柄隐藏）" : "轮盘切换已生效"));
         };
         r.IntensityChanged += (epoch, val) =>
         {
@@ -383,16 +421,27 @@ public partial class App : Application
             var target = radialTarget != null && Config.Profiles.Contains(radialTarget) ? radialTarget : active ?? Edited;
             if (target.Mode == OutputMode.Direct) target.Speaker = val;
             else if (target.Mode != OutputMode.Keyboard) target.Rumble = val;
-            Change();
+            ChangeLive();
         };
         r.PauseToggled += _ => TogglePause();
-        r.MicToggled += epoch =>
+        r.MicToggled += async epoch =>
         {
             if (epoch != 0 && radialEpoch != 0 && epoch != radialEpoch) return;
             var target = radialTarget != null && Config.Profiles.Contains(radialTarget) ? radialTarget : active ?? Edited;
+            var health = await Task.Run(AudioGuard.Inspect);
+            if (health.CaptureState == EndpointState.Unique && health.MicMuteValid)
+            {
+                var res = await Task.Run(() => AudioGuard.SetMicMuteExplicit(!health.MicMuted));
+                if (res.Ok)
+                {
+                    engine?.NotifyManualMicToggle();
+                    NotifyHud(res.Muted ? "手柄麦克风已静音" : "手柄麦克风已开启", target.Title);
+                    return;
+                }
+            }
             target.MuteMic = !target.MuteMic;
-            Change();
-            NotifyHud(target.MuteMic ? "手柄麦克风已静音" : "手柄麦克风已开启", target.Title);
+            ChangeLive();
+            NotifyHud(target.MuteMic ? "自动静音偏好已开启" : "自动静音偏好已关闭", target.Title);
         };
         r.HidHideToggled += _ =>
         {
@@ -439,6 +488,7 @@ public partial class App : Application
             engine?.RejectRadialOpen(epoch);
             return;
         }
+        CancelModeCandidate();
         if (radial.IsOpen)
         {
             radial.Close();
@@ -451,7 +501,7 @@ public partial class App : Application
         var target = radialTarget = active ?? Edited;
         radialEpoch = epoch;
         var modes = ProtocolTheme.ModesFor(s.Model, target.Mode);
-        bool waiting = !Paused && !s.Released && (s.Raw == null && !s.ProbedConnected);
+        bool waiting = !Paused && !s.Connected;
         int intensity = target.Mode == OutputMode.Direct ? target.Speaker : target.Rumble;
 
         if (engine != null && !engine.ConfirmRadialOpen(epoch, modes, target.Mode,
@@ -474,10 +524,11 @@ public partial class App : Application
             radial.Close();
             return;
         }
+        CancelModeCandidate();
         var s = CurrentStatusSnapshot;
         var target = radialTarget = active ?? Edited;
         var modes = ProtocolTheme.ModesFor(s.Model, target.Mode);
-        bool waiting = !Paused && !s.Released && (s.Raw == null && !s.ProbedConnected);
+        bool waiting = !Paused && !s.Connected;
         int intensity = target.Mode == OutputMode.Direct ? target.Speaker : target.Rumble;
         long epoch = engine?.BeginUiRadial(modes, target.Mode,
             intensity < 0 ? 100 : intensity, target.Mode != OutputMode.Keyboard) ?? 1;
@@ -541,8 +592,7 @@ public partial class App : Application
     {
         if (quitting) return;
         quitting = true;
-        quickView?.FlushPendingMode();
-        companion?.FlushPendingTriggerCommit();
+        CancelModeCandidate();
         updateJob?.Cancel();
         updateRequest?.Dispose(); updateRequest = null;
         SaveAppearance();
@@ -594,9 +644,9 @@ public partial class App : Application
     internal void Select(int i)
     {
         if (i < 0 || i >= Config.Profiles.Count) return;
-        quickView?.CancelPendingMode();
-        companion?.FlushPendingTriggerCommit();
+        CancelModeCandidate();
         index = i;
+        Draft.Bind(Edited);
         if (PreviewingProfile) Apply(true);
         quickView?.Sync();
         companion?.Sync();
@@ -606,7 +656,11 @@ public partial class App : Application
 
     internal void TogglePause(bool silent = false)
     {
-        Paused = !Paused; Apply(true); RefreshViews();
+        CancelModeCandidate();
+        Paused = !Paused;
+        if (engine != null) engine.IsPaused = Paused;
+        Apply(true);
+        RefreshViews();
         if (!silent)
         {
             NotifyHud(Paused ? "已暂停所有方案" : $"已恢复 · {ProtocolTheme.OutputFullName((active ?? Edited).Mode)}",
@@ -614,9 +668,110 @@ public partial class App : Application
         }
     }
 
+    // ---- A-Tier 2.5s Delayed Mode Switch Coordinator (Orb Scroll, Protocol Rail, and Tray Icon Scroll) ----
+
+    internal void StepModeCandidate(OutputMode nextMode, int dir, bool fromTray)
+    {
+        if (Paused) return;
+        var targetProfile = fromTray ? (active ?? Edited) : Edited;
+        string key = ModeCandidateController.KeyFor(targetProfile);
+        var kind = ModeCandidate.StartOrStep(key, targetProfile.Mode, nextMode, Environment.TickCount64, ModeCandidateController.DefaultDelayMs, fromTray);
+
+        if (kind == CandidateStepKind.RevertedToOrigin)
+        {
+            if (fromTray)
+                NotifyHud($"已取消切换 · 保持 {ProtocolTheme.OutputFullName(targetProfile.Mode)}", targetProfile.Title, 1400);
+            else
+                quickView.PreviewOrbTransition(targetProfile.Mode, dir);
+            quickView.OnCandidateCanceled();
+            return;
+        }
+
+        if (kind is CandidateStepKind.Started or CandidateStepKind.Updated)
+        {
+            if (fromTray)
+            {
+                var s = CurrentStatusSnapshot;
+                if (General.HudEnabled && hud != null)
+                {
+                    hud.Show(
+                        $"{targetProfile.Title} → {ProtocolTheme.OutputFullName(nextMode)}",
+                        "2.5 秒后自动切换 · 滚回原模式可取消",
+                        s.Model,
+                        nextMode,
+                        paused: false,
+                        waiting: !s.Connected,
+                        direct: s.Connected && nextMode == OutputMode.Direct,
+                        durationMs: 2800);
+                }
+            }
+            else
+            {
+                quickView.PreviewOrbTransition(nextMode, dir);
+            }
+            quickView.RefreshCandidateVisuals();
+        }
+    }
+
+    internal void ConfirmModeCandidateNow()
+    {
+        if (!ModeCandidate.TryConsumeConfirm(ModeCandidate.Generation, out var targetMode, out var profileKey))
+            return;
+        CommitModeCandidate(targetMode, profileKey);
+    }
+
+    internal void CancelModeCandidate()
+    {
+        if (!ModeCandidate.Cancel()) return;
+        quickView?.OnCandidateCanceled();
+    }
+
+    void OnTrayIconScrolled(int steps)
+    {
+        if (steps == 0 || Busy || Paused || !General.TrayScroll) return;
+        var s = CurrentStatusSnapshot;
+        var targetProfile = active ?? Edited;
+        var baseMode = ModeCandidate.Active ? ModeCandidate.TargetMode : targetProfile.Mode;
+        var modes = ProtocolTheme.ModesFor(s.Model, baseMode);
+        if (modes.Length == 0) return;
+        int cur = Array.IndexOf(modes, baseMode);
+        int nextIdx = cur < 0
+            ? (steps > 0 ? 0 : modes.Length - 1)
+            : ((cur + steps) % modes.Length + modes.Length) % modes.Length;
+        StepModeCandidate(modes[nextIdx], steps > 0 ? 1 : -1, fromTray: true);
+    }
+
+    void CommitModeCandidate(OutputMode chosen, string profileKey)
+    {
+        var target = Config.Profiles.FirstOrDefault(p => ModeCandidateController.KeyFor(p).Equals(profileKey, StringComparison.OrdinalIgnoreCase));
+        if (target == null)
+        {
+            quickView?.OnCandidateCanceled();
+            return;
+        }
+        if (target == Edited)
+        {
+            Mode(chosen);
+        }
+        else
+        {
+            target.Mode = chosen;
+            Change();
+        }
+        quickView?.RefreshCandidateVisuals();
+        string sub = chosen == OutputMode.Direct
+            ? "已切换至原生直连"
+            : chosen == OutputMode.Keyboard
+                ? "已切换至键盘映射"
+                : Manage ? "已生效（启用了实体手柄隐藏）" : "模式切换已生效";
+        NotifyHud($"{target.Title} · {ProtocolTheme.OutputFullName(chosen)}", sub);
+    }
+
     internal void Mode(OutputMode mode)
     {
-        Edited.Mode = mode; Change();
+        Edited.Mode = mode;
+        Draft.SyncLiveFieldsFrom(Edited);
+        Change();
         if (Coordinator.IsCompanionVisible)
         {
             if (mode == OutputMode.Direct && companion.Route is CompanionRoute.Mapping or CompanionRoute.Axes or CompanionRoute.Feel or CompanionRoute.KeyboardMapping)
@@ -630,6 +785,43 @@ public partial class App : Application
         }
     }
 
+    // ---- B-Tier Draft Save / Discard ----
+
+    internal bool SaveDraft()
+    {
+        if (!Draft.Matches(Edited))
+        {
+            Draft.Bind(Edited);
+            companion?.RefreshDraftFooter();
+            return true;
+        }
+        if (!Draft.IsDirty) return true;
+
+        try { Draft.Working.Validate(); }
+        catch (Exception e)
+        {
+            saveError = "保存失败 · " + e.Message;
+            companion?.RefreshDraftFooter();
+            return false;
+        }
+
+        // Field-level merge into Edited preserves concurrent C-tier live values (Rumble, Speaker, Light, MuteMic).
+        Draft.MergeInto(Edited);
+        Save();
+        Apply(true);
+        RefreshViews();
+        companion?.RefreshDraftFooter();
+        return !dirty;
+    }
+
+    internal void DiscardDraft()
+    {
+        if (!Draft.Matches(Edited)) Draft.Bind(Edited);
+        else Draft.Discard();
+        companion?.BuildEditor();
+        companion?.RefreshDraftFooter();
+    }
+
     internal void RefreshViews() { quickView.Sync(); companion.Sync(); }
 
     void QueueSave()
@@ -637,11 +829,21 @@ public partial class App : Application
         dirty = true;
         saveAt = Environment.TickCount64 + 350;
         quickView.SavedStatus.Text = "正在保存…";
-        companion.Saved.Text = "正在保存…";
+        companion?.RefreshDraftFooter();
+    }
+
+    internal void ChangeLive()
+    {
+        Draft.SyncLiveFieldsFrom(Edited);
+        QueueSave();
+        Apply(true);
+        quickView.Sync();
+        companion.Sync();
     }
 
     internal void Change()
     {
+        Draft.SyncLiveFieldsFrom(Edited);
         QueueSave(); Apply(true); RefreshViews();
     }
 
@@ -652,14 +854,14 @@ public partial class App : Application
             if (!Testing) Config.Save(Settings.FileName);
             dirty = false; saveError = "";
             quickView.SavedStatus.Text = "已保存";
-            companion.Saved.Text = "已保存";
+            companion?.RefreshDraftFooter();
         }
         catch (Exception e)
         {
             quickView.SavedStatus.Text = "未保存";
-            companion.Saved.Text = "未保存";
             saveError = "保存失败 · " + e.Message;
             saveAt = Environment.TickCount64 + 3000;
+            companion?.RefreshDraftFooter();
         }
     }
 
@@ -700,7 +902,7 @@ public partial class App : Application
         {
             lastHudActive = p;
             NotifyHud($"{p.Title} · {ProtocolTheme.OutputFullName(p.Mode)}",
-                p.Mode == OutputMode.Direct ? "原生直连 · 音频与 4 声道触觉护航中" : (Manage ? "自动切换 · HidHide 已接管" : "自动切换方案已生效"));
+                p.Mode == OutputMode.Direct ? "自动切换 · 原生直连" : "自动切换方案已生效");
         }
     }
 
@@ -788,6 +990,26 @@ public partial class App : Application
             return;
         }
         long now = Environment.TickCount64;
+        if (engine != null)
+        {
+            engine.IsPaused = Paused;
+            engine.TelemetryRequested = !Paused && Coordinator.IsPrimaryVisible;
+        }
+        if (ModeCandidate.Active)
+        {
+            if (Paused || (!ModeCandidate.FromTray && !Coordinator.IsPrimaryVisible))
+            {
+                CancelModeCandidate();
+            }
+            else if (ModeCandidate.TryConsumeDue(now, out var targetMode, out var profileKey, out _))
+            {
+                CommitModeCandidate(targetMode, profileKey);
+            }
+            else if (!ModeCandidate.FromTray && Coordinator.IsPrimaryVisible)
+            {
+                quickView.RefreshCandidateVisuals();
+            }
+        }
         if (themeDue > 0 && now >= themeDue) SaveAppearance();
         if (dirty && now >= saveAt) Save();
         bool opening = engine != null && Interlocked.Read(ref engine.GuideUntil) > now;
@@ -836,15 +1058,17 @@ public partial class App : Application
                 lastReport = current;
                 Log.Write($"设备={s.Model} 连接={(s.Raw == null ? "无" : s.Raw.Value.BT ? "蓝牙" : "USB")} 方案={active?.Mode} 输出={(s.Released ? "直连" : s.Mode == OutputMode.Direct ? "未就绪" : s.Mode.ToString())} 接管={s.Managed} 暂停={Paused} {s.Warning}");
             }
-            if (s.Raw is Frame bf && bf.Battery is >= 0 and <= 15 && !bf.Charging)
+            int effBat = s.EffectiveBattery;
+            bool effChg = s.EffectiveCharging;
+            if (s.Connected && effBat is >= 0 and <= 15 && !effChg)
             {
                 if (!lowBatteryNotified)
                 {
                     lowBatteryNotified = true;
-                    NotifyHud($"{s.Model} 电量低 ({bf.Battery}%)", "请连接 USB 充电");
+                    NotifyHud($"{s.Model} 电量低 (约 {effBat}%)", "请连接 USB 充电");
                 }
             }
-            else if (s.Raw is Frame bf2 && (bf2.Battery > 25 || bf2.Charging))
+            else if (s.Connected && (effBat > 25 || effChg))
             {
                 lowBatteryNotified = false;
             }
@@ -853,13 +1077,13 @@ public partial class App : Application
         string trayState = ProtocolTheme.TrayIconName(s, Paused);
         shell?.SetTrayIcon(trayState);
 
-        string linkInfo = s.Raw is Frame tf
-            ? $"{(tf.BT ? "蓝牙" : "USB")}{(tf.Battery >= 0 ? $" · {tf.Battery}%" : "")}"
-            : s.Released ? "原生直连" : "等待连接";
-        string topTip = string.IsNullOrEmpty(s.Model)
+        string linkInfo = s.Connected
+            ? $"{(s.Raw is Frame tf ? (tf.BT ? "蓝牙" : "USB") : s.ProbedBluetooth ? "蓝牙" : "USB")}{(s.Rate > 0 ? $" · {s.Rate}Hz" : "")}{(s.EffectiveBattery >= 0 ? $" · 约 {s.EffectiveBattery}%" : "")}"
+            : "等待连接";
+        string topTip = !s.Connected
             ? $"ControllerHelper · {(Paused ? "已暂停" : s.Note)}"
             : $"{s.Model} ({linkInfo}) → {(Paused ? "已暂停" : ProtocolTheme.OutputShortName(s.Released ? OutputMode.Direct : s.Mode))}";
-        string botTip = $"方案：{(active ?? Edited).Title}{(s.Managed ? " · HidHide 已接管" : "")}";
+        string botTip = $"方案：{(active ?? Edited).Title}{(s.Managed ? " · 实体手柄已隐藏" : "")}";
         shell?.Tip(topTip + "\n" + botTip);
 
         UpdateLog(comp && companion.Route == CompanionRoute.Log);
@@ -871,9 +1095,9 @@ public partial class App : Application
         if (wheelOpen && radial != null)
         {
             var target = radialTarget ?? active ?? Edited;
-            bool waiting = !Paused && !s.Released && (s.Raw == null && !s.ProbedConnected);
+            bool waiting = !Paused && !s.Connected;
             int intensity = target.Mode == OutputMode.Direct ? target.Speaker : target.Rumble;
-            radial.SyncState(s.Model, target.Mode, target.Title, Paused, waiting, target.MuteMic, Manage, intensity);
+            radial.SyncState(s.Model, target.Mode, target.Title, Paused, waiting, target.MuteMic, s.Managed, intensity);
         }
     }
 }

@@ -12,9 +12,16 @@ using Windows.Graphics.Imaging;
 using Windows.UI;
 namespace ControllerHelper;
 
+internal enum PanelLayout
+{
+    Standard = 0,
+    Orbs = 1
+}
+
 internal sealed class Appearance
 {
     public GlassLevel Glass{get;set;}=GlassLevel.High;
+    public PanelLayout Layout{get;set;}=PanelLayout.Standard;
     public string Picture{get;set;}="";
     public string Font{get;set;}="";
     public int Palette{get;set;}
@@ -22,16 +29,19 @@ internal sealed class Appearance
     public bool FollowSystem{get;set;}
     public int Transparency{get;set;}=32;
     public int Frost{get;set;}=25;
-    public bool PointerLight{get;set;}=true;
+    // Retired legacy Win10 reveal field kept only for backwards-compatible JSON deserialization.
+    public bool PointerLight{get;set;}
     public bool AutoDim{get;set;}=true;
     public int Dim{get;set;}=42;
     public static Appearance Parse(string json){
         var a=JsonSerializer.Deserialize<Appearance>(json)??new();
         if(!Enum.IsDefined(a.Glass))a.Glass=GlassLevel.High;
+        if(!Enum.IsDefined(a.Layout))a.Layout=PanelLayout.Standard;
         a.Picture??="";a.Font??="";a.Palette=Math.Clamp(a.Palette,0,3);
         a.Transparency=Math.Clamp(a.Transparency,0,100);
         a.Frost=Math.Clamp(a.Frost,0,100);
         a.Dim=Math.Clamp(a.Dim,0,100);
+        a.PointerLight=false;
         return a;
     }
 }
@@ -146,7 +156,7 @@ public partial class App
         if(save && !Testing)themeDue=Environment.TickCount64+350;
         var family=Look.Font==""?FontFamily.XamlAutoFontFamily:new FontFamily(Look.Font);
         var brush=ThemeSurface.Panel(Look,dark,BackgroundPhoto!=null);
-        quickView?.ApplyLook(dark,Look.Glass);
+        quickView?.ApplyLook(dark,Look.Glass,Look.Layout);
         companion?.ApplyLook(Look,dark,BackgroundPhoto,family,brush);
         hud?.SetTheme(dark,Look.Glass);
         radial?.SetTheme(dark,Look.Glass);
@@ -171,9 +181,10 @@ public sealed partial class Dashboard
         ShellBorder.Background=image!=null
             ?new SolidColorBrush(Microsoft.UI.Colors.Transparent)
             :GlassBackdrop.WindowFallbackFill(dark,a.Glass,backdrop?.Supported==true);
-        ShellBorder.BorderBrush=GlassBackdrop.SpecularBorder(dark);
+        double scale = XamlRoot?.RasterizationScale ?? 1.0;
+        ShellBorder.BorderThickness = GlassBackdrop.HairlineThickness(scale);
+        ShellBorder.BorderBrush=GlassBackdrop.WindowHairlineBrush(dark);
         Surface.Apply(a,dark,image);
-        ConfigureLight(a.PointerLight,dark);
         embeddedLog?.ApplyLook(a,dark,image,family,brush);
         if(componentRows!=null && lastComponents!=null)ApplyComponents(componentRows,lastComponents);
         ApplyAccent();
@@ -212,6 +223,18 @@ public sealed partial class Dashboard
         };
         Row(card,"亚克力透度",128,glass);
 
+        var layout=new PageComboBox{ItemsSource=new[]{"标准面板（默认）","纯双圆极简"},
+            SelectedIndex=(int)look.Layout,HorizontalAlignment=HorizontalAlignment.Stretch};
+        layout.SelectionChanged+=(_,_)=>{
+            if(layout.SelectedIndex<0)return;
+            var next=(PanelLayout)layout.SelectedIndex;
+            if(look.Layout==next)return;
+            look.Layout=next;
+            app.ApplyAppearance();
+        };
+        Row(card,"主面板形态",128,layout);
+        Hint(card,"纯双圆极简模式默认只显示双球与电量环；点后圆看设备，点前圆看输出，滚动前圆预选模式。");
+
         PaletteControls(card);
 
         var advancedContent=new StackPanel{Spacing=8};
@@ -219,10 +242,6 @@ public sealed partial class Dashboard
         var font=new PageComboBox{ItemsSource=names,SelectedIndex=Math.Max(0,Array.IndexOf(names,look.Font)),HorizontalAlignment=HorizontalAlignment.Stretch};
         font.SelectionChanged+=(_,_)=>{look.Font=font.SelectedIndex<=0?"":names[font.SelectedIndex];app.ApplyAppearance();};
         Row(advancedContent,"界面字体",128,font);
-        var light=new ToggleSwitch{IsOn=look.PointerLight,OnContent="",OffContent="",MinWidth=0,Width=40,HorizontalAlignment=HorizontalAlignment.Right};
-        Describe(light,"光标跟随高光");
-        light.Toggled+=(_,_)=>{look.PointerLight=light.IsOn;app.ApplyAppearance();};
-        SwitchRow(advancedContent,"光标跟随高光",light);
 
         var buttons=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};
         var choose=new Button{Content="选择背景图…"};

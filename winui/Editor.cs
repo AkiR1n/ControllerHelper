@@ -153,7 +153,7 @@ public sealed partial class Dashboard
             if (pendingPick is not int chosen || syncing || chosen == index) return;
             pendingPick = null;
             update(chosen);
-            app.Change();
+            MarkDraftDirty();
             BuildEditor();
         };
         return button;
@@ -178,7 +178,7 @@ public sealed partial class Dashboard
         page.Children.Add(row);
     }
 
-    void Choice(Panel page, string label, string[] values, int index, Action<int> update, int width = 134, int sourceIndex = -1, bool modified = false)
+    void Choice(Panel page, string label, string[] values, int index, Action<int> update, int width = 134, int sourceIndex = -1, bool modified = false, bool live = false)
     {
         if (sourceIndex >= 0)
         {
@@ -195,7 +195,14 @@ public sealed partial class Dashboard
         var box = new PageComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinWidth = 0, ItemsSource = values };
         box.SelectedIndex = index;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, label);
-        box.SelectionChanged += (_, _) => { if (box.SelectedIndex >= 0 && !syncing) { update(box.SelectedIndex); app.Change(); } };
+        box.SelectionChanged += (_, _) =>
+        {
+            if (box.SelectedIndex >= 0 && !syncing)
+            {
+                update(box.SelectedIndex);
+                if (live) app.ChangeLive(); else MarkDraftDirty();
+            }
+        };
         Row(page, label, width, box);
     }
 
@@ -214,18 +221,25 @@ public sealed partial class Dashboard
     }
 
     // Unified right-aligned Settings Card ToggleSwitch across the entire application.
-    ToggleSwitch Toggle(Panel page, string label, bool value, Action<bool> update, int width = 220)
+    ToggleSwitch Toggle(Panel page, string label, bool value, Action<bool> update, int width = 220, bool live = false)
     {
         var box = new ToggleSwitch { OffContent = "", OnContent = "", MinWidth = 0, Width = 40, IsOn = value, HorizontalAlignment = HorizontalAlignment.Right };
         Describe(box, label);
-        box.Toggled += (_, _) => { if (!syncing) { update(box.IsOn); app.Change(); } };
+        box.Toggled += (_, _) =>
+        {
+            if (!syncing)
+            {
+                update(box.IsOn);
+                if (live) app.ChangeLive(); else MarkDraftDirty();
+            }
+        };
         SwitchRow(page, label, box);
         return box;
     }
 
-    PageSlider SliderRow(Panel page, string label, int min, int max, int value, Action<int> update)
+    PageSlider SliderRow(Panel page, string label, int min, int max, int value, Action<int> update, bool live = false)
     {
-        string Caption(int n) => n < 0 ? "保持" : n + "%";
+        string Caption(int n) => n < 0 ? "跟随" : n + "%";
         var slider = new PageSlider { Minimum = min, Maximum = max, StepFrequency = 1, Value = value };
         var row = Row(page, label, 130, slider);
         var number = new TextBlock { Text = Caption(value), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
@@ -235,7 +249,12 @@ public sealed partial class Dashboard
         slider.ValueChanged += (_, e) =>
         {
             int n = (int)e.NewValue; number.Text = Caption(n);
-            if (!syncing) { update(n); AxisView?.Refresh(); app.Change(); }
+            if (!syncing)
+            {
+                update(n);
+                AxisView?.Refresh();
+                if (live) app.ChangeLive(); else MarkDraftDirty();
+            }
         };
         return slider;
     }
@@ -416,8 +435,8 @@ public sealed partial class Dashboard
                     var captureBtn = HotkeyBox.CreateKeyboardCaptureButton(vk =>
                     {
                         flyout.Hide();
-                        if (syncing || p != Edited || p.KeyboardKeys[source] == vk) return;
-                        p.KeyboardKeys[source] = vk; Display(); app.Change();
+                        if (syncing || p.KeyboardKeys[source] == vk) return;
+                        p.KeyboardKeys[source] = vk; Display(); MarkDraftDirty();
                     });
                     container.Children.Add(captureBtn);
                     const int cols = 8;
@@ -426,12 +445,12 @@ public sealed partial class Dashboard
                     {
                         int key = entry.Key, n = choices.Children.Count;
                         if (n % cols == 0) choices.RowDefinitions.Add(new() { Height = GridLength.Auto });
-                        var tile = new Button { Content = entry.Value, Tag = key, Width = 46, Height = 31, Padding = new(0), FontSize = 12, CornerRadius = new(6) };
+                        var tile = new Button { Content = entry.Value, Tag = key, Width = 46, Height = 31, Padding = new(0), FontSize = 12, CornerRadius = new(4) };
                         tile.Click += (_, _) =>
                         {
                             flyout.Hide();
-                            if (syncing || p != Edited || p.KeyboardKeys[source] == key) return;
-                            p.KeyboardKeys[source] = key; Display(); app.Change();
+                            if (syncing || p.KeyboardKeys[source] == key) return;
+                            p.KeyboardKeys[source] = key; Display(); MarkDraftDirty();
                         };
                         Grid.SetRow(tile, n / cols); Grid.SetColumn(tile, n % cols); choices.Children.Add(tile);
                     }
@@ -544,8 +563,8 @@ public sealed partial class Dashboard
                 Content = "左右分区", Height = 30, Padding = new(12, 0, 12, 0), CornerRadius = new(8),
                 Style = (Style)Application.Current.Resources[split ? "AccentButtonStyle" : "DefaultButtonStyle"]
             };
-            wholeBtn.Click += (_, _) => { if (p.IsTouchSplit) { p.SetTouchSplit(false); app.Change(); BuildEditor(); } };
-            splitBtn.Click += (_, _) => { if (!p.IsTouchSplit) { p.SetTouchSplit(true); app.Change(); BuildEditor(); } };
+            wholeBtn.Click += (_, _) => { if (p.IsTouchSplit) { p.SetTouchSplit(false); MarkDraftDirty(); BuildEditor(); } };
+            splitBtn.Click += (_, _) => { if (!p.IsTouchSplit) { p.SetTouchSplit(true); MarkDraftDirty(); BuildEditor(); } };
             touchModes.Children.Add(wholeBtn); touchModes.Children.Add(splitBtn);
             Grid.SetColumn(touchModes, 1); touchRow.Children.Add(touchModes);
             Page.Children.Add(touchRow);
@@ -661,8 +680,9 @@ public sealed partial class Dashboard
             return;
         }
         EditorPending = false;
-        HideLight();
         var p = Edited;
+        if (!app.Draft.Matches(p)) app.Draft.Bind(p);
+        var draft = app.Draft.Working;
         motor = null; componentRows = null; diag = null; readings = null; managedState = null;
         CheckUpdate = null; InstallUpdate = null; updateText = null; AutoUpdate = null; UpdateChannel = null; DebugExport = null;
         LoginToggle = null; SilentToggle = null; AdminToggle = null; HudToggle = null; swatch = null;
@@ -722,14 +742,15 @@ public sealed partial class Dashboard
             if (Route == CompanionRoute.Axes)
             {
                 Header(Page, "扳机触发阈值");
-                SliderRow(Page, "扳机死区", 0, 90, p.Trigger, v => p.Trigger = v);
-                AddPreview(p);
-                Hint(Page, "预览仅显示扳机状态，不会发送键盘按键。");
+                SliderRow(Page, "扳机死区", 0, 90, draft.Trigger, v => draft.Trigger = v);
+                AddPreview(draft);
+                Hint(Page, "预览仅显示扳机状态，点右下角「保存」生效。");
             }
             else
             {
-                KeyboardPage(p);
+                KeyboardPage(draft);
             }
+            RefreshDraftFooter();
             Scroll.ChangeView(null, 0, null, true);
             Rise(Page);
             return;
@@ -737,52 +758,54 @@ public sealed partial class Dashboard
 
         if (Route == CompanionRoute.Mapping)
         {
-            MappingPage(p);
+            MappingPage(draft);
         }
         else if (Route == CompanionRoute.Axes)
         {
-            SliderRow(Page, "左摇杆死区", 0, 50, p.Left, v => p.Left = v);
-            SliderRow(Page, "右摇杆死区", 0, 50, p.Right, v => p.Right = v);
-            SliderRow(Page, "扳机死区", 0, 90, p.Trigger, v => p.Trigger = v);
-            var curveSlider = SliderRow(Page, "响应曲线", 50, 250, p.Curve, v => p.Curve = v);
+            SliderRow(Page, "左摇杆死区", 0, 50, draft.Left, v => draft.Left = v);
+            SliderRow(Page, "右摇杆死区", 0, 50, draft.Right, v => draft.Right = v);
+            SliderRow(Page, "扳机死区", 0, 90, draft.Trigger, v => draft.Trigger = v);
+            var curveSlider = SliderRow(Page, "响应曲线", 50, 250, draft.Curve, v => draft.Curve = v);
 
             var presets = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new(0, -2, 0, 2) };
             foreach (var (name, val) in new[] { ("敏捷 75%", 75), ("线性 100%", 100), ("微瞄 150%", 150) })
             {
-                var pill = new Button { Content = name, Height = 26, Padding = new(10, 0, 10, 0), CornerRadius = new(13), FontSize = 11.5 };
+                var pill = new Button { Content = name, Height = 28, Padding = new(10, 0, 10, 0), CornerRadius = new(4), FontSize = 12 };
                 pill.Click += (_, _) => { curveSlider.Value = val; };
                 presets.Children.Add(pill);
             }
             Page.Children.Add(presets);
 
-            AddPreview(p);
-            Toggle(Page, "反转右摇杆 Y 轴", p.Flip, v => { p.Flip = v; AxisView?.Refresh(); });
-            Toggle(Page, "交换左右摇杆", p.Swap, v => { p.Swap = v; AxisView?.Refresh(); });
+            AddPreview(draft);
+            Toggle(Page, "反转右摇杆 Y 轴", draft.Flip, v => { draft.Flip = v; AxisView?.Refresh(); });
+            Toggle(Page, "交换左右摇杆", draft.Swap, v => { draft.Swap = v; AxisView?.Refresh(); });
         }
         else if (Route == CompanionRoute.Feel)
         {
-            var feedbackCard = SupportGroup("震动与音频测试", "\uE7F5");
-            SliderRow(feedbackCard, "震动强度", 0, 100, p.Rumble, v => p.Rumble = v);
+            var feedbackCard = SupportGroup("即时反馈与声音", "\uE7F5");
+            SliderRow(feedbackCard, "震动强度", 0, 100, p.Rumble, v => p.Rumble = v, live: true);
             AddInlineTestBar(feedbackCard);
-            SliderRow(feedbackCard, "扬声器音量", -1, 100, p.Speaker, v => p.Speaker = v);
-            Toggle(feedbackCard, "方案生效期间静音手柄麦克风", p.MuteMic, v => p.MuteMic = v, 220);
+            SliderRow(feedbackCard, "手柄音量", -1, 100, p.Speaker, v => p.Speaker = v, live: true);
+            Toggle(feedbackCard, "方案生效时自动静音手柄麦克风", p.MuteMic, v => p.MuteMic = v, 220, live: true);
+            Choice(feedbackCard, "灯条颜色", ["不接管", "蓝色", "青绿", "紫色", "橙色", "熄灭"], p.Light, v => p.Light = v, 96, live: true);
+            Hint(feedbackCard, "震动、音量与灯条即时生效；下方触控板、陀螺仪与扳机点右下角「保存」生效。");
 
             var touchCard = SupportGroup("触控板鼠标与惯性", "\uE962");
-            var inertiaSlider = new StackPanel { Spacing = 6, Visibility = p.TouchMouse ? Visibility.Visible : Visibility.Collapsed };
-            Toggle(touchCard, "单指滑动控制 Windows 鼠标", p.TouchMouse, v =>
+            var inertiaSlider = new StackPanel { Spacing = 6, Visibility = draft.TouchMouse ? Visibility.Visible : Visibility.Collapsed };
+            Toggle(touchCard, "单指滑动控制 Windows 鼠标", draft.TouchMouse, v =>
             {
-                p.TouchMouse = v;
+                draft.TouchMouse = v;
                 inertiaSlider.Visibility = v ? Visibility.Visible : Visibility.Collapsed;
             }, 220);
-            SliderRow(inertiaSlider, "滑动惯性", 0, 100, p.TouchInertia, v => p.TouchInertia = v);
+            SliderRow(inertiaSlider, "滑动惯性", 0, 100, draft.TouchInertia, v => draft.TouchInertia = v);
             Hint(inertiaSlider, "抬手后继续滑动，再触碰即停。设为 0% 可关闭。");
             touchCard.Children.Add(inertiaSlider);
 
             var gyroCard = SupportGroup("陀螺仪", "\uE809");
-            Choice(gyroCard, "输出方式", ["关闭", "按住 L2 → 右摇杆", "始终 → 右摇杆", "按住 L2 → 鼠标", "始终 → 鼠标"], p.Gyro, v => p.Gyro = v, 96);
-            SliderRow(gyroCard, "灵敏度", 1, 400, p.Gain, v => p.Gain = v);
-            SliderRow(gyroCard, "平滑", 0, 95, p.Smooth, v => p.Smooth = v);
-            Toggle(gyroCard, "反转陀螺仪 Y 轴", p.InvertGyro, v => p.InvertGyro = v);
+            Choice(gyroCard, "输出方式", ["关闭", "按住 L2 → 右摇杆", "始终 → 右摇杆", "按住 L2 → 鼠标", "始终 → 鼠标"], draft.Gyro, v => draft.Gyro = v, 96);
+            SliderRow(gyroCard, "灵敏度", 1, 400, draft.Gain, v => draft.Gain = v);
+            SliderRow(gyroCard, "平滑", 0, 95, draft.Smooth, v => draft.Smooth = v);
+            Toggle(gyroCard, "反转陀螺仪 Y 轴", draft.InvertGyro, v => draft.InvertGyro = v);
             ButtonRow(gyroCard, "静置校准  ·  1.5 秒", async () =>
             {
                 if (app.engine?.Current.Raw is { Full: true })
@@ -797,12 +820,10 @@ public sealed partial class Dashboard
             });
 
             var triggerCard = SupportGroup("自适应扳机", "\uE7FC");
-            AdaptiveControls(triggerCard, p);
-
-            var lightCard = SupportGroup("灯条", "\uE706");
-            Choice(lightCard, "灯条颜色", ["不接管", "蓝色", "青绿", "紫色", "橙色", "熄灭"], p.Light, v => p.Light = v, 96);
+            AdaptiveControls(triggerCard, draft);
         }
 
+        RefreshDraftFooter();
         Scroll.ChangeView(null, 0, null, true);
         Rise(Page);
     }
@@ -810,14 +831,15 @@ public sealed partial class Dashboard
     string FormatManagedState(Status s, string? currentLabel = null)
     {
         if (!app.Manage) return "当前状态：已关闭（虚拟手柄生效时不会自动隐藏实体手柄）";
-        string cur = currentLabel ?? (app.Paused ? "已暂停" : s.Released ? "原生直连" : s.Raw == null ? "未连接" :
+        string cur = currentLabel ?? (app.Paused ? "已暂停" : !s.Connected ? "未连接" : s.Released ? "原生直连" :
             s.Mode == OutputMode.Direct ? "转换未就绪" : s.Note);
-        return s.Released ? "已释放 · " + cur
+        return !s.Connected ? "等待连接"
+            : s.Released ? "已释放 · " + cur
             : s.Mode == OutputMode.Keyboard ? "键盘模式 · 不隐藏实体手柄"
-            : s.Managed ? "已接管 · " + s.Mode
+            : s.Managed ? "已隐藏实体手柄 · " + s.Mode
             : s.Raw == null ? s.Note
-            : s.Warning == "" ? "等待接管"
-            : "未接管 · " + s.Warning;
+            : s.Warning == "" ? "正在隐藏…"
+            : "未隐藏 · " + s.Warning;
     }
 
     void AddOverclockSection()

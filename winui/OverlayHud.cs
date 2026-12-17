@@ -99,7 +99,7 @@ internal sealed class OverlayHud : IDisposable
         ApplyOverlayExStyles();
 
         backdrop = new GlassBackdrop(window, GlassRole.Hud, dark, level);
-        GlassBackdrop.ApplyWindowCorners(hwnd, round: true);
+        GlassBackdrop.ApplyChrome(hwnd, dark);
 
         orb = new DualCircleOrb(OrbSize.Mini);
         titleText = new TextBlock
@@ -142,7 +142,7 @@ internal sealed class OverlayHud : IDisposable
 
         bloomLayer = new Border
         {
-            CornerRadius = new CornerRadius(11),
+            CornerRadius = new CornerRadius(7),
             IsHitTestVisible = false
         };
 
@@ -150,7 +150,7 @@ internal sealed class OverlayHud : IDisposable
 
         shellBorder = new Border
         {
-            CornerRadius = new CornerRadius(12),
+            CornerRadius = new CornerRadius(8),
             BorderThickness = new Thickness(1),
             RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light,
             Child = layers
@@ -191,14 +191,17 @@ internal sealed class OverlayHud : IDisposable
 
     void ApplySurfaceTheme()
     {
+        double scale = shellBorder.XamlRoot?.RasterizationScale ?? 1.0;
         shellBorder.Background = GlassBackdrop.WindowFallbackFill(dark, level, backdrop.Supported);
-        shellBorder.BorderBrush = GlassBackdrop.SpecularBorder(dark);
+        shellBorder.BorderThickness = GlassBackdrop.HairlineThickness(scale);
+        shellBorder.BorderBrush = GlassBackdrop.WindowHairlineBrush(dark);
     }
 
     internal void Show(string title, string subtitle, Status s, bool paused = false, int durationMs = 1800)
     {
-        bool direct = !paused && s.Released;
-        bool waiting = !paused && !s.Released && (s.Raw == null || s.Mode == OutputMode.Direct);
+        bool connected = s.Connected;
+        bool waiting = !paused && !connected;
+        bool direct = !paused && connected && s.Released;
         Show(title, subtitle, s.Model, s.Released ? OutputMode.Direct : s.Mode, paused, waiting, direct, durationMs);
     }
 

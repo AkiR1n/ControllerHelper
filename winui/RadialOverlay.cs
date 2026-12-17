@@ -237,7 +237,7 @@ internal sealed class RadialOverlay : IDisposable
         };
 
         backdrop = new GlassBackdrop(window, GlassRole.Radial, dark, level);
-        GlassBackdrop.ApplyWindowCorners(hwnd, round: true);
+        GlassBackdrop.ApplyChrome(hwnd, dark);
 
         // --- Left column: vertical glass meter ---
         meterIcon = new FontIcon
@@ -444,13 +444,13 @@ internal sealed class RadialOverlay : IDisposable
 
         bloomLayer = new Border
         {
-            CornerRadius = new CornerRadius(15),
+            CornerRadius = new CornerRadius(7),
             IsHitTestVisible = false
         };
 
         shellBorder = new Border
         {
-            CornerRadius = new CornerRadius(16),
+            CornerRadius = new CornerRadius(8),
             BorderThickness = new Thickness(1),
             RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light,
             Child = new Grid { Children = { bloomLayer, rootGrid } }
@@ -722,7 +722,8 @@ internal sealed class RadialOverlay : IDisposable
                     MicToggled?.Invoke(activeEpoch);
                     break;
                 case RadialActionKind.ToggleHidHide:
-                    HidHideToggled?.Invoke(activeEpoch);
+                    if (!paused && !waiting && currentMode is not (OutputMode.Direct or OutputMode.Keyboard))
+                        HidHideToggled?.Invoke(activeEpoch);
                     break;
                 case RadialActionKind.TestHaptics:
                     HapticTestRequested?.Invoke(activeEpoch);
@@ -996,8 +997,10 @@ internal sealed class RadialOverlay : IDisposable
 
     void RefreshVisuals()
     {
+        double scale = shellBorder.XamlRoot?.RasterizationScale ?? 1.0;
         shellBorder.Background = GlassBackdrop.WindowFallbackFill(dark, level, backdrop.Supported);
-        shellBorder.BorderBrush = GlassBackdrop.SpecularBorder(dark);
+        shellBorder.BorderThickness = GlassBackdrop.HairlineThickness(scale);
+        shellBorder.BorderBrush = GlassBackdrop.WindowHairlineBrush(dark);
 
         Color inColor = ProtocolTheme.InputColor(model, paused, waiting);
         Color previewColor = ProtocolTheme.OutputColor(previewMode, model, false, false);
@@ -1086,7 +1089,7 @@ internal sealed class RadialOverlay : IDisposable
             {
                 node.Button.Background = new SolidColorBrush(
                     dark ? Color.FromArgb(52, 24, 30, 44) : Color.FromArgb(105, 255, 255, 255));
-                node.Button.BorderBrush = GlassBackdrop.SpecularBorder(dark);
+                node.Button.BorderBrush = GlassBackdrop.CardStroke(dark);
                 node.Label.ClearValue(TextBlock.ForegroundProperty);
             }
         }
@@ -1124,7 +1127,10 @@ internal sealed class RadialOverlay : IDisposable
         micGlyph.Glyph = micMuted ? "\uF781" : "\uE720";
         StyleSatellite(micBtn, micMuted, ProtocolTheme.DS4);
 
-        StyleSatellite(hidHideBtn, managed, ProtocolTheme.DS5);
+        bool showHidHide = !paused && !waiting && currentMode is not (OutputMode.Direct or OutputMode.Keyboard);
+        hidHideBtn.Visibility = showHidHide ? Visibility.Visible : Visibility.Collapsed;
+        hidHideBtn.IsEnabled = showHidHide;
+        if (showHidHide) StyleSatellite(hidHideBtn, managed, ProtocolTheme.DS5);
         StyleSatellite(hapticBtn, false, ProtocolTheme.XInput);
     }
 
@@ -1140,7 +1146,7 @@ internal sealed class RadialOverlay : IDisposable
         else
         {
             btn.Background = GlassBackdrop.CardFill(dark, level);
-            btn.BorderBrush = GlassBackdrop.SpecularBorder(dark);
+            btn.BorderBrush = GlassBackdrop.CardStroke(dark);
         }
     }
 

@@ -57,18 +57,10 @@ public sealed partial class Dashboard : UserControl
         InitializeComponent();
 
         backdrop = new GlassBackdrop(window, GlassRole.Flyout, true, app.Look.Glass);
-        GlassBackdrop.ApplyWindowCorners(App.Handle(window), round: true);
+        GlassBackdrop.ApplyChrome(App.Handle(window), true);
 
-        BackBtn.Click += (_, _) =>
-        {
-            if (app.Busy) return;
-            app.Coordinator.CloseCompanion();
-        };
-        CloseBtn.Click += (_, _) =>
-        {
-            if (app.Busy) return;
-            app.Coordinator.CloseCompanion();
-        };
+        BackBtn.Click += async (_, _) => await CloseWithDraftGuardAsync();
+        CloseBtn.Click += async (_, _) => await CloseWithDraftGuardAsync();
 
         MappingTabs.SelectionChanged += (_, _) =>
         {
@@ -94,20 +86,86 @@ public sealed partial class Dashboard : UserControl
 
         Bind.Click += async (_, _) => await Guard(Pick);
         Reset.Click += async (_, _) => await Guard(ResetCurrentProfileAsync);
+        SaveDraftBtn.Click += (_, _) => app.SaveDraft();
+        DiscardDraftBtn.Click += (_, _) => app.DiscardDraft();
         Import.Click += async (_, _) => await Guard(ImportAllAsync);
         Export.Click += async (_, _) => await Guard(ExportAllAsync);
 
-        KeyDown += (_, e) =>
+        KeyDown += async (_, e) =>
         {
+            if (e.Key == VirtualKey.S && !app.Busy &&
+                Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down))
+            {
+                if (app.Draft.IsDirty) app.SaveDraft();
+                e.Handled = true;
+                return;
+            }
             if (e.Key == VirtualKey.Escape && !app.Busy)
             {
-                app.Coordinator.CloseCompanion();
                 e.Handled = true;
+                await CloseWithDraftGuardAsync();
             }
         };
 
-        ConnectLight();
-        Loaded += (_, _) => Rise(Root);
+        Loaded += (_, _) =>
+        {
+            if (XamlRoot != null)
+                ShellBorder.BorderThickness = GlassBackdrop.HairlineThickness(XamlRoot.RasterizationScale);
+            Rise(Root);
+        };
+    }
+
+    async Task CloseWithDraftGuardAsync()
+    {
+        if (app.Busy) return;
+        if (Route is CompanionRoute.Mapping or CompanionRoute.Axes or CompanionRoute.Feel or CompanionRoute.KeyboardMapping && app.Draft.IsDirty)
+        {
+            var choice = await app.ConfirmThreeWayAsync(
+                XamlRoot,
+                RequestedTheme,
+                "有未保存的方案更改",
+                $"「{Edited.Title}」有 {app.Draft.DirtyCount} 项未保存修改，关闭前要怎么处理？");
+            if (choice == App.ThreeWayChoice.Cancel) return;
+            if (choice == App.ThreeWayChoice.Save && !app.SaveDraft()) return;
+            if (choice == App.ThreeWayChoice.Discard) app.DiscardDraft();
+        }
+        app.Coordinator.CloseCompanion();
+    }
+
+    async Task SelectProfileWithGuardAsync(int idx)
+    {
+        if (idx == app.index || app.Busy) return;
+        if (app.Draft.IsDirty)
+        {
+            var choice = await app.ConfirmThreeWayAsync(
+                XamlRoot,
+                RequestedTheme,
+                "切换方案前有未保存更改",
+                $"当前方案「{Edited.Title}」有 {app.Draft.DirtyCount} 项未保存修改。");
+            if (choice == App.ThreeWayChoice.Cancel) return;
+            if (choice == App.ThreeWayChoice.Save && !app.SaveDraft()) return;
+            if (choice == App.ThreeWayChoice.Discard) app.DiscardDraft();
+        }
+        app.Select(idx);
+        if (Route == CompanionRoute.Profiles) BuildEditor();
+    }
+
+    internal void MarkDraftDirty()
+    {
+        RefreshDraftFooter();
+    }
+
+    internal void RefreshDraftFooter()
+    {
+        bool isEditor = Route is CompanionRoute.Mapping or CompanionRoute.Axes or CompanionRoute.Feel or CompanionRoute.KeyboardMapping;
+        if (!isEditor) return;
+        int dirtyCount = app.Draft.Matches(Edited) ? app.Draft.DirtyCount : 0;
+        bool hasDraft = dirtyCount > 0;
+        Saved.Text = hasDraft ? $"{Edited.Title} · {dirtyCount} 项未保存" : "已保存";
+        SaveDraftBtn.Visibility = hasDraft ? Visibility.Visible : Visibility.Collapsed;
+        SaveDraftBtn.IsEnabled = hasDraft;
+        DiscardDraftBtn.Visibility = hasDraft ? Visibility.Visible : Visibility.Collapsed;
+        Reset.Visibility = hasDraft ? Visibility.Collapsed : Visibility.Visible;
     }
 
     internal void PrepareEditor()
@@ -155,11 +213,18 @@ public sealed partial class Dashboard : UserControl
         bool showEditorFooter = route is CompanionRoute.Mapping or CompanionRoute.Axes or CompanionRoute.Feel or CompanionRoute.KeyboardMapping;
         CompanionActions.Visibility = isProfiles || showEditorFooter ? Visibility.Visible : Visibility.Collapsed;
         ProfileFooterLeft.Visibility = Bind.Visibility = isProfiles ? Visibility.Visible : Visibility.Collapsed;
-        Saved.Visibility = Reset.Visibility = showEditorFooter ? Visibility.Visible : Visibility.Collapsed;
+        Saved.Visibility = showEditorFooter ? Visibility.Visible : Visibility.Collapsed;
+        if (!showEditorFooter)
+        {
+            Reset.Visibility = Visibility.Collapsed;
+            SaveDraftBtn.Visibility = Visibility.Collapsed;
+            DiscardDraftBtn.Visibility = Visibility.Collapsed;
+        }
 
         navigating = false;
         Heading();
         BuildEditor();
+        if (showEditorFooter) RefreshDraftFooter();
     }
 
     internal void Navigate(int tab)
@@ -256,27 +321,33 @@ public sealed partial class Dashboard : UserControl
         };
         SwitchRow(topCard, "前台识别到已绑定游戏时自动切换方案", autoToggle);
 
-        bool unboundRecent = !string.IsNullOrEmpty(app.Recent) &&
-            !app.Config.Profiles.Any(p => p.Exe.Equals(app.Recent, StringComparison.OrdinalIgnoreCase));
+        string capturedRecent = app.Recent;
+        bool unboundRecent = !string.IsNullOrEmpty(capturedRecent) &&
+            !app.Config.Profiles.Any(p => p.Exe.Equals(capturedRecent, StringComparison.OrdinalIgnoreCase));
         if (unboundRecent)
         {
             var quickRow = new Grid { ColumnSpacing = 8 };
             quickRow.ColumnDefinitions.Add(new());
             quickRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-            quickRow.Children.Add(new TextBlock
+            var recentLabel = new TextBlock
             {
-                Text = (app.RecentIsForeground ? "前台应用：" : "最近前台：") + Path.GetFileName(app.Recent),
+                Text = "最近使用  " + Path.GetFileName(capturedRecent),
                 FontSize = 12,
                 Opacity = 0.85,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis
-            });
-            var quickBtn = new Button { Content = "+ 一键绑定", Height = 26, Padding = new(10, 0, 10, 0), CornerRadius = new(13), FontSize = 11.5 };
+            };
+            ToolTipService.SetToolTip(recentLabel, capturedRecent);
+            quickRow.Children.Add(recentLabel);
+            var quickBtn = new Button { Content = "+ 绑定并保存", Height = 28, Padding = new(10, 0, 10, 0), CornerRadius = new(4), FontSize = 12 };
+            ToolTipService.SetToolTip(quickBtn, "将默认使用 Xbox 360，游戏运行时生效，并开启自动切换");
             quickBtn.Click += (_, _) =>
             {
-                int idx = app.Config.Bind(app.Recent);
+                if (string.IsNullOrEmpty(capturedRecent) || !capturedRecent.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return;
+                int idx = app.Config.Bind(capturedRecent);
                 app.Reload(idx);
                 app.Change();
+                BuildEditor();
                 app.NotifyHud($"已绑定「{app.Config.Profiles[idx].Title}」", "默认启用 Xbox 360 并开启自动切换");
             };
             Grid.SetColumn(quickBtn, 1);
@@ -288,7 +359,7 @@ public sealed partial class Dashboard : UserControl
         {
             Style = (Style)Resources["Card"],
             Background = GlassBackdrop.CardFill(isDark, app.Look.Glass),
-            BorderBrush = GlassBackdrop.SpecularBorder(isDark),
+            BorderBrush = GlassBackdrop.CardStroke(isDark),
             Child = topCard
         });
 
@@ -384,7 +455,7 @@ public sealed partial class Dashboard : UserControl
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 Padding = new Thickness(10, 9, 8, 9),
                 MinHeight = 56,
-                CornerRadius = new CornerRadius(12),
+                CornerRadius = new CornerRadius(8),
                 BorderThickness = new Thickness(selected ? 1.4 : 1),
                 Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
                 Background = selected
@@ -392,11 +463,11 @@ public sealed partial class Dashboard : UserControl
                     : GlassBackdrop.CardFill(isDark, app.Look.Glass),
                 BorderBrush = selected
                     ? new SolidColorBrush(ProtocolTheme.WithAlpha(modeColor, 180))
-                    : GlassBackdrop.SpecularBorder(isDark),
+                    : GlassBackdrop.CardStroke(isDark),
                 Content = rowGrid
             };
             ToolTipService.SetToolTip(selectBtn, idx == 0 ? "全局默认方案" : $"{p.Title}\n{p.Exe}");
-            selectBtn.Click += (_, _) => app.Select(idx);
+            selectBtn.Click += async (_, _) => await SelectProfileWithGuardAsync(idx);
             Page.Children.Add(selectBtn);
         }
 

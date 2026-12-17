@@ -16,6 +16,165 @@ sealed record Status(string Model="",string Note="正在扫描 USB 与蓝牙…"
     public bool ProbedConnected {get;init;}
     public bool ProbedBluetooth {get;init;}
     public bool PassiveRadialReady {get;init;}
+    public int PassiveBattery {get;init;} = -1;
+    public bool PassiveCharging {get;init;}
+    public bool PassiveFull {get;init;}
+    public bool PassiveFresh {get;init;}
+    public bool PassiveMeasuring {get;init;}
+    public bool PassiveUnavailable {get;init;}
+    public long DeviceGeneration {get;init;}
+    public string DevicePath {get;init;} = "";
+
+    public bool Connected => Raw != null || ProbedConnected;
+    public int EffectiveBattery => Raw is Frame rf ? rf.Battery : (PassiveFresh && PassiveFull ? PassiveBattery : -1);
+    public bool EffectiveCharging => Raw is Frame rf ? rf.Charging : (PassiveFresh && PassiveFull && PassiveCharging);
+}
+
+// Allocation-free ~1 second sliding window rate meter for passive Direct-mode Raw Input sampling.
+// Uses fixed checkpoint ring sampled every ~250 ms; requires >=950 ms baseline before reporting a stable Hz,
+// and resets cleanly on >1500 ms silence or monotonic clock jumps (e.g., sleep/resume).
+sealed class PassiveRateMeter
+{
+    struct Checkpoint { public long TimeMs; public long Total; }
+
+    const int Capacity = 12;
+    const int SampleStepMs = 250;
+    const int SilenceTimeoutMs = 1500;
+    const int JumpResetMs = 2600;
+
+    readonly Checkpoint[] ring = new Checkpoint[Capacity];
+    int head, count;
+    long totalFrames;
+    long firstFrameMs = -1;
+    long lastFrameMs = -1;
+    long lastCheckpointMs = -1;
+
+    public int RateHz { get; private set; }
+    public bool Fresh { get; private set; }
+    public bool Measuring { get; private set; }
+
+    public void Reset()
+    {
+        head = 0;
+        count = 0;
+        totalFrames = 0;
+        firstFrameMs = -1;
+        lastFrameMs = -1;
+        lastCheckpointMs = -1;
+        RateHz = 0;
+        Fresh = false;
+        Measuring = false;
+    }
+
+    public void Record(int frames, long nowMs)
+    {
+        if (frames <= 0)
+        {
+            Tick(nowMs);
+            return;
+        }
+        if (lastFrameMs >= 0 && (nowMs < lastFrameMs || nowMs - lastFrameMs > JumpResetMs))
+            Reset();
+
+        if (firstFrameMs < 0)
+        {
+            firstFrameMs = nowMs;
+            lastCheckpointMs = nowMs;
+            Push(nowMs, 0);
+        }
+
+        totalFrames += frames;
+        lastFrameMs = nowMs;
+        Fresh = true;
+
+        if (nowMs - lastCheckpointMs >= SampleStepMs)
+        {
+            Push(nowMs, totalFrames);
+            lastCheckpointMs = nowMs;
+        }
+
+        Recompute(nowMs);
+    }
+
+    public void Tick(long nowMs)
+    {
+        if (lastFrameMs < 0) return;
+        if (nowMs < lastFrameMs || nowMs - lastFrameMs > SilenceTimeoutMs)
+        {
+            Reset();
+            return;
+        }
+        if (nowMs - lastCheckpointMs >= SampleStepMs)
+        {
+            Push(nowMs, totalFrames);
+            lastCheckpointMs = nowMs;
+        }
+        Recompute(nowMs);
+    }
+
+    void Push(long timeMs, long total)
+    {
+        ring[head] = new Checkpoint { TimeMs = timeMs, Total = total };
+        head = (head + 1) % Capacity;
+        if (count < Capacity) count++;
+    }
+
+    void Recompute(long nowMs)
+    {
+        if (firstFrameMs < 0) { RateHz = 0; Measuring = false; return; }
+        long spanSinceFirst = nowMs - firstFrameMs;
+        if (spanSinceFirst < 950)
+        {
+            RateHz = 0;
+            Measuring = true;
+            return;
+        }
+
+        // Find checkpoint closest to (nowMs - 1000) within [600 ms, 1400 ms] ago.
+        int bestIdx = -1;
+        long bestDiff = long.MaxValue;
+        for (int i = 0; i < count; i++)
+        {
+            var cp = ring[i];
+            long dt = nowMs - cp.TimeMs;
+            if (dt < 600 || dt > 1400) continue;
+            long diff = Math.Abs(dt - 1000);
+            if (diff < bestDiff)
+            {
+                bestDiff = diff;
+                bestIdx = i;
+            }
+        }
+
+        if (bestIdx < 0)
+        {
+            // Fall back to oldest checkpoint within valid window.
+            for (int i = 0; i < count; i++)
+            {
+                var cp = ring[i];
+                long dt = nowMs - cp.TimeMs;
+                if (dt >= 500 && dt <= 2000 && dt > bestDiff || (bestIdx < 0 && dt >= 500 && dt <= 2000))
+                {
+                    bestDiff = dt;
+                    bestIdx = i;
+                }
+            }
+        }
+
+        if (bestIdx >= 0)
+        {
+            var anchor = ring[bestIdx];
+            long dt = nowMs - anchor.TimeMs;
+            long df = totalFrames - anchor.Total;
+            RateHz = dt > 0 && df >= 0 ? (int)Math.Round(df * 1000.0 / dt) : 0;
+            Measuring = false;
+        }
+        else
+        {
+            RateHz = 0;
+            Measuring = true;
+        }
+    }
 }
 
 // Captured after submission. A missing target must never look like a successful remap.
@@ -41,11 +200,13 @@ sealed class Engine : IDisposable
     public volatile Action<long>? RadialOpenRequested;
     public volatile Action<long>? RadialCloseRequested;
     public volatile Action? RadialWakeUi;
-    public volatile bool Calibrate,Restart,GameBarFocused;
+    public volatile bool Calibrate,Restart,GameBarFocused,TelemetryRequested,IsPaused;
 
     long radialEpochCounter;
     long activeRadialEpoch;
     long radialOpeningAtMs;
+    long deviceGenCounter;
+    long manualMicGen;
     volatile bool radialOpening;
     volatile bool radialOpen;
     int lastObservedBits;
@@ -53,6 +214,7 @@ sealed class Engine : IDisposable
 
     public bool RadialOpen => radialOpen;
     public long ActiveRadialEpoch => Interlocked.Read(ref activeRadialEpoch);
+    public void NotifyManualMicToggle() => Interlocked.Increment(ref manualMicGen);
 
     long suspendUntil;
     public void SuspendForRestart(int ms = 1200)
@@ -235,9 +397,11 @@ sealed class Engine : IDisposable
     void Run()
     {
         // Single process-wide Raw Input receiver owned by the engine thread.
-        // Shared cleanly between Direct/Paused passive combo detection and Xbox Game Bar fallback.
+        // Shared cleanly between Direct/Paused passive combo + telemetry sampling and Xbox Game Bar fallback.
         using var rawReceiver = new GameBarInput();
-        var passiveBatch = new List<Frame>(16);
+        var passiveBatch = new List<GameBarInput.RawFrame>(32);
+        var rateMeter = new PassiveRateMeter();
+        string lastSelectedPath = "";
 
         while(!stop.WaitOne(0)){
             try{
@@ -254,51 +418,177 @@ sealed class Engine : IDisposable
                 var initial=Desired;
                 if(initial.Mode==OutputMode.Direct){
                     using var directAudio=new AudioGuard();
+                    long seenMicGen = Interlocked.Read(ref manualMicGen);
+                    int lastSpeaker = initial.Speaker;
+                    bool lastMuteMic = initial.MuteMic;
                     string directWarning="";
-                    void ApplyDirectAudio(){
-                        if(initial.Speaker<0 && !initial.MuteMic)return;
-                        try{directAudio.Apply(initial);directWarning="";}
+                    void ApplyDirectAudio(Profile prof){
+                        if(prof.Speaker<0 && !prof.MuteMic){
+                            directAudio.Dispose();
+                            directWarning="";
+                            return;
+                        }
+                        try{directAudio.Apply(prof);directWarning="";}
                         catch(Exception e){directWarning="音频："+e.Message;Log.Write(e.Message);}
                     }
-                    var probe=Reports.ProbePhysical();
-                    if(probe.Connected)ApplyDirectAudio();
-                    bool wantPassive = RadialMode != RadialTrigger.Disabled || radialOpen || radialOpening;
-                    bool passiveOk = false;
-                    if (wantPassive)
+                    var probe=Reports.ProbePhysical(lastSelectedPath);
+                    if (probe.Path != lastSelectedPath)
                     {
-                        rawReceiver.SetTargetPath("");
-                        passiveOk = rawReceiver.Start();
-                        if (!passiveOk) Log.Write($"直连被动组合键监听注册失败: Win32={rawReceiver.LastError}");
+                        lastSelectedPath = probe.Path;
+                        Interlocked.Increment(ref deviceGenCounter);
                     }
-                    else
+                    long devGen = Interlocked.Read(ref deviceGenCounter);
+                    if(probe.Connected)ApplyDirectAudio(initial);
+
+                    rateMeter.Reset();
+                    int passiveBat = -1;
+                    bool passiveChg = false, passiveFull = false;
+                    int retryStep = 0;
+                    long nextRetryAt = 0;
+                    bool passiveUnavailable = false;
+                    bool loggedRegisterFail = false;
+
+                    bool WantRadial() => RadialMode != RadialTrigger.Disabled || radialOpen || radialOpening;
+                    bool WantTelemetry() => !IsPaused && TelemetryRequested && probe.Connected;
+
+                    void SyncReceiver(long nowTick)
                     {
-                        rawReceiver.Stop();
-                    }
-                    Current=new(Model:probe.Model,Note:"直连",Name:initial.Title,Warning:directWarning){
-                        Released=true,ProbedConnected=probe.Connected,ProbedBluetooth=probe.Bluetooth,PassiveRadialReady=passiveOk
-                    };
-                    long nextProbe=Environment.TickCount64+1500;
-                    while(!Restart && ReferenceEquals(initial,Desired) && !stop.WaitOne(0)){
-                        bool needPassive = RadialMode != RadialTrigger.Disabled || radialOpen || radialOpening;
-                        if (needPassive && !rawReceiver.IsActive)
+                        bool need = WantRadial() || WantTelemetry();
+                        if (need && !rawReceiver.IsActive)
                         {
+                            if (nowTick < nextRetryAt) return;
                             rawReceiver.SetTargetPath("");
-                            passiveOk = rawReceiver.Start();
-                            if (!passiveOk) Log.Write($"直连被动组合键监听注册失败: Win32={rawReceiver.LastError}");
+                            if (rawReceiver.Start())
+                            {
+                                retryStep = 0;
+                                nextRetryAt = 0;
+                                passiveUnavailable = false;
+                                loggedRegisterFail = false;
+                            }
+                            else
+                            {
+                                passiveUnavailable = true;
+                                int delayMs = retryStep == 0 ? 1000 : retryStep == 1 ? 2000 : 5000;
+                                retryStep = Math.Min(retryStep + 1, 2);
+                                nextRetryAt = nowTick + delayMs;
+                                if (!loggedRegisterFail)
+                                {
+                                    loggedRegisterFail = true;
+                                    Log.Write($"直连被动监听注册失败: Win32={rawReceiver.LastError}");
+                                }
+                            }
                         }
-                        else if (!needPassive && rawReceiver.IsActive)
+                        else if (!need && rawReceiver.IsActive)
                         {
                             rawReceiver.Stop();
-                            passiveOk = false;
+                            rateMeter.Reset();
+                            passiveBat = -1;
+                            passiveChg = false;
+                            passiveFull = false;
+                            passiveUnavailable = false;
+                            retryStep = 0;
+                            nextRetryAt = 0;
+                        }
+                    }
+
+                    long startTick = Environment.TickCount64;
+                    SyncReceiver(startTick);
+
+                    Status BuildDirectStatus(Profile prof) => new(
+                        Model: probe.Model,
+                        Note: probe.Connected ? "直连" : "等待 DualSense 接入",
+                        Rate: rateMeter.Fresh ? rateMeter.RateHz : 0,
+                        Name: prof.Title,
+                        Warning: directWarning,
+                        Mode: OutputMode.Direct)
+                    {
+                        Released = true,
+                        ProbedConnected = probe.Connected,
+                        ProbedBluetooth = probe.Bluetooth,
+                        PassiveRadialReady = WantRadial() && rawReceiver.IsActive,
+                        PassiveBattery = passiveFull && rateMeter.Fresh ? passiveBat : -1,
+                        PassiveCharging = passiveFull && rateMeter.Fresh && passiveChg,
+                        PassiveFull = passiveFull && rateMeter.Fresh,
+                        PassiveFresh = rateMeter.Fresh,
+                        PassiveMeasuring = probe.Connected && rawReceiver.IsActive && rateMeter.Measuring,
+                        PassiveUnavailable = probe.Connected && passiveUnavailable,
+                        DeviceGeneration = devGen,
+                        DevicePath = probe.Path
+                    };
+
+                    var currentProfile = initial;
+                    Current = BuildDirectStatus(currentProfile);
+                    var monoClock = Stopwatch.StartNew();
+                    long nextProbe = startTick + 1500;
+                    long nextUiPublish = startTick + 250;
+
+                    while(!Restart && !stop.WaitOne(0)){
+                        var desired = Desired;
+                        if (desired.Mode != OutputMode.Direct) break;
+
+                        // Apply live C-tier audio updates in place without restarting Direct loop or Raw Input receiver.
+                        long curMicGen = Interlocked.Read(ref manualMicGen);
+                        if (curMicGen != seenMicGen)
+                        {
+                            seenMicGen = curMicGen;
+                            directAudio.NoteManualMicOverride();
+                        }
+                        if (!ReferenceEquals(desired, currentProfile))
+                        {
+                            bool audioChanged = desired.Speaker != lastSpeaker || desired.MuteMic != lastMuteMic;
+                            if (desired.MuteMic != lastMuteMic) directAudio.ClearManualMicOverride();
+                            currentProfile = desired;
+                            lastSpeaker = desired.Speaker;
+                            lastMuteMic = desired.MuteMic;
+                            if (audioChanged && probe.Connected)
+                                ApplyDirectAudio(currentProfile);
                         }
 
+                        long tick = Environment.TickCount64;
+                        SyncReceiver(tick);
+
+                        bool deviceChanged = false;
                         if (rawReceiver.IsActive)
                         {
-                            if (rawReceiver.DrainFrames(20, passiveBatch) > 0)
+                            bool wantRadial = WantRadial();
+                            bool wantTelem = WantTelemetry();
+                            if (rawReceiver.DrainFrames(20, passiveBatch, out deviceChanged) > 0)
                             {
-                                long frameNow = Environment.TickCount64;
+                                long frameWall = Environment.TickCount64;
+                                long frameMono = monoClock.ElapsedMilliseconds;
+                                int matchedCount = 0;
                                 for (int i = 0; i < passiveBatch.Count; i++)
-                                    HandleRadialFrame(passiveBatch[i], frameNow, out _, out _, out _, out _);
+                                {
+                                    var item = passiveBatch[i];
+                                    if (wantRadial)
+                                        HandleRadialFrame(item.Frame, frameWall, out _, out _, out _, out _);
+                                    if (wantTelem && probe.Path.Length > 0 &&
+                                        item.DevicePath.Equals(probe.Path, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        matchedCount++;
+                                        if (item.Frame.Full)
+                                        {
+                                            passiveBat = item.Frame.Battery;
+                                            passiveChg = item.Frame.Charging;
+                                            passiveFull = true;
+                                        }
+                                        else
+                                        {
+                                            // Brief BT report has no battery bytes: never inherit stale full battery.
+                                            passiveBat = -1;
+                                            passiveChg = false;
+                                            passiveFull = false;
+                                        }
+                                    }
+                                }
+                                if (matchedCount > 0)
+                                    rateMeter.Record(matchedCount, frameMono);
+                                else if (wantTelem)
+                                    rateMeter.Tick(frameMono);
+                            }
+                            else if (wantTelem)
+                            {
+                                rateMeter.Tick(monoClock.ElapsedMilliseconds);
                             }
                         }
                         else if (stop.WaitOne(25))
@@ -306,26 +596,58 @@ sealed class Engine : IDisposable
                             break;
                         }
 
-                        long tick=Environment.TickCount64;
+                        tick = Environment.TickCount64;
                         if (radialOpening && !radialOpen && tick - Interlocked.Read(ref radialOpeningAtMs) >= RadialOpenAckTimeoutMs)
                         {
                             lock (radialGate) radialOpening = false;
                         }
-                        if(tick<nextProbe)continue;
-                        nextProbe=tick+1500;
-                        var updated=Reports.ProbePhysical();
-                        if(updated.Connected && (!probe.Connected || (probe.Bluetooth && !updated.Bluetooth)))ApplyDirectAudio();
-                        else if(!updated.Connected && probe.Connected){
-                            directAudio.Dispose();
-                            directWarning="";
-                            rawReceiver.InvalidateDevices();
-                            NotifyRadialDisconnect();
+
+                        bool forcePublish = false;
+                        if (deviceChanged || tick >= nextProbe)
+                        {
+                            nextProbe = tick + 1500;
+                            if (deviceChanged)
+                            {
+                                retryStep = 0;
+                                nextRetryAt = 0;
+                            }
+                            var updated = Reports.ProbePhysical(probe.Path);
+                            bool pathSwapped = !updated.Path.Equals(probe.Path, StringComparison.OrdinalIgnoreCase);
+                            if (pathSwapped || updated.Connected != probe.Connected)
+                            {
+                                rateMeter.Reset();
+                                passiveBat = -1;
+                                passiveChg = false;
+                                passiveFull = false;
+                                lastSelectedPath = updated.Path;
+                                devGen = Interlocked.Increment(ref deviceGenCounter);
+                                forcePublish = true;
+                            }
+                            if (updated.Connected && (!probe.Connected || pathSwapped || (probe.Bluetooth && !updated.Bluetooth)))
+                            {
+                                directAudio.ClearManualMicOverride();
+                                ApplyDirectAudio(currentProfile);
+                                forcePublish = true;
+                            }
+                            else if (!updated.Connected && probe.Connected)
+                            {
+                                directAudio.Dispose();
+                                directWarning = "";
+                                rawReceiver.InvalidateDevices();
+                                NotifyRadialDisconnect();
+                                forcePublish = true;
+                            }
+                            if (updated != probe)
+                            {
+                                probe = updated;
+                                forcePublish = true;
+                            }
                         }
-                        if(updated!=probe || Current.Warning!=directWarning || Current.PassiveRadialReady!=passiveOk){
-                            probe=updated;
-                            Current=new(Model:probe.Model,Note:"直连",Name:initial.Title,Warning:directWarning){
-                                Released=true,ProbedConnected=probe.Connected,ProbedBluetooth=probe.Bluetooth,PassiveRadialReady=passiveOk
-                            };
+
+                        if (forcePublish || tick >= nextUiPublish)
+                        {
+                            nextUiPublish = tick + 250;
+                            Current = BuildDirectStatus(currentProfile);
                         }
                     }
                     continue;
@@ -333,6 +655,12 @@ sealed class Engine : IDisposable
                 rawReceiver.Stop();
                 var d=Reports.Find();
                 if(!ReferenceEquals(initial,Desired))continue;
+                string activePath = Reports.NormalizeDevicePath(d.DevicePath);
+                if (!activePath.Equals(lastSelectedPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    lastSelectedPath = activePath;
+                    Interlocked.Increment(ref deviceGenCounter);
+                }
                 bool request=initial.Virtual && initial.Exclusive && initial!=failedExclusive;
                 using var s=new InputStream(d,request,true);
                 try{
@@ -355,9 +683,13 @@ sealed class Engine : IDisposable
         try{filter.Dispose();}catch(Exception e){Log.Write(e.Message);}
     }
 
-    void KeyboardSession(HidDevice d,InputStream stream,Profile p){
+    void KeyboardSession(HidDevice d,InputStream stream,Profile initialProfile){
         using var keys=new KeyboardOutput();
         using var audio=new AudioGuard();
+        var p = initialProfile;
+        long seenMicGen = Interlocked.Read(ref manualMicGen);
+        long devGen = Interlocked.Read(ref deviceGenCounter);
+        string devPath = Reports.NormalizeDevicePath(d.DevicePath);
         string audioWarning="";
         if (p.MuteMic)
         {
@@ -382,11 +714,32 @@ sealed class Engine : IDisposable
         bool matched=false;
         bool wasRadialSuppressed=false;
         try{
-        while(!Restart && !stop.WaitOne(0) && ReferenceEquals(Desired,p)){
+        while(!Restart && !stop.WaitOne(0)){
+            var desired = Desired;
+            if (desired.Mode != OutputMode.Keyboard) break;
+            long curMicGen = Interlocked.Read(ref manualMicGen);
+            if (curMicGen != seenMicGen)
+            {
+                seenMicGen = curMicGen;
+                audio.NoteManualMicOverride();
+            }
+            if (!ReferenceEquals(desired, p))
+            {
+                bool keysChanged = !desired.SameMappingAs(p) || desired.Exe != p.Exe;
+                if (keysChanged) keys.Reset();
+                if (desired.MuteMic != p.MuteMic)
+                {
+                    audio.ClearManualMicOverride();
+                    try { audio.Apply(-1, desired.MuteMic); audioWarning = ""; }
+                    catch (Exception e) { audioWarning = "音频：" + e.Message; Log.Write(e.Message); }
+                }
+                p = desired;
+                pid = -1;
+            }
             int len=stream.Read(raw);
             var received=ObserveInput==null?default:DateTimeOffset.UtcNow;
             if(len==0)throw new IOException("连接已断开");
-            if(Restart || stop.WaitOne(0) || !ReferenceEquals(Desired,p))break;
+            if(Restart || stop.WaitOne(0) || Desired.Mode != OutputMode.Keyboard)break;
             if(!Frame.Parse(raw.AsSpan(0,len),out var frame)){
                 if(!keys.Reset())throw new IOException("键盘松开失败");
                 Report(null);continue;
@@ -402,7 +755,7 @@ sealed class Engine : IDisposable
                 count++;
                 if(now-start>=1000){rate=(int)(count*1000L/(now-start));start=now;count=0;}
                 if(now-ui>=32){
-                    Current=new(model,"键盘 · 轮盘菜单",frame,Rate:rate,Name:p.Title,Warning:audioWarning,Mode:OutputMode.Keyboard);
+                    Current=new(model,"键盘 · 轮盘菜单",frame,Rate:rate,Name:p.Title,Warning:audioWarning,Mode:OutputMode.Keyboard){DeviceGeneration=devGen,DevicePath=devPath};
                     ui=now;
                 }
                 continue;
@@ -424,7 +777,7 @@ sealed class Engine : IDisposable
             count++;
             if(now-start>=1000){rate=(int)(count*1000L/(now-start));start=now;count=0;}
             if(now-ui>=32){
-                Current=new(model,allowed?"键盘":"键盘 · 等待前台",guarded,Rate:rate,Name:p.Title,Warning:audioWarning,Mode:OutputMode.Keyboard);
+                Current=new(model,allowed?"键盘":"键盘 · 等待前台",guarded,Rate:rate,Name:p.Title,Warning:audioWarning,Mode:OutputMode.Keyboard){DeviceGeneration=devGen,DevicePath=devPath};
                 ui=now;
             }
         }
@@ -447,6 +800,9 @@ sealed class Engine : IDisposable
         string filterWarning="";
         ITarget? target=null;
         using var audio=new AudioGuard();
+        long seenMicGen = Interlocked.Read(ref manualMicGen);
+        long devGen = Interlocked.Read(ref deviceGenCounter);
+        string devPath = Reports.NormalizeDevicePath(d.DevicePath);
         var mapper=new Mapper();
         var guide=new GuideSwitch();
         var navigation=GuideSwitch.Navigation();
@@ -526,48 +882,79 @@ sealed class Engine : IDisposable
                 var wallNow=Environment.TickCount64;
                 var desired=Desired;
                 if(!desired.Virtual || request!=(desired.Exclusive && desired!=failedExclusive))break;
-                bool change=desired!=last;
+                long curMicGen = Interlocked.Read(ref manualMicGen);
+                if (curMicGen != seenMicGen)
+                {
+                    seenMicGen = curMicGen;
+                    audio.NoteManualMicOverride();
+                }
+                bool change=!ReferenceEquals(desired, last);
+                bool liveOnlyDelta = false;
                 if(change){
-                    warning=request && !stream.Locked?"独占失败，已使用共享读取。其他程序可能正在使用手柄。":"";
-                    bool keepXbox=desired.Xbox && target is Xbox;
-                    if(!keepXbox && (last?.Mode!=desired.Mode || (target is Xbox && !desired.Managed)))Reset();
-                    effective=desired;
-                    if(desired.Virtual && target==null){
-                        if(bt && !f.Full)stream.EnableMotion();
-                        try{
-                            target=desired.Mode switch {
-                                OutputMode.XInput=>new Xbox(),
-                                OutputMode.DS4=>new DualShock(),
-                                OutputMode.DSE or OutputMode.DS5=>new VirtualSense(desired.Mode==OutputMode.DSE),
-                                _=>throw new InvalidOperationException()
-                            };
-                        }catch(Exception e){
-                            if(desired.Managed && !desired.Xbox){
-                                Log.Write(desired.ModeName+" 回退 XInput："+e.Message);
-                                target=new Xbox();
-                            }else{
-                                warning=e is IOException?e.Message:desired.ModeName+" 启动失败，请检查 "+
-                                    (desired.Mode is OutputMode.DS4 or OutputMode.XInput?"ViGEmBus":"HIDMaestro")+" · "+e.GetType().Name;
-                                Log.Write(e.ToString());
-                                if(stream.Locked){failedExclusive=desired;return;}
+                    bool sameSession = last != null
+                        && desired.Mode == last.Mode
+                        && desired.Managed == last.Managed
+                        && desired.Exclusive == last.Exclusive
+                        && target != null;
+                    liveOnlyDelta = sameSession && desired.SameMappingAs(last);
+
+                    if (liveOnlyDelta)
+                    {
+                        bool fallbackActive = target is Xbox && !desired.Xbox;
+                        effective = fallbackActive ? desired with { Mode = OutputMode.XInput } : desired;
+                        if (desired.MuteMic != last!.MuteMic) audio.ClearManualMicOverride();
+                        if (effective.Speaker != last.Speaker || effective.MuteMic != last.MuteMic)
+                        {
+                            try { audio.Apply(effective); }
+                            catch (Exception e) { warning = "音频：" + e.Message; Log.Write(e.Message); }
+                        }
+                        if (effective.Rumble != last.Rumble || effective.Light != last.Light)
+                            pendingFeedback = true;
+                        last = desired;
+                    }
+                    else
+                    {
+                        warning=request && !stream.Locked?"独占失败，已使用共享读取。其他程序可能正在使用手柄。":"";
+                        bool keepXbox=desired.Xbox && target is Xbox;
+                        if(!keepXbox && (last?.Mode!=desired.Mode || (target is Xbox && !desired.Managed)))Reset();
+                        effective=desired;
+                        if(desired.Virtual && target==null){
+                            if(bt && !f.Full)stream.EnableMotion();
+                            try{
+                                target=desired.Mode switch {
+                                    OutputMode.XInput=>new Xbox(),
+                                    OutputMode.DS4=>new DualShock(),
+                                    OutputMode.DSE or OutputMode.DS5=>new VirtualSense(desired.Mode==OutputMode.DSE),
+                                    _=>throw new InvalidOperationException()
+                                };
+                            }catch(Exception e){
+                                if(desired.Managed && !desired.Xbox){
+                                    Log.Write(desired.ModeName+" 回退 XInput："+e.Message);
+                                    target=new Xbox();
+                                }else{
+                                    warning=e is IOException?e.Message:desired.ModeName+" 启动失败，请检查 "+
+                                        (desired.Mode is OutputMode.DS4 or OutputMode.XInput?"ViGEmBus":"HIDMaestro")+" · "+e.GetType().Name;
+                                    Log.Write(e.ToString());
+                                    if(stream.Locked){failedExclusive=desired;return;}
+                                }
                             }
                         }
+                        if(target is Xbox && !desired.Xbox){
+                            effective=desired with{Mode=OutputMode.XInput};
+                            warning=desired.ModeName+" 不可用，已切至 XInput。请检查驱动与管理员权限。";
+                        }
+                        if(!desired.Managed || target==null){
+                            filter.Release();
+                            filterWarning="";
+                        }
+                        if(last==null || effective.Speaker!=last.Speaker || effective.MuteMic!=last.MuteMic){
+                            if (last != null && effective.MuteMic != last.MuteMic) audio.ClearManualMicOverride();
+                            try{audio.Apply(effective);}catch(Exception e){warning+=" 音频："+e.Message;Log.Write(e.Message);}
+                        }
+                        mapper=new Mapper{PitchBias=mapper.PitchBias,YawBias=mapper.YawBias};
+                        last=desired;
+                        ui=-100;
                     }
-                    if(target is Xbox && !desired.Xbox){
-                        effective=desired with{Mode=OutputMode.XInput};
-                        warning=desired.ModeName+" 不可用，已切至 XInput。请检查驱动与管理员权限。";
-                    }
-                    if(!desired.Managed || target==null){
-                        filter.Release();
-                        filterWarning="";
-                    }
-                    if(last==null || effective.Speaker!=last.Speaker || effective.MuteMic!=last.MuteMic){
-                        audio.Dispose();
-                        try{audio.Apply(effective);}catch(Exception e){warning+=" 音频："+e.Message;Log.Write(e.Message);}
-                    }
-                    mapper=new Mapper{PitchBias=mapper.PitchBias,YawBias=mapper.YawBias};
-                    last=desired;
-                    ui=-100;
                 }
                 var p=effective;
                 if(Calibrate){
@@ -605,7 +992,7 @@ sealed class Engine : IDisposable
                     if(now-start>=1000){rate=(int)Math.Round(count*1000d/(now-start));count=0;start=now;}
                     if(now-ui>=32){
                         string note=target==null?"转换未就绪":p.ModeName+" · 轮盘菜单";
-                        Current=new(model,note,f,default,rate,target!=null && p.Xbox,p.Title,filterWarning!=""?filterWarning:warning,target==null?OutputMode.Direct:p.Mode,filter.Active,false){OverlayInput=fromOverlay};
+                        Current=new(model,note,f,default,rate,target!=null && p.Xbox,p.Title,filterWarning!=""?filterWarning:warning,target==null?OutputMode.Direct:p.Mode,filter.Active,false){OverlayInput=fromOverlay,DeviceGeneration=devGen,DevicePath=devPath};
                         ui=now;
                     }
                     continue;
@@ -651,7 +1038,7 @@ sealed class Engine : IDisposable
                     target.Submit(sent,submitRaw,touch);
                     var submitted=ObserveInput==null?default:DateTimeOffset.UtcNow;
                     mapped=sent;
-                    if(p.Managed && (change || now>=checkFilter)){
+                    if(p.Managed && ((change && !liveOnlyDelta) || now>=checkFilter)){
                         checkFilter=now+3000;
                         try{
                             if(!filter.Active)filter.Start(d.DevicePath);
@@ -689,7 +1076,7 @@ sealed class Engine : IDisposable
                 if(now-ui>=32){
                     string note=target==null?"转换未就绪":
                         calEnd>0?"正在校准，请保持静止":p.ModeName+(bar?" · Game Bar":filter.Active?" · 全局接管":!f.Full?" · 基础报告":stream.Locked?" · 独占":" · 已连接");
-                    Current=new(model,note,guarded,mapped,rate,target!=null && p.Xbox,p.Title,filterWarning!=""?filterWarning:warning,target==null?OutputMode.Direct:p.Mode,filter.Active,touch){OverlayInput=fromOverlay};
+                    Current=new(model,note,guarded,mapped,rate,target!=null && p.Xbox,p.Title,filterWarning!=""?filterWarning:warning,target==null?OutputMode.Direct:p.Mode,filter.Active,touch){OverlayInput=fromOverlay,DeviceGeneration=devGen,DevicePath=devPath};
                     ui=now;
                 }
             }

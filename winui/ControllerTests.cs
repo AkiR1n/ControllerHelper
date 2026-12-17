@@ -111,7 +111,7 @@ public sealed partial class Dashboard
         }
         scope.SelectionChanged+=(_,_)=>Show();
         Show();
-        Hint(container,profile.Virtual?"滑块调整后 0.2 秒即时写入手柄，边扣 L2/R2 边调手感。起点每档 10%，阻力分 8 级。":"切到虚拟手柄后，自适应扳机设置才会生效。");
+        Hint(container,profile.Virtual?"调整后点击右下角「保存」写入当前方案（全局覆盖开关单独保存）。起点每档 10%，阻力分 8 级。":"切到虚拟手柄后，自适应扳机设置才会生效。");
     }
 
     void Effects(StackPanel host,Profile profile,bool global,TriggerPair initial,ToggleSwitch? enabled){
@@ -138,11 +138,17 @@ public sealed partial class Dashboard
             bool anyStyle=values[0].Style!=TriggerStyle.Off || right.Style!=TriggerStyle.Off;
             var pair=new TriggerPair(global?enableFlag:anyStyle,values[0],right){Synchronized=sync.IsOn};
             try{
-                if(global)app.SetTriggers(pair);
-                else{profile.Resistance=0;profile.TriggerEffects=pair;app.Change();}
+                if(global){
+                    app.SetTriggers(pair);
+                    state.Text=pair.Enabled?"全局覆盖已保存":"已关闭";
+                }else{
+                    profile.Resistance=0;
+                    profile.TriggerEffects=pair;
+                    MarkDraftDirty();
+                    state.Text=pair.Enabled?(app.Triggers.Enabled?"待保存（当前被全局覆盖）":"已修改，点击「保存」生效"):"已关闭（待保存）";
+                }
                 initial=pair;
                 AxisView?.Refresh();
-                state.Text=pair.Enabled?(!global && app.Triggers.Enabled?"已保存（全局覆盖中）":"已实时写入手柄"):"已关闭";
             }catch(Exception e){
                 if(enabled!=null){restoring=true;enabled.IsOn=initial.Enabled;restoring=false;}
                 state.Text="保存失败";Log.Write(e.Message);
@@ -150,7 +156,11 @@ public sealed partial class Dashboard
         }
 
         void ScheduleCommit(){
-            state.Text="正在写入手柄…";
+            if(!global){
+                Commit(true);
+                return;
+            }
+            state.Text="正在保存全局覆盖…";
             pendingTriggerCommit=()=>Commit(enabled?.IsOn??true);
             triggerDebounce?.Stop();
             triggerDebounce=DispatcherQueue.CreateTimer();

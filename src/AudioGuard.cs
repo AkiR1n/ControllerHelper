@@ -11,6 +11,14 @@ using NAudio.Wave;
 
 namespace ControllerHelper;
 
+internal enum EndpointState
+{
+    Missing = 0,
+    Unique = 1,
+    Ambiguous = 2,
+    Error = 3
+}
+
 internal sealed record AudioHealth(
     bool Found,
     bool HasRender,
@@ -23,14 +31,30 @@ internal sealed record AudioHealth(
     bool MicMuted,
     bool DefaultRenderHijacked,
     bool DefaultCaptureHijacked,
-    string DeviceName);
+    string DeviceName,
+    EndpointState RenderState = EndpointState.Missing,
+    EndpointState CaptureState = EndpointState.Missing,
+    bool VolumeValid = false,
+    bool MicMuteValid = false,
+    bool InspectFailed = false,
+    string RenderId = "",
+    string CaptureId = "");
 
 internal sealed class AudioGuard : IDisposable
 {
     static readonly AudioHealth Empty = new(false, false, false, 0, 0u, false, 0, false, false, false, false, "");
+    static readonly AudioHealth Failed = new(false, false, false, 0, 0u, false, 0, false, false, false, false, "",
+        EndpointState.Error, EndpointState.Error, false, false, true);
 
-    readonly List<Action> restore = new();
-    readonly List<MMDevice> devices = new();
+    MMDevice? renderDevice;
+    MMDevice? captureDevice;
+    string renderId = "";
+    string captureId = "";
+    bool renderOwned;
+    float renderSavedVol;
+    float renderLastWritten;
+    bool captureOwned;
+    bool manualMicOverride;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi, Pack = 2)]
     internal sealed class QuadPcmWaveFormat : WaveFormat
@@ -83,45 +107,70 @@ internal sealed class AudioGuard : IDisposable
         try
         {
             using var enumerator = new MMDeviceEnumerator();
-            bool hasRender = false, hasCapture = false;
+            int renderCount = 0, captureCount = 0;
             int channels = 0, volumePercent = 0;
             uint channelMask = 0u;
             bool renderMuted = false, micMuted = false;
-            string deviceName = "";
+            bool volumeValid = false, micMuteValid = false;
+            string deviceName = "", renderId = "", captureId = "";
 
             foreach (var d in enumerator.EnumerateAudioEndPoints(DataFlow.All, DeviceState.Active))
             {
                 using (d)
                 {
                     if (!IsDualSense(d)) continue;
-                    if (d.DataFlow == DataFlow.Render && !hasRender)
+                    if (d.DataFlow == DataFlow.Render)
                     {
-                        hasRender = true;
-                        deviceName = d.FriendlyName;
-                        try
+                        renderCount++;
+                        if (renderCount == 1)
                         {
-                            using var client = d.AudioClient;
-                            var mix = client.MixFormat;
-                            channels = mix.Channels;
-                            channelMask = ReadChannelMask(mix);
+                            deviceName = d.FriendlyName;
+                            renderId = d.ID;
+                            try
+                            {
+                                using var client = d.AudioClient;
+                                var mix = client.MixFormat;
+                                channels = mix.Channels;
+                                channelMask = ReadChannelMask(mix);
+                            }
+                            catch { }
+                            try
+                            {
+                                var vol = d.AudioEndpointVolume;
+                                volumePercent = Math.Clamp((int)Math.Round(vol.MasterVolumeLevelScalar * 100f), 0, 100);
+                                renderMuted = vol.Mute;
+                                volumeValid = true;
+                            }
+                            catch { }
                         }
-                        catch { }
-                        try
-                        {
-                            var vol = d.AudioEndpointVolume;
-                            volumePercent = Math.Clamp((int)Math.Round(vol.MasterVolumeLevelScalar * 100f), 0, 100);
-                            renderMuted = vol.Mute;
-                        }
-                        catch { }
                     }
-                    else if (d.DataFlow == DataFlow.Capture && !hasCapture)
+                    else if (d.DataFlow == DataFlow.Capture)
                     {
-                        hasCapture = true;
-                        if (string.IsNullOrEmpty(deviceName)) deviceName = d.FriendlyName;
-                        try { micMuted = d.AudioEndpointVolume.Mute; }
-                        catch { }
+                        captureCount++;
+                        if (captureCount == 1)
+                        {
+                            if (string.IsNullOrEmpty(deviceName)) deviceName = d.FriendlyName;
+                            captureId = d.ID;
+                            try
+                            {
+                                micMuted = d.AudioEndpointVolume.Mute;
+                                micMuteValid = true;
+                            }
+                            catch { }
+                        }
                     }
                 }
+            }
+
+            var renderState = renderCount == 0 ? EndpointState.Missing : renderCount == 1 ? EndpointState.Unique : EndpointState.Ambiguous;
+            var captureState = captureCount == 0 ? EndpointState.Missing : captureCount == 1 ? EndpointState.Unique : EndpointState.Ambiguous;
+            if (renderState != EndpointState.Unique)
+            {
+                channels = 0; channelMask = 0u; volumePercent = 0; renderMuted = false; volumeValid = false; renderId = "";
+            }
+            if (captureState != EndpointState.Unique)
+            {
+                micMuted = false; micMuteValid = false; captureId = "";
             }
 
             bool defaultRenderHijacked = false;
@@ -146,18 +195,77 @@ internal sealed class AudioGuard : IDisposable
             }
             catch { }
 
-            bool found = hasRender || hasCapture;
+            bool hasRender = renderState == EndpointState.Unique;
+            bool hasCapture = captureState == EndpointState.Unique;
+            bool found = renderCount > 0 || captureCount > 0;
             bool quad = hasRender && IsQuadraphonic(channels, channelMask);
             return new AudioHealth(
                 found, hasRender, hasCapture,
                 channels, channelMask, quad,
                 volumePercent, renderMuted, micMuted,
                 defaultRenderHijacked, defaultCaptureHijacked,
-                deviceName);
+                deviceName,
+                renderState, captureState,
+                volumeValid, micMuteValid, false,
+                renderId, captureId);
         }
         catch
         {
-            return Empty;
+            return Failed;
+        }
+    }
+
+    static (MMDevice? Device, string? Error) FindUniqueCaptureEndpoint()
+    {
+        using var enumerator = new MMDeviceEnumerator();
+        MMDevice? mic = null;
+        try
+        {
+            foreach (var d in enumerator.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active))
+            {
+                if (!IsDualSense(d)) { d.Dispose(); continue; }
+                if (mic != null)
+                {
+                    d.Dispose();
+                    mic.Dispose();
+                    return (null, "检测到多个 DualSense 麦克风，请只连接一只手柄。");
+                }
+                mic = d;
+            }
+            if (mic == null)
+                return (null, "未找到 DualSense USB 麦克风。");
+            return (mic, null);
+        }
+        catch
+        {
+            mic?.Dispose();
+            throw;
+        }
+    }
+
+    // Explicit user action on the DualSense USB microphone endpoint with readback verification.
+    public static (bool Ok, bool Muted, string Message) SetMicMuteExplicit(bool mute)
+    {
+        MMDevice? mic = null;
+        try
+        {
+            string? err;
+            (mic, err) = FindUniqueCaptureEndpoint();
+            if (mic == null) return (false, false, err ?? "未找到手柄麦克风");
+            var vol = mic.AudioEndpointVolume;
+            vol.Mute = mute;
+            bool actual = vol.Mute;
+            if (actual != mute)
+                return (false, actual, "系统未接受麦克风状态修改。");
+            return (true, actual, actual ? "手柄麦克风已静音" : "手柄麦克风已开启");
+        }
+        catch (Exception ex)
+        {
+            return (false, false, "无法修改麦克风状态：" + ex.Message);
+        }
+        finally
+        {
+            mic?.Dispose();
         }
     }
 
@@ -283,7 +391,7 @@ internal sealed class AudioGuard : IDisposable
                 return "触觉播放超时，请检查手柄音频设备。";
             }
             var error = done.Task.Result;
-            return error == null ? "4 声道左右触觉脉冲已发送。" : "触觉播放出错 · " + error.Message;
+            return error == null ? "已发送，感到先左后右了吗？" : "振动测试出错 · " + error.Message;
         }
         finally
         {
@@ -363,13 +471,79 @@ internal sealed class AudioGuard : IDisposable
         return string.Join(" · ", labels);
     }
 
+    public void NoteManualMicOverride() => manualMicOverride = true;
+
+    public void ClearManualMicOverride() => manualMicOverride = false;
+
     public void Apply(Profile p) => Apply(p.Speaker, p.MuteMic);
 
+    // Persistent session-scoped audio takeover: dragging volume sliders updates the active endpoint
+    // in place without disposing and bouncing back to the saved baseline between frames.
     public void Apply(int speaker, bool muteMic)
     {
-        Dispose();
-        if (speaker < 0 && !muteMic) return;
+        if (speaker < 0 && !muteMic)
+        {
+            Dispose();
+            return;
+        }
+
+        if (speaker < 0) ReleaseRender();
+        if (!muteMic) ReleaseCapture();
+
+        bool needRender = speaker >= 0;
+        bool needCapture = muteMic && !manualMicOverride;
+
+        if ((needRender && renderDevice == null) || (needCapture && captureDevice == null))
+        {
+            EnsureEndpoints(needRender, needCapture);
+        }
+
+        if (needRender && renderDevice != null)
+        {
+            try
+            {
+                var vol = renderDevice.AudioEndpointVolume;
+                float target = Math.Clamp(speaker, 0, 100) / 100f;
+                if (!renderOwned)
+                {
+                    renderSavedVol = vol.MasterVolumeLevelScalar;
+                    renderOwned = true;
+                }
+                vol.MasterVolumeLevelScalar = target;
+                renderLastWritten = vol.MasterVolumeLevelScalar;
+            }
+            catch
+            {
+                ReleaseRender(restoreBaseline: false);
+                throw;
+            }
+        }
+
+        if (needCapture && captureDevice != null)
+        {
+            try
+            {
+                var vol = captureDevice.AudioEndpointVolume;
+                if (!captureOwned && !vol.Mute)
+                {
+                    vol.Mute = true;
+                    captureOwned = true;
+                }
+            }
+            catch
+            {
+                ReleaseCapture(restoreBaseline: false);
+                throw;
+            }
+        }
+    }
+
+    void EnsureEndpoints(bool needRender, bool needCapture)
+    {
         using var enumerator = new MMDeviceEnumerator();
+        MMDevice? foundRender = null;
+        MMDevice? foundCapture = null;
+        int renderCount = 0, captureCount = 0;
         try
         {
             foreach (var d in enumerator.EnumerateAudioEndPoints(DataFlow.All, DeviceState.Active))
@@ -377,45 +551,109 @@ internal sealed class AudioGuard : IDisposable
                 bool keep;
                 try { keep = IsDualSense(d); }
                 catch { d.Dispose(); throw; }
-                if (keep) devices.Add(d);
+                if (!keep) { d.Dispose(); continue; }
+
+                if (d.DataFlow == DataFlow.Render)
+                {
+                    renderCount++;
+                    if (needRender && renderCount == 1) foundRender = d;
+                    else d.Dispose();
+                }
+                else if (d.DataFlow == DataFlow.Capture)
+                {
+                    captureCount++;
+                    if (needCapture && captureCount == 1) foundCapture = d;
+                    else d.Dispose();
+                }
                 else d.Dispose();
             }
-            if (devices.Count == 0 || devices.GroupBy(d => d.DataFlow).Any(g => g.Count() > 1))
-                throw new IOException("未找到唯一的 DualSense 音频端点");
-            if (speaker < 0 && muteMic && !devices.Any(d => d.DataFlow == DataFlow.Capture))
-                throw new IOException("未找到 DualSense USB 麦克风设备");
 
-            foreach (var d in devices)
+            if (needRender && renderCount > 1)
+                throw new IOException("检测到多个 DualSense 扬声器，请只连接一只手柄");
+            if (needCapture && captureCount > 1)
+                throw new IOException("检测到多个 DualSense 麦克风，请只连接一只手柄");
+            if (needRender && renderCount == 0 && !needCapture)
+                throw new IOException("未找到 DualSense USB 音频设备");
+            if (needCapture && captureCount == 0 && !needRender)
+                throw new IOException("未找到 DualSense USB 麦克风设备");
+            if (needRender && needCapture && renderCount == 0 && captureCount == 0)
+                throw new IOException("未找到 DualSense USB 音频设备");
+
+            if (needRender && foundRender != null)
             {
-                var volume = d.AudioEndpointVolume;
-                if (d.DataFlow == DataFlow.Render && speaker >= 0)
+                if (renderDevice == null || !string.Equals(renderId, foundRender.ID, StringComparison.OrdinalIgnoreCase))
                 {
-                    float old = volume.MasterVolumeLevelScalar;
-                    volume.MasterVolumeLevelScalar = Math.Clamp(speaker, 0, 100) / 100f;
-                    float set = volume.MasterVolumeLevelScalar;
-                    restore.Add(() => { if (Math.Abs(volume.MasterVolumeLevelScalar - set) < .001f) volume.MasterVolumeLevelScalar = old; });
+                    ReleaseRender(restoreBaseline: true);
+                    renderDevice = foundRender;
+                    renderId = foundRender.ID;
+                    foundRender = null;
                 }
-                if (d.DataFlow == DataFlow.Capture && muteMic && !volume.Mute)
+            }
+            if (needCapture && foundCapture != null)
+            {
+                if (captureDevice == null || !string.Equals(captureId, foundCapture.ID, StringComparison.OrdinalIgnoreCase))
                 {
-                    volume.Mute = true;
-                    restore.Add(() => { if (volume.Mute) volume.Mute = false; });
+                    ReleaseCapture(restoreBaseline: true);
+                    captureDevice = foundCapture;
+                    captureId = foundCapture.ID;
+                    foundCapture = null;
                 }
             }
         }
-        catch
+        finally
         {
-            Dispose();
-            throw;
+            foundRender?.Dispose();
+            foundCapture?.Dispose();
         }
+    }
+
+    void ReleaseRender(bool restoreBaseline = true)
+    {
+        if (renderDevice != null)
+        {
+            if (restoreBaseline && renderOwned)
+            {
+                try
+                {
+                    var vol = renderDevice.AudioEndpointVolume;
+                    if (Math.Abs(vol.MasterVolumeLevelScalar - renderLastWritten) < 0.005f)
+                        vol.MasterVolumeLevelScalar = renderSavedVol;
+                }
+                catch (Exception e) { Log.Write(e.Message); }
+            }
+            try { renderDevice.Dispose(); } catch { }
+            renderDevice = null;
+        }
+        renderId = "";
+        renderOwned = false;
+        renderSavedVol = 0f;
+        renderLastWritten = 0f;
+    }
+
+    void ReleaseCapture(bool restoreBaseline = true)
+    {
+        if (captureDevice != null)
+        {
+            if (restoreBaseline && captureOwned)
+            {
+                try
+                {
+                    var vol = captureDevice.AudioEndpointVolume;
+                    if (vol.Mute) vol.Mute = false;
+                }
+                catch (Exception e) { Log.Write(e.Message); }
+            }
+            try { captureDevice.Dispose(); } catch { }
+            captureDevice = null;
+        }
+        captureId = "";
+        captureOwned = false;
+        manualMicOverride = false;
     }
 
     public void Dispose()
     {
-        foreach (var action in restore)
-            try { action(); } catch (Exception e) { Log.Write(e.Message); }
-        restore.Clear();
-        foreach (var d in devices)
-            try { d.Dispose(); } catch (Exception e) { Log.Write(e.Message); }
-        devices.Clear();
+        ReleaseRender(restoreBaseline: true);
+        ReleaseCapture(restoreBaseline: true);
     }
 }

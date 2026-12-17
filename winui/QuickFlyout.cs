@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.UI.Dispatching;
@@ -15,10 +14,19 @@ using Windows.UI;
 
 namespace ControllerHelper;
 
-// Primary Tray-First UI (392x552): the single main surface of ControllerHelper.
-// Scroll the Output Orb (with top-to-bottom / bottom-to-top vertical color-gradient wipe)
-// or click the right vertical rail to switch modes; mode-specific settings sit directly below;
-// Button Mapping, Per-Game Profiles, Advanced Feel, Settings, and Logs pop out in the Companion panel.
+internal enum OrbDrawerKind
+{
+    None = 0,
+    Input = 1,
+    Output = 2
+}
+
+// Primary Tray-First UI supporting two user-selectable layouts:
+// 1) PanelLayout.Standard (392 DIP, default): clean Win11 Fluent 2 flyout with dual orbs, auto-reveal protocol rail,
+//    real Hz telemetry, compact 3-row Direct audio card, and 2.5s A-tier mode switch guard.
+// 2) PanelLayout.Orbs (272x188 resting): ultra-minimal pure dual-orb jewel with zero resting text;
+//    clicking Back (Input) or Front (Output) orb expands a focused compact drawer downward while complex editors
+//    open in the 448x552 side Companion window.
 internal sealed class QuickFlyout : UserControl
 {
     static readonly FontFamily IconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
@@ -30,8 +38,10 @@ internal sealed class QuickFlyout : UserControl
     readonly Border shellBorder;
     readonly Border bloomLayer;
     readonly Grid rootGrid;
+    readonly Grid frameLayout;
 
-    // Row 1: Header
+    // Header (Standard only)
+    readonly Grid dragHeader;
     readonly Button profileButton;
     readonly ProtocolSwatch profileSwatch;
     readonly TextBlock profileNameText;
@@ -41,34 +51,59 @@ internal sealed class QuickFlyout : UserControl
     readonly FontIcon pauseIcon;
     readonly Button hideButton;
 
-    // Row 2: Hero Living Dual-Orb + Vertical Protocol Rail
+    // Pure-Orb hover/focus left rail + pinned dot indicator
+    readonly StackPanel pureLeftRail;
+    readonly Button purePauseBtn;
+    readonly FontIcon purePauseIcon;
+    readonly Button pureProfileBtn;
+    readonly Button pureMoreBtn;
+    readonly MenuFlyout pureMoreMenu;
+    readonly ToggleMenuFlyoutItem purePinMenuItem;
+    readonly FontIcon purePinBadge;
+
+    // Hero Living Dual-Orb + Auto-Reveal Vertical Protocol Rail
+    readonly Grid heroCanvasRow;
     internal readonly DualCircleOrb Orb;
     readonly StackPanel railPanel;
     OutputMode[] activeModes = [];
     Button[] railButtons = [];
     Border[] railRings = [];
     ProtocolSwatch[] railSwatches = [];
+    bool railHovered;
+    bool railFocused;
+    bool orbOutputHovered;
+    bool pureWindowHovered;
+    readonly Microsoft.UI.Dispatching.DispatcherQueueTimer railHideTimer;
 
-    // Row 3: Readout + Preview/Hint
+    // Standard Readout + 2.5s Candidate Banner
+    readonly StackPanel readoutBlock;
     readonly TextBlock readoutIn;
     readonly TextBlock readoutOut;
-    readonly TextBlock readoutHint;
+    readonly StackPanel previewStatusLine;
+    readonly TextBlock previewStatusText;
     readonly Button inlinePreviewBtn;
 
-    // Row 4: Telemetry & HidHide Strip
+    readonly Border candidateBar;
+    readonly TextBlock candidateText;
+    readonly Button candidateConfirmBtn;
+    readonly Button candidateCancelBtn;
+
+    // Pure-Orb transient candidate badge (only visible during 2.5s countdown)
+    readonly Border pureCandidatePill;
+    readonly TextBlock pureCandidateText;
+
+    // Standard Telemetry & HidHide Strip (HidHide collapsed in Direct/Keyboard/Paused/Waiting)
+    readonly Grid telemetryRow;
+    readonly ColumnDefinition telemetryShieldCol;
     readonly Border hwPill;
     readonly TextBlock hwText;
     readonly Button shieldPill;
     readonly FontIcon shieldGlyph;
     readonly TextBlock shieldText;
 
-    // Contextual Banners
-    readonly Border bindBanner;
-    readonly TextBlock bindGameName;
-    readonly Button quickBindButton;
     internal readonly InfoBar Notice;
 
-    // Row 5: Mode-Adaptive Inline Settings Cards
+    // Standard Mode-Adaptive Inline Settings Cards
     readonly Border virtualCard;
     internal readonly PageSlider RumbleSlider;
     readonly TextBlock rumbleVal;
@@ -76,37 +111,73 @@ internal sealed class QuickFlyout : UserControl
     readonly PageSlider virtualSpeakerSlider;
     readonly TextBlock virtualSpeakerVal;
     readonly Button virtualMicBtn;
-    readonly ToggleSwitch touchMouseToggle;
-    readonly Button inertiaLinkBtn;
+    readonly TextBlock touchStatusText;
     internal readonly Button MappingPopoutBtn;
     readonly TextBlock mappingBtnText;
     internal readonly Button FeelPopoutBtn;
 
+    // Compact 3-row Direct Audio Card (Natural Chinese wording)
     readonly Border directCard;
-    readonly Button ch4StatusBtn;
+    readonly StackPanel directUsbPanel;
+    readonly TextBlock directBtOnlyText;
     readonly Border ch4Dot;
     readonly TextBlock ch4Text;
-    readonly Button ch4RefreshBtn;
-    readonly Button ch4SoundBtn;
-    readonly Button testHapticBtn;
-    readonly Button testChimeBtn;
+    readonly Button directPrimaryActionBtn;
+    readonly Button directMoreBtn;
+    readonly MenuFlyout directMoreMenu;
+    readonly ToggleMenuFlyoutItem directAutoMuteMenuItem;
     readonly PageSlider directSpeakerSlider;
     readonly TextBlock directSpeakerVal;
-    readonly Button directBoost100Btn;
-    readonly Button directKeepVolBtn;
+    readonly Button direct100Btn;
+    readonly Button directFollowBtn;
     readonly Button directMicBtn;
-    readonly TextBlock directFeedback;
+    long directTempStatusUntil;
+    string directTempStatus = "";
 
+    // Standard Keyboard Card
     readonly Border keyboardCard;
-    readonly PageSlider kbdTriggerSlider;
-    readonly TextBlock kbdTriggerVal;
-    readonly ToggleSwitch kbdMicToggle;
+    readonly TextBlock kbdTriggerInfo;
+    readonly Button kbdMicBtn;
     internal readonly Button KbdMappingPopoutBtn;
     readonly TextBlock kbdMapBtnText;
     readonly Button kbdPreviewBtn;
-    readonly TextBlock kbdHintText;
 
-    // Row 6: Footer
+    // Pure-Orb Input (Hardware & Audio) Compact Drawer
+    readonly Border pureInputDrawer;
+    readonly TextBlock pureInTitle;
+    readonly TextBlock pureInMeta;
+    readonly Border pureInAudioBox;
+    readonly TextBlock pureInAudioStatus;
+    readonly Button pureInAudioActionBtn;
+    readonly PageSlider pureInVolSlider;
+    readonly TextBlock pureInVolVal;
+    readonly Button pureInMicBtn;
+    readonly Grid pureInHidRow;
+    readonly TextBlock pureInHidText;
+    readonly Button pureInHidBtn;
+    readonly Button pureInOcBtn;
+
+    // Pure-Orb Output Mode Compact Drawer
+    readonly Border pureOutputDrawer;
+    readonly TextBlock pureOutTitle;
+    readonly Button pureOutProfileBtn;
+    readonly Button pureOutDirectToggleBtn;
+    readonly StackPanel pureOutVirtualPanel;
+    readonly PageSlider pureOutRumbleSlider;
+    readonly TextBlock pureOutRumbleVal;
+    readonly Button pureOutRumbleTestBtn;
+    readonly Button pureOutMapBtn;
+    readonly Button pureOutFeelBtn;
+    readonly StackPanel pureOutDirectPanel;
+    readonly TextBlock pureOutDirectStatus;
+    readonly Button pureOutDirectActionBtn;
+    readonly Button pureOutDirectMicBtn;
+    readonly StackPanel pureOutKbdPanel;
+    readonly Button pureOutKbdMapBtn;
+    readonly Button pureOutKbdPreviewBtn;
+
+    // Standard Footer
+    readonly Grid footer;
     internal readonly TextBlock SavedStatus;
     readonly Button radialBtn;
     readonly Button logBtn;
@@ -114,23 +185,28 @@ internal sealed class QuickFlyout : UserControl
     readonly Button moreBtn;
     readonly MenuFlyout moreMenu;
 
-    // Scroll-commit debounce (visual wipe starts immediately; engine commit fires 100 ms after last wheel detent)
-    readonly Microsoft.UI.Dispatching.DispatcherQueueTimer scrollCommitTimer;
-    OutputMode? pendingMode;
-
     bool syncing;
     bool dark = true;
     GlassLevel glassLevel = GlassLevel.High;
+    PanelLayout layout = PanelLayout.Standard;
+    OrbDrawerKind openDrawer = OrbDrawerKind.None;
     OutputMode lastVirtualMode = OutputMode.XInput;
     long lastRumbleShakeTick;
     long nextAudioCheckTick;
+    long lastAudioDeviceGen = -1;
+    int audioCheckSeq;
     bool checkingAudio;
+    bool audioTestBusy;
+    bool micToggleBusy;
     AudioHealth lastAudio = new(false, false, false, 0, 0, false, 0, false, false, false, false, "");
 
     Profile Edited => app.Edited;
-    OutputMode DisplayedMode => pendingMode ?? Edited.Mode;
+    OutputMode CommittedMode => Edited.Mode;
     internal bool OutputReady { get; private set; }
     internal int RailCount => activeModes.Length;
+    internal PanelLayout CurrentLayout => layout;
+    internal OrbDrawerKind OpenDrawer => openDrawer;
+    internal bool IsRailVisible => railPanel.Opacity > 0.5;
 
     internal QuickFlyout(App owner, Window host)
     {
@@ -138,21 +214,21 @@ internal sealed class QuickFlyout : UserControl
         window = host;
 
         backdrop = new GlassBackdrop(window, GlassRole.Flyout, dark, glassLevel);
-        GlassBackdrop.ApplyWindowCorners(App.Handle(window), round: true);
+        GlassBackdrop.ApplyChrome(App.Handle(window), dark);
 
-        scrollCommitTimer = window.DispatcherQueue.CreateTimer();
-        scrollCommitTimer.Interval = TimeSpan.FromMilliseconds(100);
-        scrollCommitTimer.IsRepeating = false;
-        scrollCommitTimer.Tick += (_, _) => FlushPendingMode();
+        railHideTimer = window.DispatcherQueue.CreateTimer();
+        railHideTimer.Interval = TimeSpan.FromMilliseconds(380);
+        railHideTimer.IsRepeating = false;
+        railHideTimer.Tick += (_, _) => UpdateRailVisibility();
 
         bloomLayer = new Border
         {
-            CornerRadius = new CornerRadius(17),
+            CornerRadius = new CornerRadius(7),
             IsHitTestVisible = false
         };
 
-        // ---- Row 1: Header (40 DIP) ----
-        profileSwatch = new ProtocolSwatch(12, directBandWidth: 2.0, withGlint: false)
+        // ---- Standard Header (36 DIP) ----
+        profileSwatch = new ProtocolSwatch(11, directBandWidth: 2.0, withGlint: false)
         {
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -162,23 +238,23 @@ internal sealed class QuickFlyout : UserControl
             FontSize = 13,
             FontWeight = FontWeights.SemiBold,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxWidth = 128,
+            MaxWidth = 132,
             VerticalAlignment = VerticalAlignment.Center
         };
         profileAutoTag = new TextBlock
         {
             Text = "自动",
             FontSize = 10.5,
-            Opacity = 0.68,
+            Opacity = 0.65,
             VerticalAlignment = VerticalAlignment.Center
         };
         profileButton = new Button
         {
-            Padding = new Thickness(9, 5, 9, 5),
+            Padding = new Thickness(9, 4, 9, 4),
             MinHeight = 32,
-            MaxWidth = 226,
-            CornerRadius = new CornerRadius(16),
-            BorderThickness = new Thickness(1),
+            MaxWidth = 228,
+            CornerRadius = new CornerRadius(4),
+            Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
             Content = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -188,7 +264,7 @@ internal sealed class QuickFlyout : UserControl
                     profileSwatch,
                     profileNameText,
                     profileAutoTag,
-                    new FontIcon { Glyph = "\uE70D", FontFamily = IconFont, FontSize = 9, Opacity = 0.65, VerticalAlignment = VerticalAlignment.Center }
+                    new FontIcon { Glyph = "\uE70D", FontFamily = IconFont, FontSize = 9, Opacity = 0.62, VerticalAlignment = VerticalAlignment.Center }
                 }
             }
         };
@@ -196,7 +272,7 @@ internal sealed class QuickFlyout : UserControl
         ToolTipService.SetToolTip(profileButton, "切换、绑定或管理游戏自动方案");
         profileButton.Click += (_, _) =>
         {
-            FlushPendingMode();
+            app.CancelModeCandidate();
             app.OpenCompanion(CompanionRoute.Profiles);
         };
 
@@ -205,8 +281,8 @@ internal sealed class QuickFlyout : UserControl
             Width = 32,
             Height = 32,
             Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(16),
-            Content = new FontIcon { Glyph = "\uE718", FontFamily = IconFont, FontSize = 13 }
+            CornerRadius = new CornerRadius(4),
+            Content = new FontIcon { Glyph = "\uE718", FontFamily = IconFont, FontSize = 12.5 }
         };
         AutomationProperties.SetName(PinButton, "固定并置顶");
         ToolTipService.SetToolTip(PinButton, "固定并置顶");
@@ -218,7 +294,7 @@ internal sealed class QuickFlyout : UserControl
             Width = 32,
             Height = 32,
             Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(16),
+            CornerRadius = new CornerRadius(4),
             Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
             Content = pauseIcon
         };
@@ -231,7 +307,7 @@ internal sealed class QuickFlyout : UserControl
             Width = 32,
             Height = 32,
             Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(16),
+            CornerRadius = new CornerRadius(4),
             Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
             Content = new FontIcon { Glyph = "\uE8BB", FontFamily = IconFont, FontSize = 11 }
         };
@@ -239,11 +315,11 @@ internal sealed class QuickFlyout : UserControl
         ToolTipService.SetToolTip(hideButton, "收至托盘");
         hideButton.Click += (_, _) => app.HideQuick();
 
-        var dragHeader = new Grid
+        dragHeader = new Grid
         {
-            Height = 40,
+            Height = 36,
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            ColumnSpacing = 6
+            ColumnSpacing = 4
         };
         dragHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         dragHeader.ColumnDefinitions.Add(new ColumnDefinition());
@@ -252,28 +328,112 @@ internal sealed class QuickFlyout : UserControl
         var topRight = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 3,
+            Spacing = 2,
             VerticalAlignment = VerticalAlignment.Center,
             Children = { PinButton, pauseButton, hideButton }
         };
         Grid.SetColumn(topRight, 2);
         dragHeader.Children.Add(topRight);
-        dragHeader.PointerPressed += (_, e) =>
+        AttachWindowDrag(dragHeader);
+
+        // ---- Pure-Orb Minimal Left Hover Action Rail ----
+        purePauseIcon = new FontIcon { Glyph = "\uE769", FontFamily = IconFont, FontSize = 12 };
+        purePauseBtn = MakeMiniRailBtn(purePauseIcon, "暂停 / 恢复", () => app.TogglePause());
+        pureProfileBtn = MakeMiniRailBtn(new FontIcon { Glyph = "\uE7FC", FontFamily = IconFont, FontSize = 12 }, "游戏自动方案", () =>
         {
-            if (ReferenceEquals(e.OriginalSource, dragHeader) && e.GetCurrentPoint(dragHeader).Properties.IsLeftButtonPressed)
-            {
-                Shell.ReleaseCapture();
-                Shell.SendMessage(App.Handle(window), 0xA1, 2, 0);
-                app.Coordinator.SyncCompanionPosition();
-                e.Handled = true;
-            }
+            app.CancelModeCandidate();
+            app.OpenCompanion(CompanionRoute.Profiles);
+        });
+
+        pureMoreMenu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        purePinMenuItem = new ToggleMenuFlyoutItem { Text = "固定并置顶" };
+        purePinMenuItem.Click += (_, _) =>
+        {
+            bool next = purePinMenuItem.IsChecked;
+            PinButton.IsChecked = next;
+            app.Coordinator.SetPinned(next);
+            UpdatePureChrome();
+        };
+        var pRadial = new MenuFlyoutItem { Text = "轮盘浮窗", Icon = new FontIcon { Glyph = "\uE762" } };
+        pRadial.Click += (_, _) => app.ToggleRadialOverlay(fromGamepad: false);
+        var pSettings = new MenuFlyoutItem { Text = "软件设置与 1000Hz", Icon = new FontIcon { Glyph = "\uE713" } };
+        pSettings.Click += (_, _) => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.SettingsGeneral); };
+        var pLog = new MenuFlyoutItem { Text = "操作日志", Icon = new FontIcon { Glyph = "\uE81C" } };
+        pLog.Click += (_, _) => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.Log); };
+        var pSwitchStd = new MenuFlyoutItem { Text = "切换为标准面板", Icon = new FontIcon { Glyph = "\uE8A9" } };
+        pSwitchStd.Click += (_, _) =>
+        {
+            app.Look.Layout = PanelLayout.Standard;
+            app.ApplyAppearance();
+        };
+        var pQuit = new MenuFlyoutItem { Text = "退出 ControllerHelper", Icon = new FontIcon { Glyph = "\uE7E8" } };
+        pQuit.Click += (_, _) => app.Quit();
+        pureMoreMenu.Items.Add(purePinMenuItem);
+        pureMoreMenu.Items.Add(pRadial);
+        pureMoreMenu.Items.Add(pSettings);
+        pureMoreMenu.Items.Add(pLog);
+        pureMoreMenu.Items.Add(new MenuFlyoutSeparator());
+        pureMoreMenu.Items.Add(pSwitchStd);
+        pureMoreMenu.Items.Add(pQuit);
+
+        pureMoreBtn = new Button
+        {
+            Width = 32,
+            Height = 32,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(4),
+            Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
+            Content = new FontIcon { Glyph = "\uE712", FontFamily = IconFont, FontSize = 13 },
+            Flyout = pureMoreMenu
+        };
+        AutomationProperties.SetName(pureMoreBtn, "更多选项");
+        ToolTipService.SetToolTip(pureMoreBtn, "更多选项");
+
+        pureLeftRail = new StackPanel
+        {
+            Orientation = Orientation.Vertical,
+            Spacing = 4,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(4, 0, 0, 0),
+            Opacity = 0,
+            OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(140) },
+            Visibility = Visibility.Collapsed,
+            Children = { purePauseBtn, pureProfileBtn, pureMoreBtn }
         };
 
-        // ---- Row 2: Hero Living Dual-Orb + Vertical Protocol Rail (156 DIP) ----
+        purePinBadge = new FontIcon
+        {
+            Glyph = "\uE840",
+            FontFamily = IconFont,
+            FontSize = 10,
+            Opacity = 0.55,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(6, 4, 0, 0),
+            IsHitTestVisible = false,
+            Visibility = Visibility.Collapsed
+        };
+
+        // ---- Hero Living Dual-Orb + Auto-Reveal Vertical Protocol Rail ----
         Orb = new DualCircleOrb(OrbSize.Hero);
         Orb.OutputClicked += OnOutputOrbClicked;
         Orb.InputClicked += OnInputOrbClicked;
         Orb.ModeScrolled += OnOrbModeScrolled;
+        Orb.OutputHoverChanged += hovered =>
+        {
+            orbOutputHovered = hovered;
+            if (hovered)
+            {
+                railHideTimer.Stop();
+                UpdateRailVisibility();
+            }
+            else
+            {
+                railHideTimer.Stop();
+                railHideTimer.Start();
+            }
+        };
 
         railPanel = new StackPanel
         {
@@ -281,15 +441,39 @@ internal sealed class QuickFlyout : UserControl
             Spacing = 2,
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 0, 8, 0)
+            Margin = new Thickness(0, 0, 4, 0),
+            Opacity = 0,
+            IsHitTestVisible = false,
+            OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(150) }
         };
+        railPanel.PointerEntered += (_, _) =>
+        {
+            railHovered = true;
+            railHideTimer.Stop();
+            UpdateRailVisibility();
+        };
+        railPanel.PointerExited += (_, _) =>
+        {
+            railHovered = false;
+            railHideTimer.Stop();
+            railHideTimer.Start();
+        };
+        railPanel.GotFocus += (_, _) => { railFocused = true; UpdateRailVisibility(); };
+        railPanel.LostFocus += (_, _) => { railFocused = false; railHideTimer.Start(); };
         RebuildProtocolRail(ProtocolTheme.StandardModes);
 
-        var heroCanvasRow = new Grid { Height = 152 };
+        heroCanvasRow = new Grid
+        {
+            Height = 160,
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
+        };
+        heroCanvasRow.Children.Add(purePinBadge);
+        heroCanvasRow.Children.Add(pureLeftRail);
         heroCanvasRow.Children.Add(Orb);
         heroCanvasRow.Children.Add(railPanel);
+        AttachWindowDrag(heroCanvasRow);
 
-        // ---- Row 3: Centered Readout + Hint/Preview Line ----
+        // ---- Standard Readout + Transient Preview / 2.5s Candidate Bar ----
         readoutIn = new TextBlock { Text = "等待手柄", FontSize = 14, FontWeight = FontWeights.SemiBold };
         readoutOut = new TextBlock { Text = "Xbox 360", FontSize = 14, FontWeight = FontWeights.SemiBold };
         var readoutLine = new StackPanel
@@ -300,115 +484,141 @@ internal sealed class QuickFlyout : UserControl
             Children =
             {
                 readoutIn,
-                new TextBlock { Text = "→", FontSize = 13.5, Opacity = 0.48 },
+                new TextBlock { Text = "→", FontSize = 13.5, Opacity = 0.45 },
                 readoutOut
             }
         };
 
-        readoutHint = new TextBlock
+        previewStatusText = new TextBlock
         {
-            Text = "滚轮滚动前圆切换 · 单击直连",
             FontSize = 11.5,
-            Opacity = 0.66,
+            Opacity = 0.72,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
         inlinePreviewBtn = new Button
         {
             Content = "试玩",
-            Padding = new Thickness(8, 1, 8, 2),
-            MinHeight = 20,
-            FontSize = 10.5,
-            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(8, 2, 8, 2),
+            MinHeight = 22,
+            FontSize = 11,
+            CornerRadius = new CornerRadius(4),
             Visibility = Visibility.Collapsed
         };
         inlinePreviewBtn.Click += (_, _) => app.TogglePreviewProfile();
 
-        var hintLine = new StackPanel
+        previewStatusLine = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 6,
             HorizontalAlignment = HorizontalAlignment.Center,
-            Children = { readoutHint, inlinePreviewBtn }
-        };
-        var readoutBlock = new StackPanel { Spacing = 2, Children = { readoutLine, hintLine } };
-
-        // ---- Row 4: Telemetry & HidHide Strip (28 DIP) ----
-        hwText = new TextBlock { Text = "扫描 USB / 蓝牙…", FontSize = 11.5, Opacity = 0.84, TextTrimming = TextTrimming.CharacterEllipsis };
-        hwPill = new Border
-        {
-            Padding = new Thickness(9, 4, 9, 4),
-            CornerRadius = new CornerRadius(12),
-            BorderThickness = new Thickness(1),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = hwText
+            Visibility = Visibility.Collapsed,
+            Children = { previewStatusText, inlinePreviewBtn }
         };
 
-        shieldGlyph = new FontIcon { Glyph = "\uEA18", FontFamily = IconFont, FontSize = 11 };
-        shieldText = new TextBlock { Text = "未隐藏", FontSize = 11.5, FontWeight = FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center };
-        shieldPill = new Button
-        {
-            Padding = new Thickness(9, 3, 9, 3),
-            MinHeight = 26,
-            CornerRadius = new CornerRadius(13),
-            BorderThickness = new Thickness(1),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center,
-            Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, Children = { shieldGlyph, shieldText } }
-        };
-        AutomationProperties.SetName(shieldPill, "切换 HidHide 全局接管");
-        ToolTipService.SetToolTip(shieldPill, "点击切换 HidHide 全局接管（隐藏实体手柄防止双输入）");
-        shieldPill.Click += async (_, _) => await ToggleHidHideAsync();
+        readoutBlock = new StackPanel { Spacing = 3, Children = { readoutLine, previewStatusLine } };
 
-        var telemetryRow = new Grid { ColumnSpacing = 8, MinHeight = 28 };
-        telemetryRow.ColumnDefinitions.Add(new ColumnDefinition());
-        telemetryRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        telemetryRow.Children.Add(hwPill);
-        Grid.SetColumn(shieldPill, 1);
-        telemetryRow.Children.Add(shieldPill);
-
-        // ---- Contextual Banners ----
-        bindGameName = new TextBlock
+        // 2.5s A-tier Pending Mode Candidate Bar (Standard)
+        candidateText = new TextBlock
         {
             FontSize = 12,
             FontWeight = FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
-        quickBindButton = new Button
+        candidateConfirmBtn = new Button
         {
-            Content = "+ 绑定",
-            Padding = new Thickness(10, 4, 10, 4),
+            Content = "立即切换",
+            Padding = new Thickness(9, 3, 9, 3),
             MinHeight = 26,
-            CornerRadius = new CornerRadius(13),
-            FontSize = 11.5
+            FontSize = 11.5,
+            CornerRadius = new CornerRadius(4),
+            Style = (Style)Application.Current.Resources["AccentButtonStyle"]
         };
-        quickBindButton.Click += (_, _) =>
+        candidateConfirmBtn.Click += (_, _) => app.ConfirmModeCandidateNow();
+
+        candidateCancelBtn = new Button
         {
-            if (string.IsNullOrEmpty(app.Recent)) return;
-            int idx = app.Config.Bind(app.Recent);
-            app.Reload(idx);
-            app.Change();
-            app.NotifyHud($"已绑定「{app.Config.Profiles[idx].Title}」", "默认启用 Xbox 360 并开启自动切换");
+            Content = "取消",
+            Padding = new Thickness(8, 3, 8, 3),
+            MinHeight = 26,
+            FontSize = 11.5,
+            CornerRadius = new CornerRadius(4),
+            Style = (Style)Application.Current.Resources["SubtleButtonStyle"]
         };
-        var bindGrid = new Grid { ColumnSpacing = 8 };
-        bindGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        bindGrid.ColumnDefinitions.Add(new ColumnDefinition());
-        bindGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        bindGrid.Children.Add(new FontIcon { Glyph = "\uE7FC", FontFamily = IconFont, FontSize = 13, VerticalAlignment = VerticalAlignment.Center });
-        Grid.SetColumn(bindGameName, 1);
-        Grid.SetColumn(quickBindButton, 2);
-        bindGrid.Children.Add(bindGameName);
-        bindGrid.Children.Add(quickBindButton);
-        bindBanner = new Border
+        candidateCancelBtn.Click += (_, _) => app.CancelModeCandidate();
+
+        var candGrid = new Grid { ColumnSpacing = 6 };
+        candGrid.ColumnDefinitions.Add(new ColumnDefinition());
+        candGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        candGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        candGrid.Children.Add(candidateText);
+        Grid.SetColumn(candidateConfirmBtn, 1);
+        Grid.SetColumn(candidateCancelBtn, 2);
+        candGrid.Children.Add(candidateConfirmBtn);
+        candGrid.Children.Add(candidateCancelBtn);
+
+        candidateBar = new Border
         {
             Padding = new Thickness(10, 6, 8, 6),
-            CornerRadius = new CornerRadius(12),
+            CornerRadius = new CornerRadius(8),
             BorderThickness = new Thickness(1),
             Visibility = Visibility.Collapsed,
-            Child = bindGrid
+            Child = candGrid
         };
+
+        // Pure-Orb transient candidate badge (shown ONLY during 2.5s countdown in Orbs mode)
+        pureCandidateText = new TextBlock
+        {
+            FontSize = 11.5,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        pureCandidatePill = new Border
+        {
+            Padding = new Thickness(10, 4, 10, 4),
+            CornerRadius = new CornerRadius(4),
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+            Child = pureCandidateText
+        };
+
+        // ---- Standard Telemetry & HidHide Strip ----
+        hwText = new TextBlock { Text = "等待手柄", FontSize = 12, Opacity = 0.84, TextTrimming = TextTrimming.CharacterEllipsis };
+        hwPill = new Border
+        {
+            Padding = new Thickness(10, 4, 10, 4),
+            CornerRadius = new CornerRadius(4),
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = hwText
+        };
+
+        shieldGlyph = new FontIcon { Glyph = "\uEA18", FontFamily = IconFont, FontSize = 11.5 };
+        shieldText = new TextBlock { Text = "未隐藏", FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+        shieldPill = new Button
+        {
+            Padding = new Thickness(9, 4, 9, 4),
+            MinHeight = 28,
+            CornerRadius = new CornerRadius(4),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, Children = { shieldGlyph, shieldText } }
+        };
+        AutomationProperties.SetName(shieldPill, "切换实体手柄隐藏（HidHide）");
+        ToolTipService.SetToolTip(shieldPill, "开启后在虚拟输出时自动隐藏实体手柄，避免游戏收到双输入");
+        shieldPill.Click += async (_, _) => await ToggleHidHideAsync();
+
+        telemetryRow = new Grid { ColumnSpacing = 8, MinHeight = 28 };
+        telemetryRow.ColumnDefinitions.Add(new ColumnDefinition());
+        telemetryShieldCol = new ColumnDefinition { Width = GridLength.Auto };
+        telemetryRow.ColumnDefinitions.Add(telemetryShieldCol);
+        telemetryRow.Children.Add(hwPill);
+        Grid.SetColumn(shieldPill, 1);
+        telemetryRow.Children.Add(shieldPill);
 
         Notice = new InfoBar
         {
@@ -418,7 +628,7 @@ internal sealed class QuickFlyout : UserControl
             Severity = InfoBarSeverity.Warning
         };
 
-        // ---- Row 5: Mode-Adaptive Inline Settings Card 1 (Virtual: Xbox / DS4 / DS5) ----
+        // ---- Standard Card 1: Virtual Mode (Xbox / DS4 / DS5) ----
         RumbleSlider = new PageSlider { Minimum = 0, Maximum = 100, StepFrequency = 1, VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(RumbleSlider, "震动强度");
         rumbleVal = new TextBlock { Text = "80%", FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
@@ -427,10 +637,10 @@ internal sealed class QuickFlyout : UserControl
             Content = "测试",
             Padding = new Thickness(10, 4, 10, 4),
             MinHeight = 28,
-            CornerRadius = new CornerRadius(14),
-            FontSize = 11.5
+            CornerRadius = new CornerRadius(4),
+            FontSize = 12
         };
-        ToolTipService.SetToolTip(rumbleTestBtn, "发送 0.35 秒双侧震动测试");
+        ToolTipService.SetToolTip(rumbleTestBtn, "发送短暂双侧震动测试");
         rumbleTestBtn.Click += (_, _) => TriggerVirtualRumbleTest();
         RumbleSlider.ValueChanged += (_, e) =>
         {
@@ -439,7 +649,7 @@ internal sealed class QuickFlyout : UserControl
             if (!syncing && Edited.Rumble != v)
             {
                 Edited.Rumble = v;
-                app.Change();
+                app.ChangeLive();
                 long now = Environment.TickCount64;
                 if (v > 0 && now - lastRumbleShakeTick >= 110)
                 {
@@ -451,77 +661,66 @@ internal sealed class QuickFlyout : UserControl
         var vRow1 = MakeSliderActionRow("震动", RumbleSlider, rumbleVal, rumbleTestBtn);
 
         virtualSpeakerSlider = new PageSlider { Minimum = -1, Maximum = 100, StepFrequency = 1, Value = -1, VerticalAlignment = VerticalAlignment.Center };
-        AutomationProperties.SetName(virtualSpeakerSlider, "扬声器音量");
-        virtualSpeakerVal = new TextBlock { Text = "保持", FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
-        virtualMicBtn = CreateMicPill();
+        AutomationProperties.SetName(virtualSpeakerSlider, "手柄音量");
+        virtualSpeakerVal = new TextBlock { Text = "跟随", FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+        virtualMicBtn = CreateRealMicButton();
         virtualSpeakerSlider.ValueChanged += (_, e) =>
         {
             int v = (int)e.NewValue;
-            virtualSpeakerVal.Text = v < 0 ? "保持" : v + "%";
+            virtualSpeakerVal.Text = v < 0 ? "跟随" : v + "%";
             if (!syncing && Edited.Speaker != v)
             {
                 Edited.Speaker = v;
-                app.Change();
+                app.ChangeLive();
             }
         };
-        var vRow2 = MakeSliderActionRow("扬声器", virtualSpeakerSlider, virtualSpeakerVal, virtualMicBtn);
+        var vRow2 = MakeSliderActionRow("音量", virtualSpeakerSlider, virtualSpeakerVal, virtualMicBtn);
 
-        touchMouseToggle = new ToggleSwitch { OffContent = "", OnContent = "", MinWidth = 0, Width = 40, VerticalAlignment = VerticalAlignment.Center };
-        AutomationProperties.SetName(touchMouseToggle, "触控板鼠标");
-        touchMouseToggle.Toggled += (_, _) =>
+        touchStatusText = new TextBlock { Text = "触控板鼠标 · 关", FontSize = 12, Opacity = 0.78, VerticalAlignment = VerticalAlignment.Center };
+        var touchEditBtn = new Button
         {
-            if (syncing) return;
-            Edited.TouchMouse = touchMouseToggle.IsOn;
-            app.Change();
-        };
-        inertiaLinkBtn = new Button
-        {
-            Content = "惯性 35% ›",
+            Content = "调整 ›",
             Padding = new Thickness(8, 3, 8, 3),
             MinHeight = 26,
-            FontSize = 11.5,
-            CornerRadius = new CornerRadius(13),
+            FontSize = 12,
+            CornerRadius = new CornerRadius(4),
             Style = (Style)Application.Current.Resources["SubtleButtonStyle"]
         };
-        ToolTipService.SetToolTip(inertiaLinkBtn, "打开高级手感面板调节触控惯性、陀螺仪与自适应扳机");
-        inertiaLinkBtn.Click += (_, _) => { FlushPendingMode(); app.OpenCompanion(CompanionRoute.Feel); };
-        var vRow3 = new Grid { ColumnSpacing = 8, MinHeight = 32 };
+        touchEditBtn.Click += (_, _) => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.Feel); };
+        var vRow3 = new Grid { ColumnSpacing = 8, MinHeight = 28 };
         vRow3.ColumnDefinitions.Add(new ColumnDefinition());
         vRow3.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        vRow3.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        vRow3.Children.Add(new TextBlock { Text = "触控板鼠标", FontSize = 12.5, Opacity = 0.86, VerticalAlignment = VerticalAlignment.Center });
-        Grid.SetColumn(inertiaLinkBtn, 1);
-        Grid.SetColumn(touchMouseToggle, 2);
-        vRow3.Children.Add(inertiaLinkBtn);
-        vRow3.Children.Add(touchMouseToggle);
+        vRow3.Children.Add(touchStatusText);
+        Grid.SetColumn(touchEditBtn, 1);
+        vRow3.Children.Add(touchEditBtn);
 
         mappingBtnText = new TextBlock { Text = "按键与摇杆配置", FontSize = 12.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
         MappingPopoutBtn = new Button
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(11, 6, 9, 6),
-            MinHeight = 34,
-            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(10, 6, 8, 6),
+            MinHeight = 32,
+            CornerRadius = new CornerRadius(4),
             Content = MakePopoutBtnContent("\uE765", mappingBtnText)
         };
         AutomationProperties.SetName(MappingPopoutBtn, "打开按键与摇杆配置弹出菜单");
-        MappingPopoutBtn.Click += (_, _) => { FlushPendingMode(); app.OpenCompanion(CompanionRoute.Mapping); };
+        MappingPopoutBtn.Click += (_, _) => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.Mapping); };
 
         FeelPopoutBtn = new Button
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Padding = new Thickness(10, 6, 8, 6),
-            MinHeight = 34,
-            CornerRadius = new CornerRadius(10),
+            MinHeight = 32,
+            CornerRadius = new CornerRadius(4),
             Content = MakePopoutBtnContent("\uE9E9", new TextBlock { Text = "高级手感", FontSize = 12.5, FontWeight = FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center })
         };
-        AutomationProperties.SetName(FeelPopoutBtn, "打开高级手感弹出菜单（陀螺仪、自适应扳机与灯条）");
-        FeelPopoutBtn.Click += (_, _) => { FlushPendingMode(); app.OpenCompanion(CompanionRoute.Feel); };
+        AutomationProperties.SetName(FeelPopoutBtn, "打开高级手感弹出菜单");
+        FeelPopoutBtn.Click += (_, _) => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.Feel); };
 
         var vRow4 = new Grid { ColumnSpacing = 8 };
-        vRow4.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.65, GridUnitType.Star) });
+        vRow4.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.6, GridUnitType.Star) });
         vRow4.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
         vRow4.Children.Add(MappingPopoutBtn);
         Grid.SetColumn(FeelPopoutBtn, 1);
@@ -530,242 +729,427 @@ internal sealed class QuickFlyout : UserControl
         virtualCard = new Border
         {
             Padding = new Thickness(12, 10, 12, 10),
-            CornerRadius = new CornerRadius(14),
+            CornerRadius = new CornerRadius(8),
             BorderThickness = new Thickness(1),
             Child = new StackPanel { Spacing = 7, Children = { vRow1, vRow2, vRow3, vRow4 } }
         };
 
-        // ---- Row 5: Mode-Adaptive Inline Settings Card 2 (Direct: 4ch Haptics & Audio Guard) ----
-        directFeedback = new TextBlock { FontSize = 11, Opacity = 0.78, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+        // ---- Standard Card 2: Direct Mode (Compact 3-Row Natural Chinese Audio Card) ----
         ch4Dot = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Center };
-        ch4Text = new TextBlock { Text = "正在检测 DualSense 音频…", FontSize = 12, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
-        ch4StatusBtn = new Button
+        ch4Text = new TextBlock { Text = "正在检查声音…", FontSize = 12.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+
+        directPrimaryActionBtn = new Button
         {
-            Padding = new Thickness(2, 2, 6, 2),
-            MinHeight = 28,
+            Content = "测试左右振动",
+            Padding = new Thickness(10, 4, 10, 4),
+            MinHeight = 30,
+            FontSize = 12,
+            CornerRadius = new CornerRadius(4)
+        };
+        directPrimaryActionBtn.Click += async (_, _) => await OnDirectPrimaryActionAsync();
+
+        directMoreMenu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
+        var dChimeItem = new MenuFlyoutItem { Text = "试听扬声器", Icon = new FontIcon { Glyph = "\uE767" } };
+        dChimeItem.Click += async (_, _) => await RunSpeakerChimeAsync();
+        var dRefreshItem = new MenuFlyoutItem { Text = "重新检测", Icon = new FontIcon { Glyph = "\uE72C" } };
+        dRefreshItem.Click += (_, _) => { directTempStatusUntil = 0; nextAudioCheckTick = 0; RefreshAudioHealthAsync(force: true); };
+        var dSoundItem = new MenuFlyoutItem { Text = "打开 Windows 声音设置", Icon = new FontIcon { Glyph = "\uE713" } };
+        dSoundItem.Click += (_, _) => OpenWindowsSound();
+        directAutoMuteMenuItem = new ToggleMenuFlyoutItem { Text = "方案生效时自动静音麦克风" };
+        directAutoMuteMenuItem.Click += (_, _) =>
+        {
+            Edited.MuteMic = directAutoMuteMenuItem.IsChecked;
+            app.ChangeLive();
+            Sync();
+        };
+        directMoreMenu.Items.Add(dChimeItem);
+        directMoreMenu.Items.Add(dRefreshItem);
+        directMoreMenu.Items.Add(dSoundItem);
+        directMoreMenu.Items.Add(new MenuFlyoutSeparator());
+        directMoreMenu.Items.Add(directAutoMuteMenuItem);
+
+        directMoreBtn = new Button
+        {
+            Width = 30,
+            Height = 30,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(4),
             Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7, Children = { ch4Dot, ch4Text } }
+            Content = new FontIcon { Glyph = "\uE712", FontFamily = IconFont, FontSize = 13 },
+            Flyout = directMoreMenu
         };
-        ToolTipService.SetToolTip(ch4StatusBtn, "点击打开 Windows 声音播放设备配置四声道");
-        ch4StatusBtn.Click += (_, _) => OpenWindowsSound();
+        AutomationProperties.SetName(directMoreBtn, "更多声音选项");
 
-        ch4RefreshBtn = new Button
-        {
-            Width = 28, Height = 28, Padding = new Thickness(0), CornerRadius = new CornerRadius(8),
-            Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
-            Content = new FontIcon { Glyph = "\uE72C", FontFamily = IconFont, FontSize = 12 }
-        };
-        ToolTipService.SetToolTip(ch4RefreshBtn, "刷新 4 声道音频状态");
-        ch4RefreshBtn.Click += (_, _) => { nextAudioCheckTick = 0; RefreshAudioHealthAsync(); };
-
-        ch4SoundBtn = new Button
-        {
-            Content = "声音设置",
-            Padding = new Thickness(8, 3, 8, 3),
-            MinHeight = 28,
-            FontSize = 11.5,
-            CornerRadius = new CornerRadius(8)
-        };
-        ch4SoundBtn.Click += (_, _) => OpenWindowsSound();
-
-        var dRow1 = new Grid { ColumnSpacing = 4 };
+        var dRow1 = new Grid { ColumnSpacing = 6, MinHeight = 32 };
+        dRow1.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         dRow1.ColumnDefinitions.Add(new ColumnDefinition());
         dRow1.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         dRow1.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        dRow1.Children.Add(ch4StatusBtn);
-        Grid.SetColumn(ch4RefreshBtn, 1);
-        Grid.SetColumn(ch4SoundBtn, 2);
-        dRow1.Children.Add(ch4RefreshBtn);
-        dRow1.Children.Add(ch4SoundBtn);
+        dRow1.Children.Add(ch4Dot);
+        Grid.SetColumn(ch4Text, 1);
+        Grid.SetColumn(directPrimaryActionBtn, 2);
+        Grid.SetColumn(directMoreBtn, 3);
+        dRow1.Children.Add(ch4Text);
+        dRow1.Children.Add(directPrimaryActionBtn);
+        dRow1.Children.Add(directMoreBtn);
 
-        testHapticBtn = new Button
+        directSpeakerSlider = new PageSlider { Minimum = 0, Maximum = 100, StepFrequency = 1, Value = 100, VerticalAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetName(directSpeakerSlider, "手柄音量（同时影响扬声器和原生振动）");
+        ToolTipService.SetToolTip(directSpeakerSlider, "同时影响手柄扬声器和原生振动强度");
+        directSpeakerVal = new TextBlock { Text = "—", FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+        direct100Btn = new Button
         {
-            Content = "测 4ch 左右触觉",
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            MinHeight = 32,
-            CornerRadius = new CornerRadius(10),
+            Content = "100%",
+            Padding = new Thickness(9, 4, 9, 4),
+            MinHeight = 28,
             FontSize = 12,
-            Style = (Style)Application.Current.Resources["AccentButtonStyle"]
+            CornerRadius = new CornerRadius(4)
         };
-        testHapticBtn.Click += async (_, _) => await RunQuadHapticTestAsync();
-
-        testChimeBtn = new Button
+        ToolTipService.SetToolTip(direct100Btn, "将手柄音量设为 100%");
+        direct100Btn.Click += (_, _) =>
         {
-            Content = "试听双音",
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            MinHeight = 32,
-            CornerRadius = new CornerRadius(10),
-            FontSize = 12
+            Edited.Speaker = 100;
+            app.ChangeLive();
+            Sync();
+            nextAudioCheckTick = Environment.TickCount64 + 350;
         };
-        testChimeBtn.Click += async (_, _) => await RunSpeakerChimeAsync();
-
-        var dRow2 = new Grid { ColumnSpacing = 8 };
-        dRow2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.4, GridUnitType.Star) });
-        dRow2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-        dRow2.Children.Add(testHapticBtn);
-        Grid.SetColumn(testChimeBtn, 1);
-        dRow2.Children.Add(testChimeBtn);
-
-        directSpeakerSlider = new PageSlider { Minimum = -1, Maximum = 100, StepFrequency = 1, Value = -1, VerticalAlignment = VerticalAlignment.Center };
-        AutomationProperties.SetName(directSpeakerSlider, "触觉与扬声器音量");
-        directSpeakerVal = new TextBlock { Text = "保持", FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
         directSpeakerSlider.ValueChanged += (_, e) =>
         {
             int v = (int)e.NewValue;
-            directSpeakerVal.Text = v < 0 ? "保持" : v + "%";
+            directSpeakerVal.Text = v + "%";
             if (!syncing && Edited.Speaker != v)
             {
                 Edited.Speaker = v;
-                app.Change();
+                app.ChangeLive();
+                UpdateDirectFollowStyle();
             }
         };
-        var dRow3 = new Grid { ColumnSpacing = 8 };
-        dRow3.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) });
-        dRow3.ColumnDefinitions.Add(new ColumnDefinition());
-        dRow3.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
-        dRow3.Children.Add(new TextBlock { Text = "触觉音量", FontSize = 12, Opacity = 0.82, VerticalAlignment = VerticalAlignment.Center });
+
+        var dRow2 = new Grid { ColumnSpacing = 8, MinHeight = 32 };
+        dRow2.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        dRow2.ColumnDefinitions.Add(new ColumnDefinition());
+        dRow2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
+        dRow2.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        dRow2.Children.Add(new TextBlock { Text = "手柄音量", FontSize = 12.5, Opacity = 0.86, VerticalAlignment = VerticalAlignment.Center });
         Grid.SetColumn(directSpeakerSlider, 1);
         Grid.SetColumn(directSpeakerVal, 2);
-        dRow3.Children.Add(directSpeakerSlider);
-        dRow3.Children.Add(directSpeakerVal);
+        Grid.SetColumn(direct100Btn, 3);
+        dRow2.Children.Add(directSpeakerSlider);
+        dRow2.Children.Add(directSpeakerVal);
+        dRow2.Children.Add(direct100Btn);
 
-        directBoost100Btn = new Button { Content = "拉满 100%", Padding = new Thickness(9, 4, 9, 4), MinHeight = 28, CornerRadius = new CornerRadius(14), FontSize = 11.5 };
-        directBoost100Btn.Click += (_, _) => { directSpeakerSlider.Value = 100; };
-        directKeepVolBtn = new Button { Content = "保持原音量", Padding = new Thickness(9, 4, 9, 4), MinHeight = 28, CornerRadius = new CornerRadius(14), FontSize = 11.5 };
-        directKeepVolBtn.Click += (_, _) => { directSpeakerSlider.Value = -1; };
-        directMicBtn = CreateMicPill();
-        var dRow4 = new Grid { ColumnSpacing = 6 };
-        dRow4.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        dRow4.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        dRow4.ColumnDefinitions.Add(new ColumnDefinition());
-        dRow4.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        dRow4.Children.Add(directBoost100Btn);
-        Grid.SetColumn(directKeepVolBtn, 1);
-        Grid.SetColumn(directMicBtn, 3);
-        dRow4.Children.Add(directKeepVolBtn);
-        dRow4.Children.Add(directMicBtn);
+        directFollowBtn = new Button
+        {
+            Content = "跟随系统",
+            Padding = new Thickness(10, 4, 10, 4),
+            MinHeight = 30,
+            FontSize = 12,
+            CornerRadius = new CornerRadius(4)
+        };
+        ToolTipService.SetToolTip(directFollowBtn, "停止接管手柄音量，交还 Windows 系统音量");
+        directFollowBtn.Click += (_, _) =>
+        {
+            Edited.Speaker = -1;
+            app.ChangeLive();
+            Sync();
+            nextAudioCheckTick = Environment.TickCount64 + 350;
+        };
+        directMicBtn = CreateRealMicButton();
+
+        var dRow3 = new Grid { ColumnSpacing = 8, MinHeight = 32 };
+        dRow3.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        dRow3.ColumnDefinitions.Add(new ColumnDefinition());
+        dRow3.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        dRow3.Children.Add(directFollowBtn);
+        Grid.SetColumn(directMicBtn, 2);
+        dRow3.Children.Add(directMicBtn);
+
+        directUsbPanel = new StackPanel { Spacing = 6, Children = { dRow1, dRow2, dRow3 } };
+        directBtOnlyText = new TextBlock
+        {
+            Text = "用 USB 连接可设置手柄声音与原生振动",
+            FontSize = 12,
+            Opacity = 0.78,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 4, 0, 4),
+            Visibility = Visibility.Collapsed
+        };
 
         directCard = new Border
         {
             Padding = new Thickness(12, 10, 12, 10),
-            CornerRadius = new CornerRadius(14),
+            CornerRadius = new CornerRadius(8),
             BorderThickness = new Thickness(1),
             Visibility = Visibility.Collapsed,
-            Child = new StackPanel { Spacing = 7, Children = { dRow1, dRow2, dRow3, dRow4, directFeedback } }
+            Child = new StackPanel { Children = { directUsbPanel, directBtOnlyText } }
         };
 
-        // ---- Row 5: Mode-Adaptive Inline Settings Card 3 (Keyboard) ----
-        kbdTriggerSlider = new PageSlider { Minimum = 0, Maximum = 90, StepFrequency = 1, VerticalAlignment = VerticalAlignment.Center };
-        AutomationProperties.SetName(kbdTriggerSlider, "扳机触发死区");
-        kbdTriggerVal = new TextBlock { Text = "3%", FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
-        kbdTriggerSlider.ValueChanged += (_, e) =>
-        {
-            int v = (int)e.NewValue;
-            kbdTriggerVal.Text = v + "%";
-            if (!syncing && Edited.Trigger != v)
-            {
-                Edited.Trigger = v;
-                app.Change();
-            }
-        };
-        var kRow1 = new Grid { ColumnSpacing = 8 };
-        kRow1.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) });
+        // ---- Standard Card 3: Keyboard Mode ----
+        kbdTriggerInfo = new TextBlock { Text = "扳机触发死区 · 3%", FontSize = 12.5, Opacity = 0.85, VerticalAlignment = VerticalAlignment.Center };
+        kbdMicBtn = CreateRealMicButton();
+        var kRow1 = new Grid { ColumnSpacing = 8, MinHeight = 32 };
         kRow1.ColumnDefinitions.Add(new ColumnDefinition());
-        kRow1.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
-        kRow1.Children.Add(new TextBlock { Text = "扳机死区", FontSize = 12, Opacity = 0.82, VerticalAlignment = VerticalAlignment.Center });
-        Grid.SetColumn(kbdTriggerSlider, 1);
-        Grid.SetColumn(kbdTriggerVal, 2);
-        kRow1.Children.Add(kbdTriggerSlider);
-        kRow1.Children.Add(kbdTriggerVal);
-
-        kbdMicToggle = new ToggleSwitch { OffContent = "", OnContent = "", MinWidth = 0, Width = 40, VerticalAlignment = VerticalAlignment.Center };
-        AutomationProperties.SetName(kbdMicToggle, "键盘模式静音手柄麦克风");
-        kbdMicToggle.Toggled += (_, _) =>
-        {
-            if (syncing) return;
-            Edited.MuteMic = kbdMicToggle.IsOn;
-            app.Change();
-        };
-        var kRow2 = new Grid { ColumnSpacing = 8, MinHeight = 32 };
-        kRow2.ColumnDefinitions.Add(new ColumnDefinition());
-        kRow2.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        kRow2.Children.Add(new TextBlock { Text = "静音手柄 USB 麦克风", FontSize = 12.5, Opacity = 0.86, VerticalAlignment = VerticalAlignment.Center });
-        Grid.SetColumn(kbdMicToggle, 1);
-        kRow2.Children.Add(kbdMicToggle);
+        kRow1.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        kRow1.Children.Add(kbdTriggerInfo);
+        Grid.SetColumn(kbdMicBtn, 1);
+        kRow1.Children.Add(kbdMicBtn);
 
         kbdMapBtnText = new TextBlock { Text = "键盘映射配置", FontSize = 12.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
         KbdMappingPopoutBtn = new Button
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(11, 6, 9, 6),
-            MinHeight = 34,
-            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(10, 6, 8, 6),
+            MinHeight = 32,
+            CornerRadius = new CornerRadius(4),
             Content = MakePopoutBtnContent("\uE765", kbdMapBtnText)
         };
-        KbdMappingPopoutBtn.Click += (_, _) => { FlushPendingMode(); app.OpenCompanion(CompanionRoute.KeyboardMapping); };
+        KbdMappingPopoutBtn.Click += (_, _) => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.KeyboardMapping); };
 
         kbdPreviewBtn = new Button
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Padding = new Thickness(10, 6, 8, 6),
-            MinHeight = 34,
-            CornerRadius = new CornerRadius(10),
-            Content = MakePopoutBtnContent("\uE9D2", new TextBlock { Text = "扳机预览", FontSize = 12.5, FontWeight = FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center })
+            MinHeight = 32,
+            CornerRadius = new CornerRadius(4),
+            Content = MakePopoutBtnContent("\uE9D2", new TextBlock { Text = "扳机与预览", FontSize = 12.5, FontWeight = FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center })
         };
-        kbdPreviewBtn.Click += (_, _) => { FlushPendingMode(); app.OpenCompanion(CompanionRoute.Axes); };
+        kbdPreviewBtn.Click += (_, _) => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.Axes); };
 
-        var kRow3 = new Grid { ColumnSpacing = 8 };
-        kRow3.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.6, GridUnitType.Star) });
-        kRow3.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-        kRow3.Children.Add(KbdMappingPopoutBtn);
+        var kRow2 = new Grid { ColumnSpacing = 8 };
+        kRow2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.5, GridUnitType.Star) });
+        kRow2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+        kRow2.Children.Add(KbdMappingPopoutBtn);
         Grid.SetColumn(kbdPreviewBtn, 1);
-        kRow3.Children.Add(kbdPreviewBtn);
-
-        kbdHintText = new TextBlock
-        {
-            Text = "仅向前台窗口发送按键 · 实体手柄保持可见",
-            FontSize = 11,
-            Opacity = 0.68,
-            TextTrimming = TextTrimming.CharacterEllipsis
-        };
+        kRow2.Children.Add(kbdPreviewBtn);
 
         keyboardCard = new Border
         {
             Padding = new Thickness(12, 10, 12, 10),
-            CornerRadius = new CornerRadius(14),
+            CornerRadius = new CornerRadius(8),
             BorderThickness = new Thickness(1),
             Visibility = Visibility.Collapsed,
-            Child = new StackPanel { Spacing = 7, Children = { kRow1, kRow2, kRow3, kbdHintText } }
+            Child = new StackPanel { Spacing = 8, Children = { kRow1, kRow2 } }
         };
 
-        // ---- Row 6: Footer (36 DIP — NO "完整工作台" button!) ----
+        // ---- Pure-Orb Compact Drawer A: Input / Hardware & Audio (Back Orb) ----
+        pureInTitle = new TextBlock { Text = "等待手柄", FontSize = 13.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+        pureInMeta = new TextBlock { Text = "USB · —", FontSize = 11.5, Opacity = 0.72, TextTrimming = TextTrimming.CharacterEllipsis };
+
+        pureInAudioStatus = new TextBlock { Text = "正在检查声音…", FontSize = 12, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        pureInAudioActionBtn = new Button { Content = "测振动", Padding = new Thickness(8, 3, 8, 3), MinHeight = 26, FontSize = 11.5, CornerRadius = new CornerRadius(4) };
+        pureInAudioActionBtn.Click += async (_, _) => await OnDirectPrimaryActionAsync();
+        var piAudioHead = new Grid { ColumnSpacing = 6 };
+        piAudioHead.ColumnDefinitions.Add(new ColumnDefinition());
+        piAudioHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        piAudioHead.Children.Add(pureInAudioStatus);
+        Grid.SetColumn(pureInAudioActionBtn, 1);
+        piAudioHead.Children.Add(pureInAudioActionBtn);
+
+        pureInVolSlider = new PageSlider { Minimum = 0, Maximum = 100, StepFrequency = 1, Value = 100, VerticalAlignment = VerticalAlignment.Center };
+        pureInVolVal = new TextBlock { Text = "—", FontSize = 11.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+        pureInVolSlider.ValueChanged += (_, e) =>
+        {
+            int v = (int)e.NewValue;
+            pureInVolVal.Text = v + "%";
+            if (!syncing && Edited.Speaker != v)
+            {
+                Edited.Speaker = v;
+                app.ChangeLive();
+            }
+        };
+        var piVolRow = new Grid { ColumnSpacing = 6 };
+        piVolRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        piVolRow.ColumnDefinitions.Add(new ColumnDefinition());
+        piVolRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
+        piVolRow.Children.Add(new TextBlock { Text = "音量", FontSize = 12, Opacity = 0.82, VerticalAlignment = VerticalAlignment.Center });
+        Grid.SetColumn(pureInVolSlider, 1);
+        Grid.SetColumn(pureInVolVal, 2);
+        piVolRow.Children.Add(pureInVolSlider);
+        piVolRow.Children.Add(pureInVolVal);
+
+        pureInMicBtn = CreateRealMicButton();
+        pureInMicBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+
+        pureInAudioBox = new Border
+        {
+            Padding = new Thickness(9, 8, 9, 8),
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel { Spacing = 6, Children = { piAudioHead, piVolRow, pureInMicBtn } }
+        };
+
+        pureInHidText = new TextBlock { Text = "实体手柄未隐藏", FontSize = 12, Opacity = 0.85, VerticalAlignment = VerticalAlignment.Center };
+        pureInHidBtn = new Button { Content = "切换", Padding = new Thickness(8, 3, 8, 3), MinHeight = 26, FontSize = 11.5, CornerRadius = new CornerRadius(4) };
+        pureInHidBtn.Click += async (_, _) => await ToggleHidHideAsync();
+        pureInHidRow = new Grid { ColumnSpacing = 6 };
+        pureInHidRow.ColumnDefinitions.Add(new ColumnDefinition());
+        pureInHidRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        pureInHidRow.Children.Add(pureInHidText);
+        Grid.SetColumn(pureInHidBtn, 1);
+        pureInHidRow.Children.Add(pureInHidBtn);
+
+        pureInOcBtn = new Button
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(9, 5, 8, 5),
+            MinHeight = 30,
+            CornerRadius = new CornerRadius(4),
+            Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
+            Content = MakePopoutBtnContent("\uE9D9", new TextBlock { Text = "USB 1000Hz 与驱动设置", FontSize = 12, VerticalAlignment = VerticalAlignment.Center })
+        };
+        pureInOcBtn.Click += (_, _) => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.SettingsDrivers); };
+
+        pureInputDrawer = new Border
+        {
+            Padding = new Thickness(10, 9, 10, 9),
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Visibility = Visibility.Collapsed,
+            Child = new StackPanel { Spacing = 7, Children = { new StackPanel { Spacing = 1, Children = { pureInTitle, pureInMeta } }, pureInAudioBox, pureInHidRow, pureInOcBtn } }
+        };
+
+        // ---- Pure-Orb Compact Drawer B: Output Mode Controls (Front Orb) ----
+        pureOutTitle = new TextBlock { Text = "Xbox 360", FontSize = 13.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        pureOutProfileBtn = new Button
+        {
+            Content = "全局默认 ›",
+            Padding = new Thickness(7, 2, 7, 2),
+            MinHeight = 24,
+            FontSize = 11.5,
+            CornerRadius = new CornerRadius(4),
+            Style = (Style)Application.Current.Resources["SubtleButtonStyle"]
+        };
+        pureOutProfileBtn.Click += (_, _) => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.Profiles); };
+        var poHead = new Grid { ColumnSpacing = 6 };
+        poHead.ColumnDefinitions.Add(new ColumnDefinition());
+        poHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        poHead.Children.Add(pureOutTitle);
+        Grid.SetColumn(pureOutProfileBtn, 1);
+        poHead.Children.Add(pureOutProfileBtn);
+
+        pureOutDirectToggleBtn = new Button
+        {
+            Content = "切到原生直连",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            MinHeight = 28,
+            FontSize = 12,
+            CornerRadius = new CornerRadius(4)
+        };
+        pureOutDirectToggleBtn.Click += (_, _) => OnDirectShortcutClicked();
+
+        pureOutRumbleSlider = new PageSlider { Minimum = 0, Maximum = 100, StepFrequency = 1, VerticalAlignment = VerticalAlignment.Center };
+        pureOutRumbleVal = new TextBlock { Text = "80%", FontSize = 11.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+        pureOutRumbleTestBtn = new Button { Content = "测", Padding = new Thickness(8, 3, 8, 3), MinHeight = 26, FontSize = 11.5, CornerRadius = new CornerRadius(4) };
+        pureOutRumbleTestBtn.Click += (_, _) => TriggerVirtualRumbleTest();
+        pureOutRumbleSlider.ValueChanged += (_, e) =>
+        {
+            int v = (int)e.NewValue;
+            pureOutRumbleVal.Text = v + "%";
+            if (!syncing && Edited.Rumble != v)
+            {
+                Edited.Rumble = v;
+                app.ChangeLive();
+            }
+        };
+        var poRumRow = MakeSliderActionRow("震动", pureOutRumbleSlider, pureOutRumbleVal, pureOutRumbleTestBtn);
+
+        pureOutMapBtn = new Button
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(9, 5, 8, 5),
+            MinHeight = 30,
+            CornerRadius = new CornerRadius(4),
+            Content = MakePopoutBtnContent("\uE765", new TextBlock { Text = "按键与摇杆配置", FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center })
+        };
+        pureOutMapBtn.Click += (_, _) => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.Mapping); };
+
+        pureOutFeelBtn = new Button
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(9, 5, 8, 5),
+            MinHeight = 30,
+            CornerRadius = new CornerRadius(4),
+            Content = MakePopoutBtnContent("\uE9E9", new TextBlock { Text = "高级手感", FontSize = 12, VerticalAlignment = VerticalAlignment.Center })
+        };
+        pureOutFeelBtn.Click += (_, _) => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.Feel); };
+
+        pureOutVirtualPanel = new StackPanel { Spacing = 6, Children = { poRumRow, pureOutMapBtn, pureOutFeelBtn } };
+
+        pureOutDirectStatus = new TextBlock { Text = "手柄直通原生游戏", FontSize = 12, Opacity = 0.84, TextWrapping = TextWrapping.Wrap };
+        pureOutDirectActionBtn = new Button { Content = "测试左右振动", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 28, FontSize = 12, CornerRadius = new CornerRadius(4) };
+        pureOutDirectActionBtn.Click += async (_, _) => await OnDirectPrimaryActionAsync();
+        pureOutDirectMicBtn = CreateRealMicButton();
+        pureOutDirectMicBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+        pureOutDirectPanel = new StackPanel { Spacing = 6, Visibility = Visibility.Collapsed, Children = { pureOutDirectStatus, pureOutDirectActionBtn, pureOutDirectMicBtn } };
+
+        pureOutKbdMapBtn = new Button
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(9, 5, 8, 5),
+            MinHeight = 30,
+            CornerRadius = new CornerRadius(4),
+            Content = MakePopoutBtnContent("\uE765", new TextBlock { Text = "键盘映射配置", FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center })
+        };
+        pureOutKbdMapBtn.Click += (_, _) => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.KeyboardMapping); };
+        pureOutKbdPreviewBtn = new Button
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(9, 5, 8, 5),
+            MinHeight = 30,
+            CornerRadius = new CornerRadius(4),
+            Content = MakePopoutBtnContent("\uE9D2", new TextBlock { Text = "扳机与预览", FontSize = 12, VerticalAlignment = VerticalAlignment.Center })
+        };
+        pureOutKbdPreviewBtn.Click += (_, _) => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.Axes); };
+        pureOutKbdPanel = new StackPanel { Spacing = 6, Visibility = Visibility.Collapsed, Children = { pureOutKbdMapBtn, pureOutKbdPreviewBtn } };
+
+        pureOutputDrawer = new Border
+        {
+            Padding = new Thickness(10, 9, 10, 9),
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Visibility = Visibility.Collapsed,
+            Child = new StackPanel { Spacing = 7, Children = { poHead, pureOutDirectToggleBtn, pureOutVirtualPanel, pureOutDirectPanel, pureOutKbdPanel } }
+        };
+
+        // ---- Standard Footer (34 DIP) ----
         SavedStatus = new TextBlock
         {
             Text = "已保存",
             FontSize = 11.5,
-            Opacity = 0.66,
+            Opacity = 0.65,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
 
         radialBtn = FooterGlyph("\uE762", "打开极坐标轮盘浮窗", () => app.ToggleRadialOverlay(fromGamepad: false));
-        logBtn = FooterGlyph("\uE81C", "操作日志", () => { FlushPendingMode(); app.OpenCompanion(CompanionRoute.Log); });
-        SettingsBtn = FooterGlyph("\uE713", "软件设置与 1000Hz 超频", () => { FlushPendingMode(); app.OpenCompanion(CompanionRoute.SettingsGeneral); });
+        logBtn = FooterGlyph("\uE81C", "操作日志", () => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.Log); });
+        SettingsBtn = FooterGlyph("\uE713", "软件设置与 1000Hz 超频", () => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.SettingsGeneral); });
 
         moreMenu = new MenuFlyout { Placement = FlyoutPlacementMode.TopEdgeAlignedRight };
         var retryItem = new MenuFlyoutItem { Text = "重新连接手柄", Icon = new FontIcon { Glyph = "\uE72C" } };
         retryItem.Click += (_, _) => { if (app.engine != null) app.engine.Restart = true; app.RefreshInfo(); };
         var driversItem = new MenuFlyoutItem { Text = "驱动与 1000Hz 超频", Icon = new FontIcon { Glyph = "\uE9D9" } };
-        driversItem.Click += (_, _) => { FlushPendingMode(); app.OpenCompanion(CompanionRoute.SettingsDrivers); };
+        driversItem.Click += (_, _) => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.SettingsDrivers); };
+        var layoutItem = new MenuFlyoutItem { Text = "切换为纯双圆极简模式", Icon = new FontIcon { Glyph = "\uE73F" } };
+        layoutItem.Click += (_, _) =>
+        {
+            app.Look.Layout = PanelLayout.Orbs;
+            app.ApplyAppearance();
+        };
         var appearItem = new MenuFlyoutItem { Text = "外观与关于", Icon = new FontIcon { Glyph = "\uE790" } };
-        appearItem.Click += (_, _) => { FlushPendingMode(); app.OpenCompanion(CompanionRoute.SettingsAbout); };
+        appearItem.Click += (_, _) => { app.CancelModeCandidate(); app.OpenCompanion(CompanionRoute.SettingsAbout); };
         var quitItem = new MenuFlyoutItem { Text = "退出 ControllerHelper", Icon = new FontIcon { Glyph = "\uE7E8" } };
         quitItem.Click += (_, _) => app.Quit();
         moreMenu.Items.Add(retryItem);
         moreMenu.Items.Add(driversItem);
+        moreMenu.Items.Add(layoutItem);
         moreMenu.Items.Add(appearItem);
         moreMenu.Items.Add(new MenuFlyoutSeparator());
         moreMenu.Items.Add(quitItem);
@@ -775,7 +1159,7 @@ internal sealed class QuickFlyout : UserControl
             Width = 32,
             Height = 32,
             Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = new CornerRadius(4),
             Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
             Content = new FontIcon { Glyph = "\uE712", FontFamily = IconFont, FontSize = 14 },
             Flyout = moreMenu
@@ -783,12 +1167,12 @@ internal sealed class QuickFlyout : UserControl
         AutomationProperties.SetName(moreBtn, "更多操作");
         ToolTipService.SetToolTip(moreBtn, "更多操作");
 
-        var footer = new Grid { Height = 36, Margin = new Thickness(0, 2, 0, 0) };
+        footer = new Grid { Height = 34, Margin = new Thickness(0, 2, 0, 0) };
         footer.Children.Add(SavedStatus);
         footer.Children.Add(new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 3,
+            Spacing = 2,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
             Children = { radialBtn, logBtn, SettingsBtn, moreBtn }
@@ -797,7 +1181,20 @@ internal sealed class QuickFlyout : UserControl
         var middleStack = new StackPanel
         {
             Spacing = 8,
-            Children = { heroCanvasRow, readoutBlock, telemetryRow, Notice, bindBanner, virtualCard, directCard, keyboardCard }
+            Children =
+            {
+                heroCanvasRow,
+                pureCandidatePill,
+                readoutBlock,
+                candidateBar,
+                telemetryRow,
+                Notice,
+                virtualCard,
+                directCard,
+                keyboardCard,
+                pureInputDrawer,
+                pureOutputDrawer
+            }
         };
         var scroller = new ScrollViewer
         {
@@ -806,7 +1203,7 @@ internal sealed class QuickFlyout : UserControl
             Content = middleStack
         };
 
-        var frameLayout = new Grid { RowSpacing = 6, Padding = new Thickness(16, 12, 16, 10) };
+        frameLayout = new Grid { RowSpacing = 6, Padding = new Thickness(16, 10, 16, 10) };
         frameLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         frameLayout.RowDefinitions.Add(new RowDefinition());
         frameLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -817,9 +1214,14 @@ internal sealed class QuickFlyout : UserControl
         frameLayout.Children.Add(footer);
 
         rootGrid = new Grid { Children = { bloomLayer, frameLayout } };
+        rootGrid.PointerEntered += (_, _) => { pureWindowHovered = true; UpdatePureChrome(); };
+        rootGrid.PointerExited += (_, _) => { pureWindowHovered = false; UpdatePureChrome(); };
+        rootGrid.GotFocus += (_, _) => UpdatePureChrome();
+        rootGrid.LostFocus += (_, _) => UpdatePureChrome();
+
         shellBorder = new Border
         {
-            CornerRadius = new CornerRadius(18),
+            CornerRadius = new CornerRadius(8),
             BorderThickness = new Thickness(1),
             Child = rootGrid
         };
@@ -827,25 +1229,84 @@ internal sealed class QuickFlyout : UserControl
 
         KeyDown += (_, e) =>
         {
-            if (e.Key == VirtualKey.Escape && !app.Busy && !moreMenu.IsOpen)
+            if (e.Key == VirtualKey.Enter && app.ModeCandidate.Active && !app.Busy)
             {
-                if (app.Coordinator.IsCompanionVisible) app.Coordinator.CloseCompanion();
-                else app.HideQuick();
+                app.ConfirmModeCandidateNow();
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == VirtualKey.Escape && !app.Busy && !moreMenu.IsOpen && !pureMoreMenu.IsOpen && !directMoreMenu.IsOpen)
+            {
+                if (app.ModeCandidate.Active)
+                {
+                    app.CancelModeCandidate();
+                    e.Handled = true;
+                    return;
+                }
+                if (app.Coordinator.IsCompanionVisible)
+                {
+                    app.Coordinator.CloseCompanion();
+                    e.Handled = true;
+                    return;
+                }
+                if (layout == PanelLayout.Orbs && openDrawer != OrbDrawerKind.None)
+                {
+                    SetPureDrawer(OrbDrawerKind.None);
+                    e.Handled = true;
+                    return;
+                }
+                app.HideQuick();
                 e.Handled = true;
             }
         };
 
-        ApplyLook(dark, glassLevel);
+        ApplyLook(dark, glassLevel, layout);
+        Loaded += (_, _) =>
+        {
+            if (XamlRoot != null)
+                shellBorder.BorderThickness = GlassBackdrop.HairlineThickness(XamlRoot.RasterizationScale);
+        };
+    }
+
+    void AttachWindowDrag(FrameworkElement el)
+    {
+        el.PointerPressed += (_, e) =>
+        {
+            if (ReferenceEquals(e.OriginalSource, el) && e.GetCurrentPoint(el).Properties.IsLeftButtonPressed)
+            {
+                Shell.ReleaseCapture();
+                Shell.SendMessage(App.Handle(window), 0xA1, 2, 0);
+                app.Coordinator.SyncCompanionPosition();
+                e.Handled = true;
+            }
+        };
+    }
+
+    static Button MakeMiniRailBtn(IconElement icon, string tip, Action click)
+    {
+        var b = new Button
+        {
+            Width = 32,
+            Height = 32,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(4),
+            Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
+            Content = icon
+        };
+        AutomationProperties.SetName(b, tip);
+        ToolTipService.SetToolTip(b, tip);
+        b.Click += (_, _) => click();
+        return b;
     }
 
     static Grid MakeSliderActionRow(string label, PageSlider slider, TextBlock valueText, FrameworkElement trailing)
     {
         var row = new Grid { ColumnSpacing = 7, MinHeight = 32 };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
         row.ColumnDefinitions.Add(new ColumnDefinition());
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.Children.Add(new TextBlock { Text = label, FontSize = 12, Opacity = 0.82, VerticalAlignment = VerticalAlignment.Center });
+        row.Children.Add(new TextBlock { Text = label, FontSize = 12.5, Opacity = 0.84, VerticalAlignment = VerticalAlignment.Center });
         Grid.SetColumn(slider, 1);
         Grid.SetColumn(valueText, 2);
         Grid.SetColumn(trailing, 3);
@@ -870,23 +1331,17 @@ internal sealed class QuickFlyout : UserControl
         return g;
     }
 
-    Button CreateMicPill()
+    Button CreateRealMicButton()
     {
         var btn = new Button
         {
-            Padding = new Thickness(8, 4, 8, 4),
-            MinHeight = 28,
-            CornerRadius = new CornerRadius(14),
-            FontSize = 11.5
+            Padding = new Thickness(9, 4, 9, 4),
+            MinHeight = 30,
+            CornerRadius = new CornerRadius(4),
+            FontSize = 12
         };
-        ToolTipService.SetToolTip(btn, "方案生效期间静音手柄 USB 麦克风");
-        btn.Click += (_, _) =>
-        {
-            Edited.MuteMic = !Edited.MuteMic;
-            app.Change();
-            app.NotifyHud(Edited.MuteMic ? "手柄麦克风已静音" : "手柄麦克风已开启",
-                Edited.Mode == OutputMode.Direct ? "原生直连护航持续生效" : Edited.Title);
-        };
+        ToolTipService.SetToolTip(btn, "点击直接切换手柄 USB 麦克风静音状态");
+        btn.Click += async (_, _) => await ToggleRealMicAsync();
         return btn;
     }
 
@@ -897,7 +1352,7 @@ internal sealed class QuickFlyout : UserControl
             Width = 32,
             Height = 32,
             Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = new CornerRadius(4),
             Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
             Content = new FontIcon { Glyph = glyph, FontFamily = IconFont, FontSize = 13.5 }
         };
@@ -907,7 +1362,70 @@ internal sealed class QuickFlyout : UserControl
         return btn;
     }
 
-    // ---- Vertical 4/5-Dot Protocol Rail Beside Output Orb ----
+    // ---- Auto-Reveal Vertical 4/5-Dot Protocol Rail ----
+
+    internal void SetRailRevealForTesting(bool reveal)
+    {
+        orbOutputHovered = reveal;
+        UpdateRailVisibility();
+    }
+
+    void UpdateRailVisibility()
+    {
+        bool show = orbOutputHovered || railHovered || railFocused || app.ModeCandidate.Active;
+        railPanel.Opacity = show ? 1.0 : 0.0;
+        railPanel.IsHitTestVisible = show;
+    }
+
+    void UpdatePureChrome()
+    {
+        bool isOrbs = layout == PanelLayout.Orbs;
+        pureLeftRail.Visibility = isOrbs ? Visibility.Visible : Visibility.Collapsed;
+        bool showLeft = isOrbs && (pureWindowHovered || pureMoreMenu.IsOpen || openDrawer != OrbDrawerKind.None);
+        pureLeftRail.Opacity = showLeft ? 1.0 : 0.0;
+        pureLeftRail.IsHitTestVisible = showLeft;
+
+        bool pinned = app.Coordinator?.IsPinned == true;
+        purePinMenuItem.IsChecked = pinned;
+        purePinBadge.Visibility = isOrbs && pinned && !showLeft ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    internal void SetPureDrawer(OrbDrawerKind drawer)
+    {
+        if (layout != PanelLayout.Orbs) drawer = OrbDrawerKind.None;
+        if (openDrawer == drawer) return;
+        openDrawer = drawer;
+        if (drawer != OrbDrawerKind.None) nextAudioCheckTick = 0;
+        ApplyLayoutChrome();
+        Sync();
+        Render(app.CurrentStatusSnapshot, app.CurrentWarningText);
+    }
+
+    internal void OnPrimaryOpened()
+    {
+        Orb.ResetPointerState();
+        orbOutputHovered = false;
+        railHovered = false;
+        railFocused = false;
+        if (layout == PanelLayout.Orbs) openDrawer = OrbDrawerKind.None;
+        UpdateRailVisibility();
+        ApplyLayoutChrome();
+        nextAudioCheckTick = 0;
+        Sync();
+        Render(app.CurrentStatusSnapshot, app.CurrentWarningText);
+    }
+
+    internal void OnPrimaryHidden()
+    {
+        Orb.ResetPointerState();
+        orbOutputHovered = false;
+        railHovered = false;
+        railFocused = false;
+        pureWindowHovered = false;
+        if (layout == PanelLayout.Orbs) openDrawer = OrbDrawerKind.None;
+        UpdateRailVisibility();
+        UpdatePureChrome();
+    }
 
     void RebuildProtocolRail(OutputMode[] modes)
     {
@@ -940,11 +1458,11 @@ internal sealed class QuickFlyout : UserControl
             var btn = railButtons[i] = new Button
             {
                 Width = 32,
-                Height = modes.Length == 5 ? 28 : 32,
-                MinWidth = 0,
-                MinHeight = 0,
+                Height = 30,
+                MinWidth = 32,
+                MinHeight = 30,
                 Padding = new Thickness(0),
-                CornerRadius = new CornerRadius(14),
+                CornerRadius = new CornerRadius(15),
                 Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
                 Content = ring
             };
@@ -974,104 +1492,123 @@ internal sealed class QuickFlyout : UserControl
         SelectFromRail(next);
     }
 
+    // Choice 3A: Both scrolling and clicking a protocol dot share the 2.5s A-tier candidate countdown;
+    // clicking the already-pending candidate dot a second time confirms immediately!
     void SelectFromRail(int targetIdx)
     {
-        if (targetIdx < 0 || targetIdx >= activeModes.Length) return;
-        var nextMode = activeModes[targetIdx];
-        var fromMode = DisplayedMode;
-        if (nextMode == fromMode && !app.Paused) return;
-
-        int curIdx = Array.IndexOf(activeModes, fromMode);
-        int dir = curIdx < 0 || targetIdx >= curIdx ? 1 : -1;
-
-        scrollCommitTimer.Stop();
-        pendingMode = null;
-        CommitModeWithWipe(nextMode, dir);
-    }
-
-    // Scroll wheel directly on the Output Orb -> immediate directional vertical gradient wipe + 100 ms commit debounce
-    void OnOrbModeScrolled(int steps)
-    {
-        if (activeModes.Length == 0 || steps == 0) return;
-        var baseMode = DisplayedMode;
-        int cur = Array.IndexOf(activeModes, baseMode);
-        int nextIdx;
-        if (cur < 0) nextIdx = steps > 0 ? 0 : activeModes.Length - 1;
-        else nextIdx = ((cur + steps) % activeModes.Length + activeModes.Length) % activeModes.Length;
-
-        var nextMode = activeModes[nextIdx];
-        if (nextMode == baseMode && !app.Paused) return;
-
-        int dir = steps > 0 ? 1 : -1;
-        if (app.Paused)
+        if (targetIdx < 0 || targetIdx >= activeModes.Length || app.Paused) return;
+        var chosen = activeModes[targetIdx];
+        if (app.ModeCandidate.Active && app.ModeCandidate.TargetMode == chosen)
         {
-            // Scroll while paused resumes + commits cleanly in one transaction.
-            scrollCommitTimer.Stop();
-            pendingMode = null;
-            CommitModeWithWipe(nextMode, dir);
+            app.ConfirmModeCandidateNow();
             return;
         }
-
-        pendingMode = nextMode;
-        Orb.TransitionOutputMode(nextMode, dir);
-        Sync();
-        lastVisualKey = default;
-        Render(app.CurrentStatusSnapshot, app.CurrentWarningText);
-
-        scrollCommitTimer.Stop();
-        scrollCommitTimer.Start();
+        var currentDisplayed = app.ModeCandidate.Active ? app.ModeCandidate.TargetMode : CommittedMode;
+        int curIdx = Array.IndexOf(activeModes, currentDisplayed);
+        int dir = curIdx < 0 || targetIdx >= curIdx ? 1 : -1;
+        app.StepModeCandidate(chosen, dir, fromTray: false);
     }
 
-    internal void FlushPendingMode()
+    void OnOrbModeScrolled(int steps)
     {
-        if (pendingMode is not OutputMode chosen) return;
-        scrollCommitTimer.Stop();
-        pendingMode = null;
-        if (chosen == Edited.Mode) return;
-        if (chosen != OutputMode.Direct) lastVirtualMode = chosen;
-        app.Mode(chosen);
-        app.NotifyHud($"{Edited.Title} · {ProtocolTheme.OutputFullName(chosen)}",
-            chosen == OutputMode.Direct ? "原生直连 · 音频与 4 声道触觉护航中" : (app.Manage ? "HidHide 已接管" : "实体手柄未隐藏"));
-    }
-
-    internal void CancelPendingMode()
-    {
-        scrollCommitTimer.Stop();
-        pendingMode = null;
-    }
-
-    void CommitModeWithWipe(OutputMode mode, int dir)
-    {
-        if (app.Paused) app.TogglePause(silent: true);
-        if (mode != OutputMode.Direct) lastVirtualMode = mode;
-        Orb.TransitionOutputMode(mode, dir);
-        app.Mode(mode);
-        app.NotifyHud($"{Edited.Title} · {ProtocolTheme.OutputFullName(mode)}",
-            mode == OutputMode.Direct ? "原生直连 · 音频与 4 声道触觉护航中" : (app.Manage ? "HidHide 已接管" : "实体手柄未隐藏"));
+        if (activeModes.Length == 0 || steps == 0 || app.Paused) return;
+        var baseMode = app.ModeCandidate.Active ? app.ModeCandidate.TargetMode : CommittedMode;
+        int cur = Array.IndexOf(activeModes, baseMode);
+        int nextIdx = cur < 0
+            ? (steps > 0 ? 0 : activeModes.Length - 1)
+            : ((cur + steps) % activeModes.Length + activeModes.Length) % activeModes.Length;
+        var nextMode = activeModes[nextIdx];
+        int dir = steps > 0 ? 1 : -1;
+        app.StepModeCandidate(nextMode, dir, fromTray: false);
     }
 
     void OnOutputOrbClicked()
     {
-        FlushPendingMode();
+        // Rule: if a 2.5s mode candidate is active, clicking the Front Orb confirms ONCE and swallows the click.
+        if (app.ModeCandidate.Active)
+        {
+            app.ConfirmModeCandidateNow();
+            return;
+        }
+
+        if (layout == PanelLayout.Orbs)
+        {
+            SetPureDrawer(openDrawer == OrbDrawerKind.Output ? OrbDrawerKind.None : OrbDrawerKind.Output);
+            return;
+        }
+
+        OnDirectShortcutClicked();
+    }
+
+    void OnDirectShortcutClicked()
+    {
         if (app.Paused)
         {
             app.TogglePause();
             return;
         }
-        OutputMode next = Edited.Mode == OutputMode.Direct ? lastVirtualMode : OutputMode.Direct;
-        int curIdx = Array.IndexOf(activeModes, Edited.Mode);
+        OutputMode next = CommittedMode == OutputMode.Direct ? lastVirtualMode : OutputMode.Direct;
+        if (!activeModes.Contains(next)) next = activeModes.FirstOrDefault(m => m != OutputMode.Direct);
+        int curIdx = Array.IndexOf(activeModes, CommittedMode);
         int nextIdx = Array.IndexOf(activeModes, next);
         int dir = curIdx >= 0 && nextIdx >= 0 && nextIdx < curIdx ? -1 : 1;
-        CommitModeWithWipe(next, dir);
+        app.StepModeCandidate(next, dir, fromTray: false);
     }
 
-    async void OnInputOrbClicked()
+    void OnInputOrbClicked()
     {
-        Orb.FireSignalPulse(Edited.Mode != OutputMode.Direct);
-        if (Edited.Mode == OutputMode.Direct)
-            await RunQuadHapticTestAsync();
+        if (layout == PanelLayout.Orbs)
+        {
+            SetPureDrawer(openDrawer == OrbDrawerKind.Input ? OrbDrawerKind.None : OrbDrawerKind.Input);
+            return;
+        }
+        // In Standard mode, clicking Back Orb opens hardware/drivers popout instead of surprise-vibrating the pad.
+        app.CancelModeCandidate();
+        app.OpenCompanion(CompanionRoute.SettingsDrivers);
+    }
+
+    internal void PreviewOrbTransition(OutputMode nextMode, int dir)
+    {
+        Orb.TransitionOutputMode(nextMode, dir);
+        lastVisualKey = default;
+        UpdateRailVisibility();
+        Render(app.CurrentStatusSnapshot, app.CurrentWarningText);
+    }
+
+    internal void RefreshCandidateVisuals()
+    {
+        var cand = app.ModeCandidate;
+        long now = Environment.TickCount64;
+        if (cand.Active && !app.Paused)
+        {
+            double frac = cand.RemainingFraction(now);
+            double secs = cand.RemainingSeconds(now);
+            Orb.SetCountdown(frac, active: true);
+            string targetName = ProtocolTheme.OutputFullName(cand.TargetMode);
+            candidateText.Text = $"将切到 {targetName} · {secs:0.0} 秒";
+            pureCandidateText.Text = $"→ {targetName} · {secs:0.0}s";
+            candidateBar.Visibility = layout == PanelLayout.Standard ? Visibility.Visible : Visibility.Collapsed;
+            pureCandidatePill.Visibility = layout == PanelLayout.Orbs ? Visibility.Visible : Visibility.Collapsed;
+            UpdateRailVisibility();
+        }
         else
-            TriggerVirtualRumbleTest();
+        {
+            Orb.SetCountdown(0, active: false);
+            candidateBar.Visibility = Visibility.Collapsed;
+            pureCandidatePill.Visibility = Visibility.Collapsed;
+            UpdateRailVisibility();
+        }
+    }
+
+    internal void OnCandidateCanceled()
+    {
+        Orb.SetCountdown(0, active: false);
+        lastVisualKey = default;
+        candidateBar.Visibility = Visibility.Collapsed;
+        pureCandidatePill.Visibility = Visibility.Collapsed;
+        UpdateRailVisibility();
+        Sync();
+        Render(app.CurrentStatusSnapshot, app.CurrentWarningText);
     }
 
     void TriggerVirtualRumbleTest()
@@ -1085,8 +1622,84 @@ internal sealed class QuickFlyout : UserControl
 
     void OpenWindowsSound()
     {
-        try { AudioGuard.OpenSoundControlPanel(); }
-        catch (Exception ex) { directFeedback.Text = ex.Message; directFeedback.Visibility = Visibility.Visible; }
+        try
+        {
+            AudioGuard.OpenSoundControlPanel();
+            SetDirectTempStatus("请在播放页选中手柄扬声器 → 配置 → 四声道", 6500);
+        }
+        catch (Exception ex)
+        {
+            SetDirectTempStatus("无法打开声音设置：" + ex.Message, 4000);
+        }
+    }
+
+    async Task OnDirectPrimaryActionAsync()
+    {
+        if (!lastAudio.Found || lastAudio.RenderState == EndpointState.Missing)
+        {
+            OpenWindowsSound();
+            return;
+        }
+        if (lastAudio.RenderState == EndpointState.Ambiguous)
+        {
+            SetDirectTempStatus("请只连接一只 DualSense 手柄后再测试", 4000);
+            return;
+        }
+        if (lastAudio.InspectFailed)
+        {
+            nextAudioCheckTick = 0;
+            RefreshAudioHealthAsync(force: true);
+            return;
+        }
+        if (!lastAudio.Quadraphonic)
+        {
+            OpenWindowsSound();
+            return;
+        }
+        await RunQuadHapticTestAsync();
+    }
+
+    void SetDirectTempStatus(string msg, int durationMs = 4200)
+    {
+        directTempStatus = msg;
+        directTempStatusUntil = Environment.TickCount64 + durationMs;
+        ApplyAudioHealth();
+    }
+
+    async Task ToggleRealMicAsync()
+    {
+        if (micToggleBusy || App.Testing) return;
+        micToggleBusy = true;
+        try
+        {
+            // Choice 4A: explicit user action toggles the real DualSense USB capture endpoint mute state.
+            bool targetMute = lastAudio.CaptureState == EndpointState.Unique && lastAudio.MicMuteValid
+                ? !lastAudio.MicMuted
+                : !Edited.MuteMic;
+            var res = await Task.Run(() => AudioGuard.SetMicMuteExplicit(targetMute));
+            if (res.Ok)
+            {
+                app.engine?.NotifyManualMicToggle();
+                lastAudio = lastAudio with { CaptureState = EndpointState.Unique, HasCapture = true, MicMuteValid = true, MicMuted = res.Muted };
+                if (res.Muted)
+                {
+                    app.NotifyHud("手柄麦克风已静音", Edited.Title);
+                }
+                else
+                {
+                    app.NotifyHud("手柄麦克风已开启", Edited.MuteMic ? "本次取消静音（不改自动静音偏好）" : Edited.Title);
+                }
+                ApplyMicButtons();
+            }
+            else
+            {
+                SetDirectTempStatus(res.Message, 3800);
+            }
+        }
+        finally
+        {
+            micToggleBusy = false;
+        }
     }
 
     async Task ToggleHidHideAsync()
@@ -1100,51 +1713,75 @@ internal sealed class QuickFlyout : UserControl
                     "请先在「软件设置 → 驱动」安装官方 HidHide，关闭其配置器并确认未开启反向名单。");
                 return;
             }
-            if (!await app.ConfirmAsync(XamlRoot, RequestedTheme, "开启全局接管",
-                "允许 ControllerHelper 通过 HidHide 隐藏当前实体手柄，避免游戏收到双输入？已有白名单程序不受影响。"))
+            if (!await app.ConfirmAsync(XamlRoot, RequestedTheme, "开启实体手柄隐藏",
+                "允许 ControllerHelper 在虚拟输出时通过 HidHide 自动隐藏实体手柄，避免游戏收到双输入？已有白名单程序不受影响。"))
                 return;
         }
         app.SetManage(!app.Manage);
-        app.NotifyHud(app.Manage ? "HidHide 全局接管已开启" : "HidHide 全局接管已关闭",
-            app.Manage ? "虚拟手柄生效时自动隐藏实体手柄" : "部分游戏可能同时收到双输入");
     }
 
     async Task RunQuadHapticTestAsync()
     {
-        if (App.Testing) return;
-        testHapticBtn.IsEnabled = false;
-        directFeedback.Visibility = Visibility.Visible;
-        directFeedback.Text = "正在发送 4 声道左右触觉脉冲…";
+        if (App.Testing || audioTestBusy) return;
+        audioTestBusy = true;
+        directPrimaryActionBtn.IsEnabled = false;
+        pureInAudioActionBtn.IsEnabled = false;
+        pureOutDirectActionBtn.IsEnabled = false;
+        SetDirectTempStatus("正在发送先左后右振动…", 3500);
         Orb.FireSignalPulse(false);
         try
         {
             string msg = await Task.Run(AudioGuard.PlayQuadHapticsTest);
-            directFeedback.Text = msg;
-            app.NotifyHud("4 声道触觉测试", msg);
+            SetDirectTempStatus(msg, 4500);
         }
-        catch (Exception ex) { directFeedback.Text = "测试失败：" + ex.Message; }
-        finally { testHapticBtn.IsEnabled = true; }
+        catch (Exception ex) { SetDirectTempStatus("振动测试失败：" + ex.Message, 4500); }
+        finally
+        {
+            audioTestBusy = false;
+            directPrimaryActionBtn.IsEnabled = true;
+            pureInAudioActionBtn.IsEnabled = true;
+            pureOutDirectActionBtn.IsEnabled = true;
+        }
     }
 
     async Task RunSpeakerChimeAsync()
     {
-        if (App.Testing) return;
-        testChimeBtn.IsEnabled = false;
-        directFeedback.Visibility = Visibility.Visible;
-        directFeedback.Text = "正在播放手柄双音…";
-        try { directFeedback.Text = await Task.Run(AudioGuard.PlaySpeakerChime); }
-        catch (Exception ex) { directFeedback.Text = "试听失败：" + ex.Message; }
-        finally { testChimeBtn.IsEnabled = true; }
+        if (App.Testing || audioTestBusy) return;
+        audioTestBusy = true;
+        SetDirectTempStatus("正在试听手柄扬声器…", 3500);
+        try
+        {
+            string msg = await Task.Run(AudioGuard.PlaySpeakerChime);
+            SetDirectTempStatus(msg, 3500);
+        }
+        catch (Exception ex) { SetDirectTempStatus("试听失败：" + ex.Message, 3500); }
+        finally { audioTestBusy = false; }
     }
 
-    async void RefreshAudioHealthAsync()
+    async void RefreshAudioHealthAsync(bool force = false)
     {
         if (checkingAudio || App.Testing) return;
         checkingAudio = true;
+        int seq = ++audioCheckSeq;
+        long devGen = app.CurrentStatusSnapshot.DeviceGeneration;
         try
         {
-            lastAudio = await Task.Run(AudioGuard.Inspect);
+            var result = await Task.Run(AudioGuard.Inspect);
+            if (seq != audioCheckSeq) return;
+            if (!force && devGen != app.CurrentStatusSnapshot.DeviceGeneration) return;
+            lastAudio = result;
+            lastAudioDeviceGen = devGen;
             ApplyAudioHealth();
+            ApplyMicButtons();
+            if (!syncing && Edited.Speaker < 0 && lastAudio.RenderState == EndpointState.Unique && lastAudio.VolumeValid)
+            {
+                syncing = true;
+                directSpeakerSlider.Value = lastAudio.VolumePercent;
+                directSpeakerVal.Text = lastAudio.VolumePercent + "%";
+                pureInVolSlider.Value = lastAudio.VolumePercent;
+                pureInVolVal.Text = lastAudio.VolumePercent + "%";
+                syncing = false;
+            }
         }
         catch { }
         finally { checkingAudio = false; }
@@ -1152,25 +1789,99 @@ internal sealed class QuickFlyout : UserControl
 
     void ApplyAudioHealth()
     {
-        if (!lastAudio.Found || !lastAudio.HasRender)
+        bool tempActive = Environment.TickCount64 < directTempStatusUntil && !string.IsNullOrEmpty(directTempStatus);
+        if (tempActive)
         {
-            ch4Dot.Background = new SolidColorBrush(ProtocolTheme.MutedGray);
-            ch4Text.Text = "未检测到 DualSense USB 音频";
+            ch4Dot.Background = new SolidColorBrush(ProtocolTheme.DS5);
+            ch4Text.Text = directTempStatus;
+            pureInAudioStatus.Text = directTempStatus;
+            pureOutDirectStatus.Text = directTempStatus;
             return;
         }
-        if (lastAudio.Quadraphonic)
+
+        if (lastAudio.InspectFailed)
         {
-            bool lowVol = lastAudio.RenderMuted || lastAudio.VolumePercent < 50;
-            ch4Dot.Background = new SolidColorBrush(lowVol ? ProtocolTheme.AmberWarn : ProtocolTheme.XInput);
-            ch4Text.Text = lowVol
-                ? $"4 声道就绪 · 音量偏低 ({lastAudio.VolumePercent}%)"
-                : $"4 声道触觉已就绪 · {lastAudio.VolumePercent}%";
+            ch4Dot.Background = new SolidColorBrush(ProtocolTheme.AmberWarn);
+            ch4Text.Text = "暂时无法读取声音设置";
+            directPrimaryActionBtn.Content = "重试";
+            directPrimaryActionBtn.Style = (Style)Application.Current.Resources["DefaultButtonStyle"];
+        }
+        else if (lastAudio.RenderState == EndpointState.Ambiguous)
+        {
+            ch4Dot.Background = new SolidColorBrush(ProtocolTheme.AmberWarn);
+            ch4Text.Text = "检测到多个手柄扬声器";
+            directPrimaryActionBtn.Content = "请只连一只";
+            directPrimaryActionBtn.Style = (Style)Application.Current.Resources["DefaultButtonStyle"];
+        }
+        else if (lastAudio.RenderState != EndpointState.Unique)
+        {
+            ch4Dot.Background = new SolidColorBrush(ProtocolTheme.MutedGray);
+            ch4Text.Text = "未找到手柄扬声器";
+            directPrimaryActionBtn.Content = "声音设置";
+            directPrimaryActionBtn.Style = (Style)Application.Current.Resources["DefaultButtonStyle"];
+        }
+        else if (!lastAudio.Quadraphonic)
+        {
+            ch4Dot.Background = new SolidColorBrush(ProtocolTheme.AmberWarn);
+            ch4Text.Text = lastAudio.Channels == 2 ? "当前为双声道" : $"当前 {lastAudio.Channels} 声道（需设四声道）";
+            directPrimaryActionBtn.Content = "设置四声道 ↗";
+            directPrimaryActionBtn.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+        }
+        else if (lastAudio.RenderMuted || (lastAudio.VolumeValid && lastAudio.VolumePercent == 0))
+        {
+            ch4Dot.Background = new SolidColorBrush(ProtocolTheme.AmberWarn);
+            ch4Text.Text = lastAudio.RenderMuted ? "手柄扬声器已静音" : "手柄音量为 0%";
+            directPrimaryActionBtn.Content = "测试左右振动";
+            directPrimaryActionBtn.Style = (Style)Application.Current.Resources["DefaultButtonStyle"];
         }
         else
         {
-            ch4Dot.Background = new SolidColorBrush(ProtocolTheme.AmberWarn);
-            ch4Text.Text = $"当前 {lastAudio.Channels} 声道（需设四声道）";
+            ch4Dot.Background = new SolidColorBrush(ProtocolTheme.XInput);
+            ch4Text.Text = lastAudio.ChannelMask == 0u ? "检测到 4 声道 · 请测试" : "四声道已就绪";
+            directPrimaryActionBtn.Content = "测试左右振动";
+            directPrimaryActionBtn.Style = (Style)Application.Current.Resources["DefaultButtonStyle"];
         }
+
+        pureInAudioStatus.Text = ch4Text.Text;
+        pureInAudioActionBtn.Content = directPrimaryActionBtn.Content;
+        pureOutDirectStatus.Text = ch4Text.Text;
+        pureOutDirectActionBtn.Content = directPrimaryActionBtn.Content;
+    }
+
+    void ApplyMicButtons()
+    {
+        bool unique = lastAudio.CaptureState == EndpointState.Unique && lastAudio.MicMuteValid;
+        bool ambiguous = lastAudio.CaptureState == EndpointState.Ambiguous;
+        bool muted = unique ? lastAudio.MicMuted : Edited.MuteMic;
+
+        string glyph = !unique ? "\uE720" : muted ? "\uE74F" : "\uE720";
+        string label = ambiguous ? "麦克风 · 多设备"
+            : !unique ? (Edited.MuteMic ? "自动静音 · 开" : "无 USB 麦克风")
+            : muted ? "麦克风 · 已静音" : "麦克风 · 已开启";
+
+        foreach (var btn in new[] { virtualMicBtn, directMicBtn, kbdMicBtn, pureInMicBtn, pureOutDirectMicBtn })
+        {
+            btn.IsEnabled = unique || App.Testing;
+            btn.Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 5,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Children =
+                {
+                    new FontIcon { Glyph = glyph, FontFamily = IconFont, FontSize = 11.5 },
+                    new TextBlock { Text = label, FontSize = 11.5 }
+                }
+            };
+        }
+        directAutoMuteMenuItem.IsChecked = Edited.MuteMic;
+    }
+
+    void UpdateDirectFollowStyle()
+    {
+        bool following = Edited.Speaker < 0;
+        directFollowBtn.Style = (Style)Application.Current.Resources[following ? "AccentButtonStyle" : "DefaultButtonStyle"];
+        direct100Btn.Style = (Style)Application.Current.Resources[Edited.Speaker == 100 ? "AccentButtonStyle" : "DefaultButtonStyle"];
     }
 
     static int CountVirtualModifiedKeys(Profile p)
@@ -1186,139 +1897,224 @@ internal sealed class QuickFlyout : UserControl
 
     internal void HighlightActiveRoute(CompanionRoute route)
     {
-        void StyleTrigger(Button btn, bool active)
-        {
+        void StyleTrigger(Button btn, bool active) =>
             btn.Style = (Style)Application.Current.Resources[active ? "AccentButtonStyle" : "SubtleButtonStyle"];
-        }
         StyleTrigger(logBtn, route == CompanionRoute.Log);
         StyleTrigger(SettingsBtn, route is CompanionRoute.SettingsGeneral or CompanionRoute.SettingsDrivers or CompanionRoute.SettingsAbout);
     }
 
-    internal void ApplyLook(bool isDark, GlassLevel level)
+    void ApplyLayoutChrome()
     {
+        bool isOrbs = layout == PanelLayout.Orbs;
+        dragHeader.Visibility = isOrbs ? Visibility.Collapsed : Visibility.Visible;
+        readoutBlock.Visibility = isOrbs ? Visibility.Collapsed : Visibility.Visible;
+        telemetryRow.Visibility = isOrbs ? Visibility.Collapsed : Visibility.Visible;
+        footer.Visibility = isOrbs ? Visibility.Collapsed : Visibility.Visible;
+
+        frameLayout.Padding = isOrbs ? new Thickness(12, 10, 12, 10) : new Thickness(16, 10, 16, 10);
+        frameLayout.RowSpacing = isOrbs ? 4 : 6;
+        heroCanvasRow.Height = isOrbs ? 162 : 154;
+
+        Orb.InputTooltip = isOrbs ? "点击展开手柄与声音设置" : "点击打开驱动与 1000Hz 设置";
+        Orb.OutputTooltip = isOrbs ? "滚轮预选模式（2.5 秒后切换）· 点击展开输出设置" : "滚轮预选模式（2.5 秒后切换）· 单击快捷切换直连";
+
+        if (isOrbs)
+        {
+            virtualCard.Visibility = Visibility.Collapsed;
+            directCard.Visibility = Visibility.Collapsed;
+            keyboardCard.Visibility = Visibility.Collapsed;
+            pureInputDrawer.Visibility = openDrawer == OrbDrawerKind.Input ? Visibility.Visible : Visibility.Collapsed;
+            pureOutputDrawer.Visibility = openDrawer == OrbDrawerKind.Output ? Visibility.Visible : Visibility.Collapsed;
+        }
+        else
+        {
+            pureInputDrawer.Visibility = Visibility.Collapsed;
+            pureOutputDrawer.Visibility = Visibility.Collapsed;
+        }
+
+        UpdatePureChrome();
+        RefreshCandidateVisuals();
+        UpdateWindowTargetSize();
+    }
+
+    void UpdateWindowTargetSize()
+    {
+        if (app.Coordinator == null) return;
+        if (layout == PanelLayout.Orbs)
+        {
+            int h = TrayCoordinator.PureOrbRestHeightDip;
+            if (app.ModeCandidate.Active) h += 34;
+            if (Notice.Visibility == Visibility.Visible) h += 46;
+            if (openDrawer == OrbDrawerKind.Input)
+                h += pureInAudioBox.Visibility == Visibility.Visible ? 208 : 124;
+            else if (openDrawer == OrbDrawerKind.Output)
+                h += CommittedMode == OutputMode.Keyboard ? 156 : 194;
+            app.Coordinator.SetPrimarySize(TrayCoordinator.PureOrbWidthDip, h);
+            return;
+        }
+
+        int baseH = CommittedMode switch
+        {
+            OutputMode.Direct => directBtOnlyText.Visibility == Visibility.Visible ? 416 : 478,
+            OutputMode.Keyboard => 448,
+            _ => 524
+        };
+        if (app.ModeCandidate.Active) baseH += 44;
+        if (previewStatusLine.Visibility == Visibility.Visible) baseH += 22;
+        if (Notice.Visibility == Visibility.Visible) baseH += 46;
+        app.Coordinator.SetPrimarySize(TrayCoordinator.PrimaryWidthDip, baseH);
+    }
+
+    internal void ApplyLook(bool isDark, GlassLevel level, PanelLayout nextLayout)
+    {
+        bool layoutChanged = layout != nextLayout;
         dark = isDark;
         glassLevel = level;
+        layout = nextLayout;
+        if (layoutChanged)
+        {
+            openDrawer = OrbDrawerKind.None;
+            app.CancelModeCandidate();
+        }
+
         RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light;
         backdrop.Apply(dark, level);
 
+        double scale = XamlRoot?.RasterizationScale ?? 1.0;
         shellBorder.Background = GlassBackdrop.WindowFallbackFill(dark, level, backdrop.Supported);
-        shellBorder.BorderBrush = GlassBackdrop.SpecularBorder(dark);
+        shellBorder.BorderThickness = GlassBackdrop.HairlineThickness(scale);
+        shellBorder.BorderBrush = GlassBackdrop.WindowHairlineBrush(dark);
 
         var cardFill = GlassBackdrop.CardFill(dark, level);
-        var spec = GlassBackdrop.SpecularBorder(dark);
-        profileButton.Background = cardFill;
-        profileButton.BorderBrush = spec;
+        var cardStroke = GlassBackdrop.CardStroke(dark);
         hwPill.Background = cardFill;
-        hwPill.BorderBrush = spec;
-        shieldPill.Background = cardFill;
-        shieldPill.BorderBrush = spec;
+        hwPill.BorderBrush = cardStroke;
         virtualCard.Background = directCard.Background = keyboardCard.Background = cardFill;
-        virtualCard.BorderBrush = directCard.BorderBrush = keyboardCard.BorderBrush = spec;
+        virtualCard.BorderBrush = directCard.BorderBrush = keyboardCard.BorderBrush = cardStroke;
+        pureInputDrawer.Background = pureOutputDrawer.Background = pureInAudioBox.Background = cardFill;
+        pureInputDrawer.BorderBrush = pureOutputDrawer.BorderBrush = pureInAudioBox.BorderBrush = cardStroke;
+        candidateBar.Background = pureCandidatePill.Background = cardFill;
+        candidateBar.BorderBrush = pureCandidatePill.BorderBrush = new SolidColorBrush(ProtocolTheme.WithAlpha(ProtocolTheme.DS5, 140));
 
         lastVisualKey = default;
-
-        bindBanner.Background = new SolidColorBrush(dark
-            ? Color.FromArgb(62, 40, 130, 237)
-            : Color.FromArgb(46, 40, 130, 237));
-        bindBanner.BorderBrush = spec;
+        ApplyLayoutChrome();
+        ApplyAudioHealth();
+        ApplyMicButtons();
     }
 
     internal void Sync()
     {
         syncing = true;
         var p = Edited;
-        var displayMode = DisplayedMode;
-        if (displayMode != OutputMode.Direct) lastVirtualMode = displayMode;
+        var mode = CommittedMode;
+        if (mode != OutputMode.Direct) lastVirtualMode = mode;
 
         profileNameText.Text = p.Title;
         profileAutoTag.Text = app.Config.Auto ? "自动" : "手动";
+        pureOutProfileBtn.Content = p.Title + " ›";
 
         RumbleSlider.Value = p.Rumble;
         rumbleVal.Text = p.Rumble + "%";
+        pureOutRumbleSlider.Value = p.Rumble;
+        pureOutRumbleVal.Text = p.Rumble + "%";
+
         virtualSpeakerSlider.Value = p.Speaker;
-        virtualSpeakerVal.Text = p.Speaker < 0 ? "保持" : p.Speaker + "%";
-        directSpeakerSlider.Value = p.Speaker;
-        directSpeakerVal.Text = p.Speaker < 0 ? "保持" : p.Speaker + "%";
-        touchMouseToggle.IsOn = p.TouchMouse;
-        inertiaLinkBtn.Content = p.TouchMouse ? $"惯性 {p.TouchInertia}% ›" : "惯性 ›";
-        inertiaLinkBtn.Visibility = p.TouchMouse ? Visibility.Visible : Visibility.Collapsed;
+        virtualSpeakerVal.Text = p.Speaker < 0 ? "跟随" : p.Speaker + "%";
+
+        if (p.Speaker >= 0)
+        {
+            directSpeakerSlider.Value = p.Speaker;
+            directSpeakerVal.Text = p.Speaker + "%";
+            pureInVolSlider.Value = p.Speaker;
+            pureInVolVal.Text = p.Speaker + "%";
+        }
+        else if (lastAudio.RenderState == EndpointState.Unique && lastAudio.VolumeValid)
+        {
+            directSpeakerSlider.Value = lastAudio.VolumePercent;
+            directSpeakerVal.Text = lastAudio.VolumePercent + "%";
+            pureInVolSlider.Value = lastAudio.VolumePercent;
+            pureInVolVal.Text = lastAudio.VolumePercent + "%";
+        }
+        else
+        {
+            directSpeakerVal.Text = "跟随";
+            pureInVolVal.Text = "跟随";
+        }
+        UpdateDirectFollowStyle();
+
+        touchStatusText.Text = p.TouchMouse ? $"触控板鼠标 · 开（惯性 {p.TouchInertia}%）" : "触控板鼠标 · 关";
 
         int modKeys = CountVirtualModifiedKeys(p);
         mappingBtnText.Text = modKeys > 0 ? $"按键与摇杆 · {modKeys} 改" : "按键与摇杆配置";
 
-        kbdTriggerSlider.Value = p.Trigger;
-        kbdTriggerVal.Text = p.Trigger + "%";
-        kbdMicToggle.IsOn = p.MuteMic;
+        kbdTriggerInfo.Text = $"扳机触发死区 · {p.Trigger}%";
         int boundKeys = CountKeyboardBoundKeys(p);
         kbdMapBtnText.Text = boundKeys > 0 ? $"键盘映射 · {boundKeys} 键" : "键盘映射配置";
 
-        pauseIcon.Glyph = app.Paused ? "\uE768" : "\uE769";
+        string pauseGlyph = app.Paused ? "\uE768" : "\uE769";
+        pauseIcon.Glyph = pauseGlyph;
+        purePauseIcon.Glyph = pauseGlyph;
         ToolTipService.SetToolTip(pauseButton, app.Paused ? "恢复所有方案" : "暂停所有方案");
+        ToolTipService.SetToolTip(purePauseBtn, app.Paused ? "恢复所有方案" : "暂停所有方案");
 
-        string micGlyph = p.MuteMic ? "\uE74F" : "\uE720";
-        string micLabel = p.MuteMic ? "已静音" : "麦开";
-        foreach (var btn in new[] { virtualMicBtn, directMicBtn })
+        if (layout == PanelLayout.Standard)
         {
-            btn.Content = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 4,
-                Children =
-                {
-                    new FontIcon { Glyph = micGlyph, FontFamily = IconFont, FontSize = 11 },
-                    new TextBlock { Text = micLabel, FontSize = 11.5 }
-                }
-            };
-            btn.Background = p.MuteMic
-                ? new SolidColorBrush(Color.FromArgb(72, 244, 127, 130))
-                : GlassBackdrop.CardFill(dark, glassLevel);
-            btn.BorderBrush = p.MuteMic
-                ? new SolidColorBrush(Color.FromArgb(165, 244, 127, 130))
-                : GlassBackdrop.SpecularBorder(dark);
+            bool isVirtual = mode is not (OutputMode.Direct or OutputMode.Keyboard);
+            virtualCard.Visibility = isVirtual ? Visibility.Visible : Visibility.Collapsed;
+            directCard.Visibility = mode == OutputMode.Direct ? Visibility.Visible : Visibility.Collapsed;
+            keyboardCard.Visibility = mode == OutputMode.Keyboard ? Visibility.Visible : Visibility.Collapsed;
+        }
+        else
+        {
+            bool isVirtual = mode is not (OutputMode.Direct or OutputMode.Keyboard);
+            pureOutVirtualPanel.Visibility = isVirtual ? Visibility.Visible : Visibility.Collapsed;
+            pureOutDirectPanel.Visibility = mode == OutputMode.Direct ? Visibility.Visible : Visibility.Collapsed;
+            pureOutKbdPanel.Visibility = mode == OutputMode.Keyboard ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        bool isVirtual = displayMode is not (OutputMode.Direct or OutputMode.Keyboard);
-        virtualCard.Visibility = isVirtual ? Visibility.Visible : Visibility.Collapsed;
-        directCard.Visibility = displayMode == OutputMode.Direct ? Visibility.Visible : Visibility.Collapsed;
-        keyboardCard.Visibility = displayMode == OutputMode.Keyboard ? Visibility.Visible : Visibility.Collapsed;
-        if (displayMode == OutputMode.Direct) nextAudioCheckTick = 0;
+        pureOutDirectToggleBtn.Content = app.Paused
+            ? "恢复当前方案"
+            : mode == OutputMode.Direct ? $"切回 {ProtocolTheme.OutputShortName(lastVirtualMode)}" : "切到原生直连";
 
+        ApplyMicButtons();
         syncing = false;
+        UpdateWindowTargetSize();
     }
 
-    (string Model, OutputMode Mode, bool Paused, bool Waiting, bool Direct, bool Dark, GlassLevel Glass)? lastVisualKey;
+    (string Model, OutputMode OrbMode, OutputMode Committed, bool Paused, bool Waiting, bool Direct, bool Dark, GlassLevel Glass)? lastVisualKey;
 
     internal void Render(Status s, string warning)
     {
-        var p = Edited;
-        var displayMode = DisplayedMode;
+        var committed = CommittedMode;
+        var orbMode = app.ModeCandidate.Active && !app.Paused ? app.ModeCandidate.TargetMode : committed;
         bool paused = app.Paused;
-        bool isDirect = !paused && displayMode == OutputMode.Direct;
-        bool waiting = !paused && !s.Released && s.Raw == null && !s.ProbedConnected;
-        string model = string.IsNullOrEmpty(s.Model) ? (s.ProbedConnected ? "DualSense" : "") : s.Model;
+        bool connected = s.Connected;
+        bool waiting = !paused && !connected;
+        bool isDirectOrb = !paused && connected && orbMode == OutputMode.Direct;
+        string model = string.IsNullOrEmpty(s.Model) ? (connected ? "DualSense" : "") : s.Model;
 
-        OutputReady = !paused && !s.Released && s.Raw != null && s.Mode != OutputMode.Direct && s.Note != "键盘 · 等待前台";
+        OutputReady = !paused && connected && !s.Released && s.Raw != null && s.Mode != OutputMode.Direct && s.Note != "键盘 · 等待前台";
 
-        int bat = !paused && s.Raw is Frame rf ? rf.Battery : -1;
-        bool chg = !paused && s.Raw is Frame rf2 && rf2.Charging;
-        Orb.Update(model, displayMode, paused, waiting && !isDirect, isDirect, bat, chg, !paused && displayMode is not (OutputMode.Direct or OutputMode.Keyboard) && s.Managed, dark);
+        int bat = !paused && connected ? s.EffectiveBattery : -1;
+        bool chg = !paused && connected && s.EffectiveCharging;
+        Orb.Update(model, orbMode, paused, waiting, isDirectOrb, bat, chg, !paused && committed is not (OutputMode.Direct or OutputMode.Keyboard) && s.Managed, dark);
 
-        var modes = ProtocolTheme.ModesFor(model, displayMode);
+        var modes = ProtocolTheme.ModesFor(model, orbMode);
         if (!ReferenceEquals(modes, activeModes)) RebuildProtocolRail(modes);
 
-        var visualKey = (model, displayMode, paused, waiting && !isDirect, isDirect, dark, glassLevel);
+        var visualKey = (model, orbMode, committed, paused, waiting, isDirectOrb, dark, glassLevel);
         if (lastVisualKey != visualKey)
         {
             lastVisualKey = visualKey;
-            var inColor = ProtocolTheme.InputColor(model, paused, waiting && !isDirect);
-            var outColor = ProtocolTheme.OutputColor(displayMode, model, paused, waiting && !isDirect);
-            bloomLayer.Background = GlassBackdrop.AmbientBloom(inColor, outColor, dark, paused || (waiting && !isDirect));
-            profileSwatch.Update(displayMode, model, dark);
+            var inColor = ProtocolTheme.InputColor(model, paused, waiting);
+            var outColor = ProtocolTheme.OutputColor(orbMode, model, paused, waiting);
+            bloomLayer.Background = GlassBackdrop.AmbientBloom(inColor, outColor, dark, paused || waiting);
+            profileSwatch.Update(committed, model, dark);
 
             for (int i = 0; i < activeModes.Length; i++)
             {
                 var m = activeModes[i];
-                bool selected = !paused && displayMode == m;
+                bool selected = !paused && orbMode == m;
                 var c = m == OutputMode.Direct
                     ? ProtocolTheme.InputColor(model, false, false)
                     : ProtocolTheme.OutputColor(m, model, false, false);
@@ -1327,85 +2123,108 @@ internal sealed class QuickFlyout : UserControl
                 railRings[i].Height = selected ? 22 : 16;
                 railRings[i].CornerRadius = new CornerRadius(selected ? 11 : 8);
                 railRings[i].BorderBrush = selected
-                    ? new SolidColorBrush(ProtocolTheme.WithAlpha(c, 225))
+                    ? new SolidColorBrush(ProtocolTheme.WithAlpha(c, 228))
                     : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
                 railButtons[i].Opacity = selected ? 1.0 : 0.68;
             }
         }
 
-        // Hardware & Shield Strip
-        if (!paused && s.Raw is Frame f)
+        // ---- Hardware Telemetry Text (Real Hz in BOTH Active and Direct modes; battery shown on outer ring!) ----
+        bool isBt = s.Raw is Frame rf ? rf.BT : s.ProbedBluetooth;
+        string linkLabel = isBt ? "蓝牙" : "USB";
+        string rateText;
+        if (paused)
+            rateText = "已暂停";
+        else if (!connected)
+            rateText = "扫描 USB / 蓝牙…";
+        else if (s.Raw != null)
+            rateText = s.Rate > 0 ? $"{linkLabel} · {s.Rate} Hz" : $"{linkLabel} · 测量中";
+        else if (s.Released)
         {
-            hwText.Text = (f.BT ? "蓝牙" : "USB")
-                + (s.Rate > 0 ? $" · {s.Rate}Hz" : "")
-                + (f.Battery >= 0 ? $" · {(f.Charging ? "⚡" : "")}{f.Battery}%" : "");
-            ToolTipService.SetToolTip(hwPill, !f.BT && !ProtocolTheme.IsEdge(model) && s.Rate is > 0 and <= 350
-                ? "当前 USB 约 250Hz · 可在「软件设置 → 驱动」免关内存完整性一键开启 1000Hz 超频"
-                : null);
-        }
-        else if (s.Released && s.ProbedConnected)
-        {
-            hwText.Text = (s.ProbedBluetooth ? "蓝牙" : "USB") + " · 原生直连";
-            ToolTipService.SetToolTip(hwPill, null);
+            if (s.PassiveFresh && s.Rate > 0) rateText = $"{linkLabel} · {s.Rate} Hz";
+            else if (s.PassiveMeasuring) rateText = $"{linkLabel} · 测量中";
+            else if (s.PassiveUnavailable) rateText = $"{linkLabel} · 速率不可用";
+            else rateText = $"{linkLabel} · 暂无报告";
         }
         else
+            rateText = $"{linkLabel} · 连接中";
+
+        if (!paused && connected && bat is >= 0 and <= 15 && !chg)
+            rateText += $" · 低电 {bat}%";
+
+        hwText.Text = rateText;
+        string batTip = bat >= 0 ? $" · 电量约 {bat}%{(chg ? "（充电中）" : "")}" : "";
+        ToolTipService.SetToolTip(hwPill, connected
+            ? $"{model} · {rateText}{batTip}\n近 1 秒收到的有效输入报告"
+            : null);
+
+        // ---- HidHide Visibility: STRICTLY hidden in Direct / Keyboard / Paused / Waiting ----
+        bool showHidHide = !paused && connected && committed is not (OutputMode.Direct or OutputMode.Keyboard);
+        shieldPill.Visibility = showHidHide ? Visibility.Visible : Visibility.Collapsed;
+        telemetryShieldCol.Width = showHidHide ? GridLength.Auto : new GridLength(0);
+        telemetryRow.ColumnSpacing = showHidHide ? 8 : 0;
+        hwPill.HorizontalAlignment = showHidHide ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+        if (showHidHide)
         {
-            hwText.Text = paused ? "已暂停转换" : s.Released ? "原生直连" : "扫描 USB / 蓝牙…";
-            ToolTipService.SetToolTip(hwPill, null);
+            shieldText.Text = s.Managed ? "实体手柄已隐藏" : app.Manage ? "正在隐藏…" : "未隐藏";
+            shieldPill.Style = (Style)Application.Current.Resources[s.Managed ? "AccentButtonStyle" : "DefaultButtonStyle"];
         }
 
-        bool isVirtualDisplay = displayMode is not (OutputMode.Direct or OutputMode.Keyboard);
-        bool shieldActive = !paused && isVirtualDisplay && s.Managed;
-        shieldText.Text = !isVirtualDisplay ? (displayMode == OutputMode.Direct ? "已释放" : "不隐藏") : s.Managed ? "已隐藏" : app.Manage ? "等待接管" : "未隐藏";
-        shieldPill.Opacity = isVirtualDisplay ? 1.0 : 0.55;
-        shieldPill.BorderBrush = shieldActive
-            ? new SolidColorBrush(ProtocolTheme.WithAlpha(ProtocolTheme.DS5, 165))
-            : GlassBackdrop.SpecularBorder(dark);
-
-        // Readout + Inactive-Profile Preview Hint
-        readoutIn.Text = string.IsNullOrEmpty(model) ? "等待手柄" : model;
-        readoutOut.Text = paused ? "已暂停" : ProtocolTheme.OutputFullName(displayMode);
-        readoutOut.Foreground = new SolidColorBrush(ProtocolTheme.OutputTextColor(displayMode, model, paused, waiting && !isDirect, dark));
+        // ---- Readout (Shows REAL committed mode; candidate bar shows pending target) ----
+        readoutIn.Text = !connected ? "等待手柄" : model;
+        readoutOut.Text = paused ? "已暂停" : ProtocolTheme.OutputFullName(committed);
+        readoutOut.Foreground = new SolidColorBrush(ProtocolTheme.OutputTextColor(committed, model, paused, waiting, dark));
 
         bool editingOther = app.active != null && Edited != app.active;
         if (app.PreviewingProfile)
         {
-            readoutHint.Text = $"正在试玩「{Edited.Title}」";
+            previewStatusText.Text = $"正在试玩「{Edited.Title}」";
             inlinePreviewBtn.Content = "停止";
             inlinePreviewBtn.Visibility = Visibility.Visible;
+            previewStatusLine.Visibility = Visibility.Visible;
         }
         else if (editingOther)
         {
-            readoutHint.Text = $"编辑中 · 当前生效：{app.active!.Title}";
+            previewStatusText.Text = $"编辑中 · 当前生效：{app.active!.Title}";
             inlinePreviewBtn.Content = "试玩";
             inlinePreviewBtn.Visibility = Visibility.Visible;
+            previewStatusLine.Visibility = Visibility.Visible;
         }
         else
         {
             inlinePreviewBtn.Visibility = Visibility.Collapsed;
-            readoutHint.Text = paused
-                ? "点击前圆或按暂停键恢复"
-                : displayMode == OutputMode.Direct
-                    ? "手柄直通游戏 · 音频与 4 声道触觉护航中"
-                    : "滚轮滚动前圆切换 · 单击直连";
+            previewStatusLine.Visibility = Visibility.Collapsed;
         }
 
-        // Virtual rumble test enabled only when live virtual output is active
-        rumbleTestBtn.IsEnabled = !paused && !s.Released && s.Virtual && s.Raw != null && Edited.Rumble > 0;
+        // ---- Direct USB vs Bluetooth Collapse ----
+        bool btNoUsbAudio = connected && isBt && lastAudio.RenderState == EndpointState.Missing && lastAudio.CaptureState == EndpointState.Missing;
+        directUsbPanel.Visibility = btNoUsbAudio ? Visibility.Collapsed : Visibility.Visible;
+        directBtOnlyText.Visibility = btNoUsbAudio ? Visibility.Visible : Visibility.Collapsed;
 
-        // Unbound recent foreground game quick-bind banner
-        bool showQuickBind = !string.IsNullOrEmpty(app.Recent)
-            && !app.Config.Profiles.Any(pr => pr.Exe.Equals(app.Recent, StringComparison.OrdinalIgnoreCase));
-        bindBanner.Visibility = showQuickBind ? Visibility.Visible : Visibility.Collapsed;
-        if (showQuickBind)
-            bindGameName.Text = (app.RecentIsForeground ? "前台：" : "最近前台：") + Path.GetFileName(app.Recent);
+        // ---- Pure-Orb Drawers Content Sync ----
+        pureInTitle.Text = !connected ? "等待手柄接入" : model;
+        pureInMeta.Text = connected
+            ? rateText + (bat >= 0 ? $" · 约 {bat}%{(chg ? " ⚡" : "")}" : "")
+            : "请通过 USB 或蓝牙连接 DualSense";
+        pureInAudioBox.Visibility = !btNoUsbAudio && connected ? Visibility.Visible : Visibility.Collapsed;
+        pureInHidRow.Visibility = showHidHide ? Visibility.Visible : Visibility.Collapsed;
+        pureInHidText.Text = s.Managed ? "实体手柄已隐藏" : app.Manage ? "正在隐藏…" : "实体手柄未隐藏";
+        pureInOcBtn.Visibility = !isBt && !ProtocolTheme.IsEdge(model) ? Visibility.Visible : Visibility.Collapsed;
+
+        pureOutTitle.Text = paused ? "已暂停" : ProtocolTheme.OutputFullName(committed);
+        pureOutTitle.Foreground = new SolidColorBrush(ProtocolTheme.OutputTextColor(committed, model, paused, waiting, dark));
+
+        // Virtual rumble test enabled only when live virtual output is active
+        bool canRumble = !paused && !s.Released && s.Virtual && s.Raw != null && Edited.Rumble > 0;
+        rumbleTestBtn.IsEnabled = canRumble;
+        pureOutRumbleTestBtn.IsEnabled = canRumble;
 
         // Actionable Warning / DS5 Prerequisite Notice
         bool waitingRaw = s.Raw == null && !s.Released && !app.Paused;
-        bool needDs5Admin = displayMode is OutputMode.DS5 or OutputMode.DSE && !VirtualSense.Elevated;
+        bool needDs5Admin = committed is OutputMode.DS5 or OutputMode.DSE && !VirtualSense.Elevated;
         bool problem = warning != "" || needDs5Admin || (waitingRaw && s.Note is not ("等待 DualSense 接入" or "正在扫描 USB 与蓝牙…"));
         string message = warning != "" ? warning
-            : needDs5Admin ? $"{ProtocolTheme.OutputFullName(displayMode)} 需要管理员权限与 HIDMaestro 驱动。"
+            : needDs5Admin ? $"{ProtocolTheme.OutputFullName(committed)} 需要管理员权限与 HIDMaestro 驱动。"
             : waitingRaw && problem ? s.Note
             : app.index > 0 && !app.Config.Auto ? "自动切换已关闭，当前使用全局方案。" : "";
         if (Notice.Message != message) Notice.Message = message;
@@ -1413,21 +2232,33 @@ internal sealed class QuickFlyout : UserControl
         Notice.IsOpen = message != "";
         Notice.Visibility = message != "" ? Visibility.Visible : Visibility.Collapsed;
 
-        // Grow primary upward cleanly if banner or notice is visible
-        int extraH = (showQuickBind ? 44 : 0) + (message != "" ? 46 : 0);
-        app.Coordinator?.SetPrimaryHeight(TrayCoordinator.PrimaryBaseHeightDip + extraH);
-
-        // Periodic 4ch audio health check when in Direct mode
-        if (displayMode == OutputMode.Direct && Environment.TickCount64 >= nextAudioCheckTick)
+        // Invalidate cached audio health when controller device generation changes!
+        if (lastAudioDeviceGen != s.DeviceGeneration)
         {
-            nextAudioCheckTick = Environment.TickCount64 + 3500;
+            lastAudioDeviceGen = s.DeviceGeneration;
+            lastAudio = new(false, false, false, 0, 0, false, 0, false, false, false, false, "");
+            nextAudioCheckTick = 0;
+            ApplyAudioHealth();
+            ApplyMicButtons();
+        }
+
+        bool needAudioRefresh = app.Coordinator?.IsPrimaryVisible == true && connected &&
+            (committed == OutputMode.Direct || (layout == PanelLayout.Orbs && openDrawer == OrbDrawerKind.Input) ||
+             (lastAudio.RenderState == EndpointState.Missing && lastAudio.CaptureState == EndpointState.Missing));
+        if (needAudioRefresh && Environment.TickCount64 >= nextAudioCheckTick)
+        {
+            nextAudioCheckTick = Environment.TickCount64 + 6000;
             RefreshAudioHealthAsync();
         }
+
+        RefreshCandidateVisuals();
+        UpdatePureChrome();
+        UpdateWindowTargetSize();
     }
 
     internal void Dispose()
     {
-        scrollCommitTimer.Stop();
+        railHideTimer.Stop();
         backdrop.Dispose();
     }
 }

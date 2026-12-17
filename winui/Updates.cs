@@ -184,8 +184,8 @@ public partial class App
     internal static bool SafeToRestart(bool visible,bool busy,bool hasApp,bool connected,bool paused,bool direct)=>
         !visible && !busy && !hasApp && !connected && (paused || direct);
     bool Idle()=>SafeToRestart(quickWindow.AppWindow.IsVisible || companionWindow.AppWindow.IsVisible ||
-        radial?.IsOpen==true,Busy || dirty || quitting || permissionPending,
-        active?.Exe!="",engine?.Current.Raw!=null || engine?.Current.ProbedConnected==true,Paused,engine?.Current.Released==true);
+        radial?.IsOpen==true,Busy || dirty || Draft.IsDirty || ModeCandidate.Active || quitting || permissionPending,
+        active?.Exe!="",engine?.Current.Connected==true,Paused,engine?.Current.Released==true);
     void ScheduleUpdates(long now){
         if(Updating || quitting)return;
         if(now>=checkDue){_=RunUpdate(false,true);return;}

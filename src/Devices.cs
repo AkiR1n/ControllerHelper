@@ -94,10 +94,21 @@ static class Reports
     public static HidDevice Find() => DeviceList.Local.GetHidDevices(0x054c)
         .Where(d=>d.ProductID is 0x0ce6 or 0x0df2 && d.GetMaxInputReportLength()>=64 && IsPhysical(d.DevicePath))
         .OrderBy(d=>d.GetMaxInputReportLength()).FirstOrDefault() ?? throw new IOException("等待 DualSense 接入");
-    public static (string Model, bool Connected, bool Bluetooth) ProbePhysical()
+    public readonly record struct ProbedDevice(string Model, bool Connected, bool Bluetooth, string Path);
+
+    public static string NormalizeDevicePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return "";
+        string p = path.Trim();
+        if (p.StartsWith(@"\??\", StringComparison.Ordinal)) p = @"\\?\" + p[4..];
+        return p;
+    }
+
+    public static ProbedDevice ProbePhysical(string? preferredPath = null)
     {
         try
         {
+            string pref = NormalizeDevicePath(preferredPath);
             HidDevice? best = null;
             int bestLen = int.MaxValue;
             foreach (var d in DeviceList.Local.GetHidDevices(0x054c))
@@ -105,17 +116,23 @@ static class Reports
                 if (d.ProductID is not (0x0ce6 or 0x0df2)) continue;
                 int len;
                 try { len = d.GetMaxInputReportLength(); } catch { continue; }
-                if (len < 64 || len >= bestLen) continue;
+                if (len < 64) continue;
                 if (!IsPhysical(d.DevicePath)) continue;
-                best = d;
-                bestLen = len;
+                string norm = NormalizeDevicePath(d.DevicePath);
+                if (pref.Length > 0 && norm.Equals(pref, StringComparison.OrdinalIgnoreCase))
+                    return new(d.ProductID == 0x0df2 ? "DualSense Edge" : "DualSense", true, len > 64, norm);
+                if (len < bestLen)
+                {
+                    best = d;
+                    bestLen = len;
+                }
             }
-            if (best == null) return ("", false, false);
-            return (best.ProductID == 0x0df2 ? "DualSense Edge" : "DualSense", true, bestLen > 64);
+            if (best == null) return new("", false, false, "");
+            return new(best.ProductID == 0x0df2 ? "DualSense Edge" : "DualSense", true, bestLen > 64, NormalizeDevicePath(best.DevicePath));
         }
         catch
         {
-            return ("", false, false);
+            return new("", false, false, "");
         }
     }
     public static HidStream Open(HidDevice d,bool enhanced=false)

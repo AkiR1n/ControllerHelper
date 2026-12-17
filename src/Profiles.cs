@@ -183,6 +183,25 @@ sealed record Profile
     public string DefaultTitle=>Exe==""?"全局默认":Path.GetFileName(Exe);
     public string Title=>Name.Length==0?DefaultTitle:Name;
     public Profile Copy() => this with { KeyboardKeys=(int[])KeyboardKeys.Clone(), Keys = (int[])Keys.Clone(), Alternate=(int[])Alternate.Clone(), Hold=(int[])Hold.Clone() };
+
+    public bool SameMappingAs(Profile? other) =>
+        other != null
+        && Guide == other.Guide
+        && Left == other.Left && Right == other.Right && Trigger == other.Trigger && Curve == other.Curve
+        && Flip == other.Flip && Swap == other.Swap
+        && Shift == other.Shift && HoldMs == other.HoldMs
+        && TouchMouse == other.TouchMouse && TouchInertia == other.TouchInertia
+        && Gyro == other.Gyro && Gain == other.Gain && InvertGyro == other.InvertGyro && Smooth == other.Smooth
+        && Resistance == other.Resistance && Equals(TriggerEffects, other.TriggerEffects) && Equals(Adaptive, other.Adaptive)
+        && Keys.SequenceEqual(other.Keys) && Alternate.SequenceEqual(other.Alternate)
+        && Hold.SequenceEqual(other.Hold) && KeyboardKeys.SequenceEqual(other.KeyboardKeys);
+
+    public bool ContentEquals(Profile? other) =>
+        other != null
+        && Exe == other.Exe && Name == other.Name && Mode == other.Mode
+        && Exclusive == other.Exclusive && WhileRunning == other.WhileRunning
+        && Rumble == other.Rumble && Light == other.Light && Speaker == other.Speaker && MuteMic == other.MuteMic
+        && SameMappingAs(other);
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsTouchSplit => Keys is { Length: > 24 } && Keys[17] == 0 && (Keys[23] != 0 || Keys[24] != 0);
     public void SetTouchSplit(bool split)

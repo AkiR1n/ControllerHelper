@@ -523,6 +523,66 @@ static class Tests
                 var ocHealth=Overclock.Inspect();
                 Check(ocHealth.Summary.Length>0,"Overclock.Inspect succeeds");
             }
+            // ModeCandidateController (2.5s A-tier delayed switch), PassiveRateMeter, and ProfileDraftSession (B-tier merge)
+            {
+                var mc = new ModeCandidateController();
+                // 21 rapid scroll steps: timer resets on every step and never commits before 2500ms after last step
+                OutputMode[] seq = [OutputMode.DS4, OutputMode.DS5, OutputMode.Direct, OutputMode.Keyboard];
+                long t = 1000;
+                for (int i = 0; i < 21; i++)
+                {
+                    t += 50;
+                    mc.StartOrStep("<default>", OutputMode.XInput, seq[i % seq.Length], t);
+                }
+                Check(mc.Active && mc.TargetMode == OutputMode.DS4, "21-step rapid scroll targets final step");
+                Check(!mc.TryConsumeDue(t + 2499, out _, out _, out _), "candidate does not commit at 2499ms");
+                Check(mc.TryConsumeDue(t + 2500, out var dueMode, out var dueKey, out _) && dueMode == OutputMode.DS4 && dueKey == "<default>", "candidate commits once at 2500ms");
+                Check(!mc.Active && !mc.TryConsumeDue(t + 3000, out _, out _, out _), "candidate is strictly one-shot");
+
+                // Scroll back to origin cancels cleanly
+                mc.StartOrStep("<default>", OutputMode.XInput, OutputMode.Direct, 5000);
+                Check(mc.StartOrStep("<default>", OutputMode.XInput, OutputMode.XInput, 5200) == CandidateStepKind.RevertedToOrigin && !mc.Active, "scrolling back to committed mode cancels candidate");
+
+                // One-shot explicit confirm cannot fire twice
+                mc.StartOrStep("<default>", OutputMode.XInput, OutputMode.Keyboard, 6000);
+                long gen = mc.Generation;
+                Check(mc.TryConsumeConfirm(gen, out var cMode, out _) && cMode == OutputMode.Keyboard, "explicit confirm succeeds once");
+                Check(!mc.TryConsumeConfirm(gen, out _, out _), "duplicate confirm rejected");
+
+                // Outside dismiss / cancel stops any pending commit
+                mc.StartOrStep("<default>", OutputMode.XInput, OutputMode.DS4, 7000);
+                Check(mc.Cancel() && !mc.Active && !mc.TryConsumeDue(12000, out _, out _, out _), "cancel prevents delayed commit");
+
+                // PassiveRateMeter sliding 1s window + silence timeout
+                var meter = new PassiveRateMeter();
+                for (int i = 0; i < 4; i++) meter.Record(250, i * 250);
+                Check(meter.Measuring && meter.RateHz == 0, "PassiveRateMeter waits for first ~1s window");
+                meter.Record(250, 1000);
+                Check(!meter.Measuring && meter.Fresh && meter.RateHz is >= 980 and <= 1020, $"PassiveRateMeter measures 1000Hz accurately ({meter.RateHz}Hz)");
+                meter.Tick(2600);
+                Check(!meter.Fresh && meter.RateHz == 0, "PassiveRateMeter resets cleanly after 1500ms silence");
+
+                // ProfileDraftSession field-level merge strictly preserves concurrent C-tier live edits
+                var committed = new Profile { Mode = OutputMode.XInput, Left = 8, Rumble = 80, Speaker = 50, MuteMic = false };
+                var draft = new ProfileDraftSession();
+                draft.Bind(committed);
+                Check(!draft.IsDirty, "fresh draft is clean");
+                draft.Working.Left = 14;
+                draft.Working.Keys[0] = 4;
+                Check(draft.IsDirty && draft.DirtyCount == 2, "draft tracks exact dirty count");
+                // Revert back to original clears dirty state
+                draft.Working.Left = 8;
+                draft.Working.Keys[0] = committed.Keys[0];
+                Check(!draft.IsDirty, "reverting to baseline clears dirty flag");
+                // Concurrent C-tier edit while B-tier draft is open
+                draft.Working.Left = 16;
+                committed.Rumble = 35;
+                committed.Speaker = 92;
+                committed.MuteMic = true;
+                draft.MergeInto(committed);
+                Check(committed.Left == 16 && committed.Rumble == 35 && committed.Speaker == 92 && committed.MuteMic && !draft.IsDirty,
+                    "draft field-level merge preserves concurrent C-tier volume/rumble/mic changes");
+            }
             if(mode=="--overclock-test"){
                 int MeasureUsbHz(){
                     var dev=Reports.Find();

@@ -149,10 +149,12 @@ public partial class App
         Check(ChangeShortcut(1, new(3, 123)) != "" && !Bound(1) && Bound(0), "reject duplicate shortcuts");
         Check(ChangeShortcut(1, new(4, 65)) != "" && ChangeShortcut(1, new(1, 115)) != "" && !Bound(1), "reject unsafe shortcuts");
         Check(ChangeShortcut(4, new(6, 82)) == "" && Bound(4), "custom radial shortcut slot 4");
-        var roundTrip = GeneralOptions.Parse(System.Text.Json.JsonSerializer.Serialize(General with { Silent = true, HudEnabled = false, RadialTrigger = RadialTrigger.TouchOptions }));
-        Check(roundTrip.Silent && !roundTrip.HudEnabled && roundTrip.RadialTrigger == RadialTrigger.TouchOptions && roundTrip.Bindings[4].ToString() == "Ctrl + Shift + R", "persist general options and 5 shortcuts");
+        var roundTrip = GeneralOptions.Parse(System.Text.Json.JsonSerializer.Serialize(General with { Silent = true, HudEnabled = false, TrayScroll = false, RadialTrigger = RadialTrigger.TouchOptions }));
+        Check(roundTrip.Silent && !roundTrip.HudEnabled && !roundTrip.TrayScroll && roundTrip.RadialTrigger == RadialTrigger.TouchOptions && roundTrip.Bindings[4].ToString() == "Ctrl + Shift + R", "persist general options, tray scroll, and 5 shortcuts");
         var legacy4 = GeneralOptions.Parse("{\"Silent\":false,\"Bindings\":[{\"Modifiers\":3,\"Key\":123},{\"Modifiers\":0,\"Key\":0},{\"Modifiers\":0,\"Key\":0},{\"Modifiers\":0,\"Key\":0}]}");
-        Check(legacy4.Bindings.Length == 5 && legacy4.Bindings[0].Key == 123, "legacy 4-slot general.json migration");
+        Check(legacy4.Bindings.Length == 5 && legacy4.Bindings[0].Key == 123 && legacy4.TrayScroll, "legacy 4-slot general.json migration");
+        var appParsed = Appearance.Parse("{\"Layout\":1,\"PointerLight\":true,\"Glass\":0}");
+        Check(appParsed.Layout == PanelLayout.Orbs && !appParsed.PointerLight && appParsed.Glass == GlassLevel.Ultra, "appearance PanelLayout and legacy PointerLight retirement");
         Check(ChangeShortcut(4, default) == "" && !Bound(4), "unbind shortcut");
 
         // ---- Settings Popout Navigation (General / Drivers / About) ----
@@ -176,8 +178,9 @@ public partial class App
         Check(ParsePermission("ask-admin") == true && ParsePermission("standard") == false && ParsePermission("unexpected") == null, "startup preference validation");
         Check(!AutoRequest(null, false, false) && AutoRequest(true, false, false) && !AutoRequest(true, true, false) && !AutoRequest(true, false, true), "admin startup guard");
         Check(ResumeFlags(false, true, true) == " --permissions --paused" && ResumeFlags(true, false, false) == " --tray", "preserve pause and destination");
-        Check(ProtocolTheme.TrayIconName(Demo with { Released = true }, false) == "DSE-Direct", "DSE direct tray icon state");
-        Check(ProtocolTheme.TrayIconName(new Status(Note: "直连") { Released = true }, false) == "Direct", "DS5/default direct tray icon state");
+        Check(ProtocolTheme.TrayIconName(Demo with { Released = true, ProbedConnected = true }, false) == "DSE-Direct", "DSE direct tray icon state");
+        Check(ProtocolTheme.TrayIconName(new Status("DualSense", Note: "直连") { Released = true, ProbedConnected = true }, false) == "Direct", "DS5 connected direct tray icon state");
+        Check(ProtocolTheme.TrayIconName(new Status("", Note: "直连") { Released = true, ProbedConnected = false }, false) == "Waiting", "unplugged direct shows Waiting tray icon");
         Check(ProtocolTheme.TrayIconName(Demo, true) == "Paused", "paused tray icon state");
 
         // ---- Bind a sample game so Profiles Popout renders real game entries cleanly ----
@@ -206,21 +209,42 @@ public partial class App
                 Raw = Demo.Raw!.Value with { LX = 39, LY = 60, RX = 222, RY = 158, LT = 87, RT = 198, Battery = 78, Bits = (1 << 1) | (1 << 7) | (1 << 10) | (1 << 14) | (1 << 15) | (1 << 21) }
             };
 
-            // Primary Tray Popover (DSE 5-mode Virtual XInput)
+            // Primary Tray Popover (DSE 5-mode Virtual XInput — resting rail hidden!)
             ShowQuick();
+            quickView.SetRailRevealForTesting(false);
             quickView.Render(demoInput, "");
-            Check(quickView.RailCount == 5, "DSE primary vertical rail has 5 nodes");
+            Check(quickView.RailCount == 5 && !quickView.IsRailVisible, "DSE primary vertical rail hidden at rest");
             await Capture(quickView, "tray-primary" + (isDark ? "-dark" : ""));
+
+            if (isDark)
+            {
+                // Hover/Scroll reveals vertical rail + 2.5s countdown inner ring + candidate bar
+                StepModeCandidate(OutputMode.DS4, +1, fromTray: false);
+                quickView.Render(demoInput, "");
+                Check(ModeCandidate.Active && quickView.IsRailVisible, "2.5s candidate reveals rail and countdown");
+                await Capture(quickView, "tray-candidate-dark");
+                CancelModeCandidate();
+                Check(!ModeCandidate.Active && !quickView.IsRailVisible, "cancel restores clean resting orb");
+            }
 
             // Companion: Per-Game Auto-Profiles Popout
             OpenCompanion(CompanionRoute.Profiles, toggleIfSame: false);
             companion.Render(demoInput, "");
             await Capture(companion, "companion-profiles" + (isDark ? "-dark" : ""));
 
-            // Companion: Mapping Popout
+            // Companion: Mapping Popout (clean + B-tier dirty footer check)
             OpenCompanion(CompanionRoute.Mapping, toggleIfSame: false);
             companion.Render(demoInput, "");
             await Capture(companion, "companion-mapping" + (isDark ? "-dark" : ""));
+            if (isDark)
+            {
+                Draft.Working.Left = 18;
+                companion.MarkDraftDirty();
+                Check(Draft.IsDirty && companion.SaveDraftBtn.Visibility == Visibility.Visible, "B-tier draft shows explicit Save/Cancel footer");
+                await Capture(companion, "companion-mapping-dirty-dark");
+                DiscardDraft();
+                Check(!Draft.IsDirty && Edited.Left == 8, "discard restores clean draft without touching committed profile");
+            }
 
             // Companion: Axes & Live Curve Popout
             OpenCompanion(CompanionRoute.Axes, toggleIfSame: false);
@@ -235,6 +259,7 @@ public partial class App
 
             // Companion: Settings Popouts (General / Drivers + 1000Hz / About)
             OpenCompanion(CompanionRoute.SettingsGeneral, toggleIfSame: false);
+            Check(companion.TrayScrollToggle != null, "tray scroll toggle present in General settings");
             await Capture(companion, "companion-settings-general" + (isDark ? "-dark" : ""));
             OpenCompanion(CompanionRoute.SettingsDrivers, toggleIfSame: false);
             await Capture(companion, "companion-settings-drivers" + (isDark ? "-dark" : ""));
@@ -245,10 +270,17 @@ public partial class App
             }
             Coordinator.CloseCompanion();
 
-            // Direct mode on Primary Tray Popover (inline 4ch Haptics & Audio Guard)
+            // Direct mode on Primary Tray Popover (compact 3-row audio card, real Hz, outer battery ring, HidHide hidden)
             Mode(OutputMode.Direct); Save();
             quickView.Orb.TransitionOutputMode(OutputMode.Direct, +1);
-            quickView.Render(new Status("DualSense Edge", "直连") { Released = true, ProbedConnected = true }, "");
+            quickView.Render(new Status("DualSense Edge", "直连", Rate: 1000)
+            {
+                Released = true,
+                ProbedConnected = true,
+                PassiveFresh = true,
+                PassiveFull = true,
+                PassiveBattery = 78
+            }, "");
             await Capture(quickView, "tray-direct" + (isDark ? "-dark" : ""));
 
             // Scheme B: Radial Wheel Overlay capture (dark & light)
@@ -257,19 +289,41 @@ public partial class App
             radial.Close();
 
             // Non-intrusive HUD Toast capture
-            hud!.Show("极光远征 · Xbox 360", "DualSense Edge · HidHide 已接管", demoInput, false, durationMs: 4000);
+            hud!.Show("极光远征 · Xbox 360", "DualSense Edge · 已生效", demoInput, false, durationMs: 4000);
             await Capture(hud.VisualRoot, "overlay-hud" + (isDark ? "-dark" : ""));
             hud.Hide();
 
             if (isDark)
             {
-                // Standard DS5 connected -> 4-mode vertical rail!
+                // Standard DS5 connected -> 4-mode rail (reveal for verification)
                 Mode(OutputMode.XInput); Save();
                 quickView.Orb.TransitionOutputMode(OutputMode.XInput, -1);
                 var ds5Input = demoInput with { Model = "DualSense", Rate = 250 };
+                quickView.SetRailRevealForTesting(true);
                 quickView.Render(ds5Input, "");
-                Check(quickView.RailCount == 4, "DS5 primary vertical rail has 4 nodes");
+                Check(quickView.RailCount == 4 && quickView.IsRailVisible, "DS5 primary vertical rail has 4 nodes on hover");
                 await Capture(quickView, "tray-primary-ds5-dark");
+                quickView.SetRailRevealForTesting(false);
+
+                // Pure-Orb Minimal Layout: resting (zero text), Input Drawer, Output Drawer!
+                Look.Layout = PanelLayout.Orbs;
+                ApplyAppearance(false);
+                quickView.Render(ds5Input, "");
+                Check(quickView.CurrentLayout == PanelLayout.Orbs && quickView.OpenDrawer == OrbDrawerKind.None, "pure-orb resting layout");
+                await Capture(quickView, "tray-pure-orbs-dark");
+
+                quickView.SetPureDrawer(OrbDrawerKind.Input);
+                quickView.Render(ds5Input, "");
+                Check(quickView.OpenDrawer == OrbDrawerKind.Input, "pure-orb input drawer expands");
+                await Capture(quickView, "tray-pure-input-dark");
+
+                quickView.SetPureDrawer(OrbDrawerKind.Output);
+                quickView.Render(ds5Input, "");
+                Check(quickView.OpenDrawer == OrbDrawerKind.Output, "pure-orb output drawer expands");
+                await Capture(quickView, "tray-pure-output-dark");
+
+                Look.Layout = PanelLayout.Standard;
+                ApplyAppearance(false);
 
                 radial!.Open("DualSense", OutputMode.XInput, "极光远征", false, false, false, true, 80, fromGamepad: false, epoch: 21);
                 await Capture(radial.VisualRoot, "radial-ds5-dark");

@@ -472,8 +472,7 @@ internal sealed class DualCircleOrb : Grid
     PathGeometry outWaitingGeo = null!;
     PathGeometry? wipeSolidGeo, wipeGlintGeo;
     PathGeometry? inContactGeo, inGlintGeo, inGlintPulseGeo, outSolidGlintGeo, outDirectGlintGeo, outSolidPulseGlintGeo, outDirectPulseGlintGeo;
-    PathGeometry? inCrossGeo;
-    PathGeometry? batteryTrackGeo, batteryFullValueGeo, managedArcsGeo;
+    PathGeometry? batteryTrackGeo, batteryFullValueGeo;
     readonly PathGeometry?[] outGlyphFills = new PathGeometry?[6];
     readonly PathGeometry?[] outGlyphStrokes = new PathGeometry?[6];
     readonly PathGeometry?[] outIncomingGlyphFills = new PathGeometry?[6];
@@ -482,11 +481,14 @@ internal sealed class DualCircleOrb : Grid
     // Persistent paint stack (back to front)
     readonly Canvas stage;
     readonly Ellipse? rearShadowEllipse, frontShadowEllipse;
-    readonly XamlPath? batteryTrackPath, batteryValuePath, managedArcsPath;
+    readonly XamlPath? batteryTrackPath, batteryValuePath;
+    readonly FontIcon? batteryChargeIcon;
+    readonly TextBlock? batteryAlertText;
     readonly XamlPath inBodyPath;
-    readonly XamlPath? inContactPath, inGlintPath, inGlintPulsePath, inCrossPath;
+    readonly XamlPath? inContactPath, inGlintPath, inGlintPulsePath;
     readonly XamlPath outBodyPath;
     readonly XamlPath? outGlintPath, outGlintPulsePath;
+    readonly XamlPath? countdownTrackPath, countdownValuePath;
     readonly Canvas? outGlyphLayer;
     readonly XamlPath? outGlyphFillPath, outGlyphStrokePath;
     readonly Canvas? outIncomingGlyphLayer;
@@ -513,10 +515,11 @@ internal sealed class DualCircleOrb : Grid
     bool managed;
     bool dark = true;
     bool stateApplied;
+    bool countdownActive;
+    double countdownRemaining;
 
     (bool IsEdge, OutputMode Mode, OrbState State, bool Dark, bool HighContrast, double Scale)? lastPaletteKey;
     (int Battery, bool Charging, bool ShowBattery, bool IsEdge, bool Dark, bool HighContrast)? lastBatteryKey;
-    (bool ShowManaged, bool IsEdge, bool Dark, bool HighContrast)? lastManagedKey;
 
     HitZone hoveredZone = HitZone.None;
     HitZone pressedZone = HitZone.None;
@@ -527,6 +530,10 @@ internal sealed class DualCircleOrb : Grid
     internal event Action? InputClicked;
     internal event Action? OutputClicked;
     internal event Action<int>? ModeScrolled;
+    internal event Action<bool>? OutputHoverChanged;
+    internal string? InputTooltip { get; set; }
+    internal string? OutputTooltip { get; set; }
+    internal bool IsOutputHovered => hoveredZone == HitZone.Output;
 
     internal DualCircleOrb(OrbSize size = OrbSize.Hero)
     {
@@ -569,16 +576,32 @@ internal sealed class DualCircleOrb : Grid
             stage.Children.Add(rearShadowEllipse);
             stage.Children.Add(frontShadowEllipse);
 
-            // Layer 2: Hero telemetry (236° exposed battery arc + 3-dash HidHide indicator)
-            batteryTrackPath = MakeStrokedLayer(2.0);
-            batteryValuePath = MakeStrokedLayer(2.0);
-            managedArcsPath = MakeStrokedLayer(1.5);
+            // Layer 2: Sole Hero outer battery halo around the input orb (240°, 3.5 DIP)
+            batteryTrackPath = MakeStrokedLayer(3.5);
+            batteryValuePath = MakeStrokedLayer(3.5);
+            batteryChargeIcon = new FontIcon
+            {
+                Glyph = "\uE945",
+                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                FontSize = 11,
+                IsHitTestVisible = false,
+                Visibility = Visibility.Collapsed
+            };
+            batteryAlertText = new TextBlock
+            {
+                Text = "!",
+                FontSize = 11,
+                FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+                IsHitTestVisible = false,
+                Visibility = Visibility.Collapsed
+            };
             stage.Children.Add(batteryTrackPath);
             stage.Children.Add(batteryValuePath);
-            stage.Children.Add(managedArcsPath);
+            stage.Children.Add(batteryChargeIcon);
+            stage.Children.Add(batteryAlertText);
         }
 
-        // Layer 3: Input body (filled crescent or EvenOdd cut waiting band; NO stroke)
+        // Layer 3: Input body (filled crescent or EvenOdd cut waiting band; NO stroke, NO off-center × glyph)
         inBodyPath = MakeFilledLayer();
         stage.Children.Add(inBodyPath);
 
@@ -597,17 +620,13 @@ internal sealed class DualCircleOrb : Grid
                 inGlintPulsePath = MakeFilledLayer();
                 stage.Children.Add(inGlintPulsePath);
             }
-
-            // Layer 5: Input vector × (no shadow, clean clearance to cut)
-            inCrossPath = MakeStrokedLayer(size == OrbSize.Hero ? 3.2 : 1.75);
-            stage.Children.Add(inCrossPath);
         }
 
         // Layer 6: Output body (filled circle or EvenOdd annulus; NO stroke)
         outBodyPath = MakeFilledLayer();
         stage.Children.Add(outBodyPath);
 
-        // Layer 7: Output modeling (glint + pulse)
+        // Layer 7: Output modeling (glint + pulse + inner 2.5s candidate countdown arc)
         if (size != OrbSize.Mini)
         {
             outGlintPath = MakeFilledLayer();
@@ -646,6 +665,13 @@ internal sealed class DualCircleOrb : Grid
                     IsHitTestVisible = false
                 };
                 stage.Children.Add(wipeOverlayHost);
+
+                countdownTrackPath = MakeStrokedLayer(2.0);
+                countdownValuePath = MakeStrokedLayer(2.0);
+                countdownTrackPath.Visibility = Visibility.Collapsed;
+                countdownValuePath.Visibility = Visibility.Collapsed;
+                stage.Children.Add(countdownTrackPath);
+                stage.Children.Add(countdownValuePath);
             }
 
             // Layer 8: Crisp geometric vector inlays (primary + incoming for smooth vertical roll)
@@ -880,16 +906,18 @@ internal sealed class DualCircleOrb : Grid
             inGlintPulsePath!.Data = inGlintPulseGeo;
 
             double phiDeg = Math.Atan2(oy - iy, ox - ix) * 180.0 / Math.PI;
-            batteryTrackGeo = OrbGeometry.OpenArc(inPt, 40.0, phiDeg + 62.0, 236.0);
-            batteryFullValueGeo = OrbGeometry.OpenArc(inPt, 40.0, phiDeg + 62.0, 236.0);
+            batteryTrackGeo = OrbGeometry.OpenArc(inPt, 40.0, phiDeg + 60.0, 240.0);
+            batteryFullValueGeo = OrbGeometry.OpenArc(inPt, 40.0, phiDeg + 60.0, 240.0);
             batteryTrackPath!.Data = batteryTrackGeo;
 
-            double opp = phiDeg + 180.0;
-            managedArcsGeo = OrbGeometry.MultiOpenArcs(inPt, 45.0,
-                (opp - 12.0 - 3.5, 7.0),
-                (opp - 3.5, 7.0),
-                (opp + 12.0 - 3.5, 7.0));
-            managedArcsPath!.Data = managedArcsGeo;
+            // Position subtle static charging / critical-low micro-indicator at upper-left outside the battery arc.
+            double badgeRad = (phiDeg + 180.0) * Math.PI / 180.0;
+            double bx = ix + 48.0 * Math.Cos(badgeRad);
+            double by = iy + 48.0 * Math.Sin(badgeRad);
+            Canvas.SetLeft(batteryChargeIcon!, bx - 5.5);
+            Canvas.SetTop(batteryChargeIcon!, by - 6.0);
+            Canvas.SetLeft(batteryAlertText!, bx - 3.0);
+            Canvas.SetTop(batteryAlertText!, by - 7.5);
         }
         else if (size == OrbSize.Core)
         {
@@ -901,14 +929,6 @@ internal sealed class DualCircleOrb : Grid
 
         if (size != OrbSize.Mini)
         {
-            double dx = ox - ix, dy = oy - iy;
-            double d = Math.Sqrt(dx * dx + dy * dy);
-            double ux = dx / d, uy = dy / d;
-            double shift = size == OrbSize.Hero ? 6.20 : 3.20;
-            double arm = size == OrbSize.Hero ? 8.10 : 3.70;
-            inCrossGeo = OrbGeometry.Cross(ix - shift * ux, iy - shift * uy, arm);
-            inCrossPath!.Data = inCrossGeo;
-
             bool isCore = size == OrbSize.Core;
             for (int i = 0; i < ProtocolTheme.AllModes.Length; i++)
             {
@@ -926,10 +946,11 @@ internal sealed class DualCircleOrb : Grid
 
     internal void Update(Status s, bool paused, bool dark)
     {
-        bool isDirect = !paused && s.Released;
-        bool isWaiting = !paused && !s.Released && (s.Raw == null || s.Mode == OutputMode.Direct);
-        int bat = !paused && !s.Released && s.Raw is Frame f ? f.Battery : -1;
-        bool isCharging = !paused && !s.Released && s.Raw is Frame f2 && f2.Charging;
+        bool connected = s.Connected;
+        bool isWaiting = !paused && !connected;
+        bool isDirect = !paused && connected && s.Released;
+        int bat = !paused && connected ? s.EffectiveBattery : -1;
+        bool isCharging = !paused && connected && s.EffectiveCharging;
         Update(
             s.Model,
             s.Released ? OutputMode.Direct : s.Mode,
@@ -1319,27 +1340,82 @@ internal sealed class DualCircleOrb : Grid
         : direct || mode == OutputMode.Direct ? OrbState.Direct
         : OrbState.Connected;
 
+    internal void SetCountdown(double remainingFraction, bool active)
+    {
+        if (size != OrbSize.Hero || countdownTrackPath == null || countdownValuePath == null) return;
+        double clamped = Math.Clamp(remainingFraction, 0.0, 1.0);
+        countdownActive = active && clamped > 0.001 && !paused;
+        countdownRemaining = clamped;
+        ApplyCountdownVisual();
+    }
+
+    internal void ResetPointerState()
+    {
+        bool wasOut = hoveredZone == HitZone.Output;
+        if (hoveredZone == HitZone.Input) AnimateHoverGlint(inGlintPath, false);
+        else if (hoveredZone == HitZone.Output) AnimateHoverGlint(outGlintPath, false);
+        hoveredZone = HitZone.None;
+        pressedZone = HitZone.None;
+        wheelRemainder = 0;
+        hitOverlay?.SetHandCursor(false);
+        if (wasOut) OutputHoverChanged?.Invoke(false);
+    }
+
+    void ApplyCountdownVisual()
+    {
+        if (countdownTrackPath == null || countdownValuePath == null) return;
+        if (!countdownActive || paused)
+        {
+            countdownTrackPath.Visibility = Visibility.Collapsed;
+            countdownValuePath.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        double r = direct || mode == OutputMode.Direct ? orbR - directBandW - 2.6 : orbR - 3.6;
+        var outPt = new Point(ox, oy);
+        bool hc = AccessSettings.HighContrast;
+
+        countdownTrackPath.Visibility = Visibility.Visible;
+        countdownValuePath.Visibility = Visibility.Visible;
+        countdownTrackPath.Data = OrbGeometry.OpenArc(outPt, r, -90.0, 359.5);
+        countdownValuePath.Data = OrbGeometry.OpenArc(outPt, r, -90.0, Math.Max(4.0, 359.5 * countdownRemaining));
+
+        if (hc)
+        {
+            var fg = (Brush)Application.Current.Resources["SystemControlForegroundBaseHighBrush"];
+            countdownTrackPath.Stroke = fg;
+            countdownTrackPath.Opacity = 0.35;
+            countdownValuePath.Stroke = fg;
+        }
+        else if (direct || mode == OutputMode.Direct)
+        {
+            Color accent = ProtocolTheme.InputColor(model, false, false);
+            countdownTrackPath.Opacity = 1.0;
+            countdownTrackPath.Stroke = new SolidColorBrush(ProtocolTheme.WithAlpha(accent, dark ? (byte)64 : (byte)54));
+            countdownValuePath.Stroke = new SolidColorBrush(ProtocolTheme.WithAlpha(accent, 230));
+        }
+        else
+        {
+            countdownTrackPath.Opacity = 1.0;
+            countdownTrackPath.Stroke = new SolidColorBrush(Color.FromArgb(62, 255, 255, 255));
+            countdownValuePath.Stroke = new SolidColorBrush(Color.FromArgb(232, 255, 255, 255));
+        }
+    }
+
     void UpdateTelemetryOnly()
     {
         OrbState state = ResolveState();
         bool isEdge = ProtocolTheme.IsEdge(model);
         bool hc = AccessSettings.HighContrast;
 
-        bool showBat = state == OrbState.Connected && battery >= 0;
+        bool showBat = state is OrbState.Connected or OrbState.Direct && battery >= 0;
         var batKey = (battery, charging, showBat, isEdge, dark, hc);
         if (lastBatteryKey != batKey)
         {
             lastBatteryKey = batKey;
             ApplyBatteryTelemetry(showBat, hc);
         }
-
-        bool showManaged = state == OrbState.Connected && managed;
-        var manKey = (showManaged, isEdge, dark, hc);
-        if (lastManagedKey != manKey)
-        {
-            lastManagedKey = manKey;
-            ApplyManagedTelemetry(showManaged, hc);
-        }
+        ApplyCountdownVisual();
     }
 
     void ApplyAll(bool force)
@@ -1359,21 +1435,14 @@ internal sealed class DualCircleOrb : Grid
 
         if (size == OrbSize.Hero)
         {
-            bool showBat = state == OrbState.Connected && battery >= 0;
+            bool showBat = state is OrbState.Connected or OrbState.Direct && battery >= 0;
             var batKey = (battery, charging, showBat, isEdge, dark, hc);
             if (force || lastBatteryKey != batKey)
             {
                 lastBatteryKey = batKey;
                 ApplyBatteryTelemetry(showBat, hc);
             }
-
-            bool showManaged = state == OrbState.Connected && managed;
-            var manKey = (showManaged, isEdge, dark, hc);
-            if (force || lastManagedKey != manKey)
-            {
-                lastManagedKey = manKey;
-                ApplyManagedTelemetry(showManaged, hc);
-            }
+            ApplyCountdownVisual();
         }
     }
 
@@ -1521,10 +1590,6 @@ internal sealed class DualCircleOrb : Grid
     {
         if (size == OrbSize.Mini) return;
 
-        bool showInputCross = state != OrbState.Waiting;
-        inCrossPath!.Visibility = showInputCross ? Visibility.Visible : Visibility.Collapsed;
-        if (showInputCross) inCrossPath.Stroke = glyphBrush;
-
         bool showOutputGlyph = (state == OrbState.Connected || state == OrbState.Paused) && mode != OutputMode.Direct;
         var fillGeo = showOutputGlyph ? outGlyphFills[(int)mode] : null;
         var strokeGeo = showOutputGlyph ? outGlyphStrokes[(int)mode] : null;
@@ -1551,32 +1616,52 @@ internal sealed class DualCircleOrb : Grid
         {
             batteryTrackPath.Visibility = Visibility.Collapsed;
             batteryValuePath.Visibility = Visibility.Collapsed;
+            if (batteryChargeIcon != null) batteryChargeIcon.Visibility = Visibility.Collapsed;
+            if (batteryAlertText != null) batteryAlertText.Visibility = Visibility.Collapsed;
             return;
         }
 
         batteryTrackPath.Visibility = Visibility.Visible;
+        bool criticalLow = battery <= 10 && !charging;
+        bool low = battery <= 20 && !charging;
+        Color criticalColor = dark ? Color.FromArgb(255, 0xF0, 0x62, 0x68) : Color.FromArgb(255, 0xC4, 0x2B, 0x1C);
+
         if (hc)
         {
             var fg = (Brush)Application.Current.Resources["SystemControlForegroundBaseHighBrush"];
             batteryTrackPath.Stroke = fg;
+            batteryTrackPath.StrokeDashArray = new DoubleCollection { 2.0, 2.0 };
             batteryValuePath.Stroke = fg;
+            if (batteryChargeIcon != null) batteryChargeIcon.Foreground = fg;
+            if (batteryAlertText != null) batteryAlertText.Foreground = fg;
         }
         else
         {
+            batteryTrackPath.StrokeDashArray = null;
             batteryTrackPath.Stroke = new SolidColorBrush(dark
-                ? Color.FromArgb(40, 255, 255, 255)
-                : Color.FromArgb(42, 0x17, 0x23, 0x37));
+                ? Color.FromArgb(56, 255, 255, 255)
+                : Color.FromArgb(46, 0x17, 0x23, 0x37));
 
             Color valColor;
-            if (battery <= 20 && !charging)
+            if (criticalLow)
+                valColor = criticalColor;
+            else if (low)
                 valColor = dark ? ProtocolTheme.AmberWarn : ProtocolTheme.AmberWarnDarkText;
             else if (dark)
-                valColor = ProtocolTheme.WithAlpha(ProtocolTheme.InputHiColor(model, false, false), 208);
+                valColor = ProtocolTheme.WithAlpha(ProtocolTheme.InputHiColor(model, false, false), 228);
             else
-                valColor = ProtocolTheme.WithAlpha(ProtocolTheme.InputTextColor(model, false, false, dark: false), 220);
+                valColor = ProtocolTheme.WithAlpha(ProtocolTheme.InputTextColor(model, false, false, dark: false), 232);
 
-            batteryValuePath.Stroke = new SolidColorBrush(valColor);
+            var valBrush = new SolidColorBrush(valColor);
+            batteryValuePath.Stroke = valBrush;
+            if (batteryChargeIcon != null) batteryChargeIcon.Foreground = valBrush;
+            if (batteryAlertText != null) batteryAlertText.Foreground = new SolidColorBrush(criticalColor);
         }
+
+        if (batteryChargeIcon != null)
+            batteryChargeIcon.Visibility = charging ? Visibility.Visible : Visibility.Collapsed;
+        if (batteryAlertText != null)
+            batteryAlertText.Visibility = criticalLow ? Visibility.Visible : Visibility.Collapsed;
 
         int pct = Math.Clamp(battery, 0, 100);
         if (pct <= 0)
@@ -1593,26 +1678,8 @@ internal sealed class DualCircleOrb : Grid
         else
         {
             double phiDeg = Math.Atan2(oy - iy, ox - ix) * 180.0 / Math.PI;
-            batteryValuePath.Data = OrbGeometry.OpenArc(new Point(ix, iy), 40.0, phiDeg + 62.0, 236.0 * pct / 100.0);
+            batteryValuePath.Data = OrbGeometry.OpenArc(new Point(ix, iy), 40.0, phiDeg + 60.0, 240.0 * pct / 100.0);
         }
-    }
-
-    void ApplyManagedTelemetry(bool showManaged, bool hc)
-    {
-        if (managedArcsPath == null) return;
-        managedArcsPath.Visibility = showManaged ? Visibility.Visible : Visibility.Collapsed;
-        if (!showManaged) return;
-
-        if (hc)
-        {
-            managedArcsPath.Stroke = (Brush)Application.Current.Resources["SystemControlForegroundBaseHighBrush"];
-            return;
-        }
-
-        Color dashColor = dark
-            ? ProtocolTheme.WithAlpha(ProtocolTheme.InputHiColor(model, false, false), 166)
-            : ProtocolTheme.WithAlpha(ProtocolTheme.InputTextColor(model, false, false, dark: false), 186);
-        managedArcsPath.Stroke = new SolidColorBrush(dashColor);
     }
 
     void UpdateAccessibilityLabel(OrbState state)
@@ -1625,8 +1692,10 @@ internal sealed class DualCircleOrb : Grid
             OrbState.Direct => "原生直连",
             _ => ProtocolTheme.OutputFullName(mode)
         };
-        string extra = state == OrbState.Connected && battery >= 0 ? $" · 电量 {battery}%" : "";
-        if (state == OrbState.Connected && managed) extra += " · HidHide 已接管";
+        string extra = state is OrbState.Connected or OrbState.Direct && battery >= 0
+            ? $" · 约 {battery}%{(charging ? " 正在充电" : "")}"
+            : "";
+        if (state == OrbState.Connected && managed) extra += " · 实体手柄已隐藏";
         AutomationProperties.SetName(this, $"{inName} → {outName}{extra}");
     }
 
@@ -1731,26 +1800,38 @@ internal sealed class DualCircleOrb : Grid
 
         ToolTipService.SetToolTip(hitOverlay, zone switch
         {
-            HitZone.Output => "滚轮上下滚动渐变切换模式 · 单击直连/恢复",
-            HitZone.Input => "点击测试实体手柄震动 / 4ch 触觉",
+            HitZone.Output => OutputTooltip ?? "滚轮上下滚动预选模式（2.5 秒后切换）",
+            HitZone.Input => InputTooltip ?? (string.IsNullOrEmpty(model)
+                ? "等待手柄接入"
+                : $"{model}{(battery >= 0 ? $" · 约 {battery}%{(charging ? " 正在充电" : "")}" : "")}"),
             _ => null
         });
 
         if (prev == HitZone.Input) AnimateHoverGlint(inGlintPath, false);
-        else if (prev == HitZone.Output) AnimateHoverGlint(outGlintPath, false);
+        else if (prev == HitZone.Output)
+        {
+            AnimateHoverGlint(outGlintPath, false);
+            OutputHoverChanged?.Invoke(false);
+        }
 
         if (zone == HitZone.Input) AnimateHoverGlint(inGlintPath, true);
-        else if (zone == HitZone.Output) AnimateHoverGlint(outGlintPath, true);
+        else if (zone == HitZone.Output)
+        {
+            AnimateHoverGlint(outGlintPath, true);
+            OutputHoverChanged?.Invoke(true);
+        }
     }
 
     void OnStagePointerExited(object sender, PointerRoutedEventArgs e)
     {
         if (hitOverlay == null) return;
+        bool wasOut = hoveredZone == HitZone.Output;
         if (hoveredZone == HitZone.Input) AnimateHoverGlint(inGlintPath, false);
         else if (hoveredZone == HitZone.Output) AnimateHoverGlint(outGlintPath, false);
         hoveredZone = HitZone.None;
         wheelRemainder = 0;
         hitOverlay.SetHandCursor(false);
+        if (wasOut) OutputHoverChanged?.Invoke(false);
     }
 
     void OnStagePointerPressed(object sender, PointerRoutedEventArgs e)

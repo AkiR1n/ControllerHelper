@@ -27,6 +27,7 @@ internal sealed record GeneralOptions
 {
     public bool Silent {get;init;}
     public bool HudEnabled {get;init;}=true;
+    public bool TrayScroll {get;init;}=true;
     public RadialTrigger RadialTrigger {get;init;}=RadialTrigger.PsOptions;
     public Shortcut[] Bindings {get;init;}=[new(3,123),default,default,default,default];
     internal static GeneralOptions Parse(string json){
@@ -82,6 +83,7 @@ public partial class App
         }
         General=next;
         if(engine!=null)engine.RadialMode=next.RadialTrigger;
+        shell?.SetTrayScrollEnabled(next.TrayScroll);
     }
     internal bool Bound(int slot)=>shell?.Bound(slot)==true;
     void RegisterShortcuts(){
@@ -111,7 +113,7 @@ public partial class App
 
 public sealed partial class Dashboard
 {
-    internal ToggleSwitch? LoginToggle,SilentToggle,AdminToggle,HudToggle;
+    internal ToggleSwitch? LoginToggle,SilentToggle,AdminToggle,HudToggle,TrayScrollToggle;
     internal Button[] BindingButtons=new Button[Shortcut.Count];
     ToggleSwitch GeneralSwitch(string label,bool enabled,Action<bool> apply,Panel? host=null,int labelWidth=200){
         var toggle=new ToggleSwitch{IsOn=enabled,OnContent="",OffContent="",MinWidth=0,Width=40,HorizontalAlignment=HorizontalAlignment.Right};
@@ -133,7 +135,8 @@ public sealed partial class Dashboard
         LoginToggle=GeneralSwitch("开机自启动",app.StartAtLogin,app.SetLogin);
         LoginToggle.IsEnabled=app.LoginAvailable;
         SilentToggle=GeneralSwitch("静默启动（仅显示托盘双圆）",app.General.Silent,v=>app.SaveGeneral(app.General with {Silent=v}));
-        Hint(Page,"托盘图标支持左键呼出浮岛、中键一键暂停或恢复。");
+        TrayScrollToggle=GeneralSwitch("滚轮滚动托盘图标切换模式",app.General.TrayScroll,v=>app.SaveGeneral(app.General with {TrayScroll=v}));
+        Hint(Page,"托盘图标支持左键呼出主面板、中键暂停/恢复；开启滚轮切换后，在托盘图标上滚动会预选模式并在 2.5 秒后自动切换。");
 
         Header(Page,"叠加浮层与轮盘");
         HudToggle=GeneralSwitch("切游戏 / 切模式时显示高透 HUD 胶囊",app.General.HudEnabled,v=>app.SaveGeneral(app.General with {HudEnabled=v}));
@@ -143,12 +146,32 @@ public sealed partial class Dashboard
             HorizontalAlignment=HorizontalAlignment.Stretch
         };
         Describe(radialChoice,"手柄呼出轮盘组合键");
-        radialChoice.SelectionChanged+=(_,_)=>{
-            if(radialChoice.SelectedIndex>=0 && !syncing)
-                app.SaveGeneral(app.General with{RadialTrigger=(RadialTrigger)radialChoice.SelectedIndex});
+        var radialSaveBtn=new Button{
+            Content="保存",
+            Height=32,
+            Padding=new(12,0),
+            CornerRadius=new(4),
+            Style=(Style)Application.Current.Resources["AccentButtonStyle"],
+            Visibility=Visibility.Collapsed
         };
-        Row(Page,"手柄呼出轮盘组合键",180,radialChoice);
-        Hint(Page,"游戏中按组合键呼出无焦点置顶极坐标轮盘：左摇杆回中后选协议、松手或 × 确认、右摇杆调强度、○ 收起。原生直连模式通过系统被动 Raw Input 监听（不占用独占 HID），但无法拦截游戏自身收到按键，推荐触板+选项或 L1+R1+选项。");
+        var radialRow=new Grid{ColumnSpacing=6};
+        radialRow.ColumnDefinitions.Add(new());
+        radialRow.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        radialRow.Children.Add(radialChoice);
+        Grid.SetColumn(radialSaveBtn,1);
+        radialRow.Children.Add(radialSaveBtn);
+        radialChoice.SelectionChanged+=(_,_)=>{
+            if(radialChoice.SelectedIndex<0 || syncing)return;
+            bool dirty=(RadialTrigger)radialChoice.SelectedIndex!=app.General.RadialTrigger;
+            radialSaveBtn.Visibility=dirty?Visibility.Visible:Visibility.Collapsed;
+        };
+        radialSaveBtn.Click+=(_,_)=>{
+            if(radialChoice.SelectedIndex<0)return;
+            app.SaveGeneral(app.General with{RadialTrigger=(RadialTrigger)radialChoice.SelectedIndex});
+            radialSaveBtn.Visibility=Visibility.Collapsed;
+        };
+        Row(Page,"手柄呼出轮盘组合键",168,radialRow);
+        Hint(Page,"游戏中按组合键呼出无焦点置顶极坐标轮盘：左摇杆回中后选协议、松手或 × 确认、右摇杆调强度、○ 收起。原生直连模式通过系统被动监听（不占用独占 HID），但无法拦截游戏自身收到按键，推荐触板+选项或 L1+R1+选项。");
 
         Header(Page,"全局快捷键");
         for(int i=0;i<Shortcut.Count;i++){

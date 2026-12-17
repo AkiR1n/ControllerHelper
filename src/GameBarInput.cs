@@ -67,7 +67,9 @@ sealed class GameBarInput : IDisposable
 
     static readonly int HeaderSize = Marshal.SizeOf<RawInputHeader>();
 
-    readonly Dictionary<nint, bool> verifiedHandles = new();
+    internal readonly record struct RawFrame(Frame Frame, string DevicePath);
+
+    readonly Dictionary<nint, string?> verifiedPaths = new();
     byte[] buffer = new byte[4096];
     string targetPath;
     nint window;
@@ -82,10 +84,10 @@ sealed class GameBarInput : IDisposable
         string normalized = NormalizePath(path);
         if (normalized == targetPath) return;
         targetPath = normalized;
-        verifiedHandles.Clear();
+        verifiedPaths.Clear();
     }
 
-    public void InvalidateDevices() => verifiedHandles.Clear();
+    public void InvalidateDevices() => verifiedPaths.Clear();
 
     static string NormalizePath(string? path)
     {
@@ -129,47 +131,47 @@ sealed class GameBarInput : IDisposable
             DestroyWindow(window);
             window = 0;
         }
-        verifiedHandles.Clear();
+        verifiedPaths.Clear();
     }
 
-    bool Matches(nint deviceHandle)
+    string? ResolveVerifiedPath(nint deviceHandle)
     {
-        if (deviceHandle == 0) return false;
-        if (verifiedHandles.TryGetValue(deviceHandle, out bool cached)) return cached;
-        bool ok = VerifyPhysicalDevice(deviceHandle);
-        if (verifiedHandles.Count > 64) verifiedHandles.Clear();
-        verifiedHandles[deviceHandle] = ok;
+        if (deviceHandle == 0) return null;
+        if (verifiedPaths.TryGetValue(deviceHandle, out string? cached)) return cached;
+        string? ok = VerifyPhysicalDevice(deviceHandle);
+        if (verifiedPaths.Count > 64) verifiedPaths.Clear();
+        verifiedPaths[deviceHandle] = ok;
         return ok;
     }
 
-    bool VerifyPhysicalDevice(nint deviceHandle)
+    string? VerifyPhysicalDevice(nint deviceHandle)
     {
         // Step 1: Verify HID gamepad class and Sony DualSense / DualSense Edge VID/PID.
         var info = new RidDeviceInfo { Size = (uint)Marshal.SizeOf<RidDeviceInfo>() };
         uint infoSize = info.Size;
         if (GetRawInputDeviceInfoW(deviceHandle, RidiDeviceInfo, ref info, ref infoSize) == uint.MaxValue)
-            return false;
+            return null;
         if (info.Type != RimTypeHid || info.Hid.VendorId != 0x054C ||
             info.Hid.ProductId is not (0x0CE6 or 0x0DF2) ||
             info.Hid.UsagePage != 1 || info.Hid.Usage != 5)
-            return false;
+            return null;
 
         // Step 2: Two-pass RIDI_DEVICENAME query to get full interface path.
         uint charCount = 0;
         if (GetRawInputDeviceInfoW(deviceHandle, RidiDeviceName, null, ref charCount) == uint.MaxValue || charCount == 0 || charCount > 4096)
-            return false;
+            return null;
         var sb = new StringBuilder((int)charCount + 1);
         if (GetRawInputDeviceInfoW(deviceHandle, RidiDeviceName, sb, ref charCount) == uint.MaxValue)
-            return false;
+            return null;
         string name = NormalizePath(sb.ToString());
-        if (name.Length == 0) return false;
+        if (name.Length == 0) return null;
 
         // Step 3: If pinned to a specific HidSharp stream path (Game Bar fallback), require exact interface match.
         if (targetPath.Length > 0 && !targetPath.Equals(name, StringComparison.OrdinalIgnoreCase))
-            return false;
+            return null;
 
         // Step 4: Verify physical USB/BT ancestry and reject virtual personas (HIDMaestro / ViGEm / VirtualPad).
-        return Reports.IsPhysical(name);
+        return Reports.IsPhysical(name) ? name : null;
     }
 
     // Legacy single-latest report copy helper preserved for unit tests and Game Bar raw buffer path.
@@ -207,9 +209,30 @@ sealed class GameBarInput : IDisposable
         return added;
     }
 
-    bool TryReadRawInput(nint lParam, out int totalBytes)
+    internal static int ExtractFrames(ReadOnlySpan<byte> hid, string devicePath, List<RawFrame> dest)
+    {
+        if (hid.Length < 8) return 0;
+        uint size = BinaryPrimitives.ReadUInt32LittleEndian(hid);
+        uint count = BinaryPrimitives.ReadUInt32LittleEndian(hid[4..]);
+        if (size is not (10 or 64 or 78) || count == 0 || count > 128 ||
+            (ulong)size * count > (ulong)(hid.Length - 8)) return 0;
+        int added = 0;
+        for (uint i = 0; i < count; i++)
+        {
+            var report = hid.Slice(8 + (int)(i * size), (int)size);
+            if (Frame.Parse(report, out var frame))
+            {
+                dest.Add(new RawFrame(frame, devicePath));
+                added++;
+            }
+        }
+        return added;
+    }
+
+    bool TryReadRawInput(nint lParam, out int totalBytes, out string devicePath)
     {
         totalBytes = 0;
+        devicePath = "";
         uint needed = 0;
         if (GetRawInputData(lParam, RidInput, null, ref needed, (uint)HeaderSize) == uint.MaxValue ||
             needed < HeaderSize + 8 || needed > MaxPacketBytes)
@@ -223,9 +246,11 @@ sealed class GameBarInput : IDisposable
         if (BinaryPrimitives.ReadUInt32LittleEndian(buffer) != RimTypeHid)
             return false;
         nint dev = (nint)BinaryPrimitives.ReadInt64LittleEndian(buffer.AsSpan(8));
-        if (!Matches(dev))
+        string? resolved = ResolveVerifiedPath(dev);
+        if (resolved == null)
             return false;
         totalBytes = (int)n;
+        devicePath = resolved;
         return true;
     }
 
@@ -241,9 +266,9 @@ sealed class GameBarInput : IDisposable
                 int len = 0;
                 if (m.Id == WmInputDeviceChange)
                 {
-                    verifiedHandles.Clear();
+                    verifiedPaths.Clear();
                 }
-                else if (m.Id == WmInput && TryReadRawInput(m.LParam, out int total))
+                else if (m.Id == WmInput && TryReadRawInput(m.LParam, out int total, out _))
                 {
                     len = CopyReport(buffer.AsSpan(HeaderSize, total - HeaderSize), output);
                 }
@@ -259,14 +284,25 @@ sealed class GameBarInput : IDisposable
         return 0;
     }
 
-    // Bounded passive frame pump for Direct / Paused modes. Drains all queued WM_INPUT & WM_INPUT_DEVICE_CHANGE
-    // messages in order, keeping stop/restart/probe deadlines responsive.
+    // Bounded passive frame pump for Direct / Paused modes (legacy Frame-only overload).
     public int DrainFrames(int waitMs, List<Frame> dest)
     {
         dest.Clear();
+        var batch = new List<RawFrame>(16);
+        int n = DrainFrames(waitMs, batch, out _);
+        for (int i = 0; i < batch.Count; i++) dest.Add(batch[i].Frame);
+        return n;
+    }
+
+    // Bounded passive frame pump for Direct / Paused modes with verified per-device paths.
+    public int DrainFrames(int waitMs, List<RawFrame> dest, out bool deviceChanged)
+    {
+        dest.Clear();
+        deviceChanged = false;
         if (!registered) return 0;
 
         bool gotAny = false;
+        bool changed = false;
         void DrainQueued()
         {
             int guard = 0;
@@ -274,11 +310,12 @@ sealed class GameBarInput : IDisposable
             {
                 if (m.Id == WmInputDeviceChange)
                 {
-                    verifiedHandles.Clear();
+                    verifiedPaths.Clear();
+                    changed = true;
                 }
-                else if (m.Id == WmInput && TryReadRawInput(m.LParam, out int total))
+                else if (m.Id == WmInput && TryReadRawInput(m.LParam, out int total, out string path))
                 {
-                    if (ExtractFrames(buffer.AsSpan(HeaderSize, total - HeaderSize), dest) > 0)
+                    if (ExtractFrames(buffer.AsSpan(HeaderSize, total - HeaderSize), path, dest) > 0)
                         gotAny = true;
                 }
                 DefWindowProcW(m.Hwnd, m.Id, m.WParam, m.LParam);
@@ -286,11 +323,12 @@ sealed class GameBarInput : IDisposable
         }
 
         DrainQueued();
-        if (!gotAny && waitMs > 0)
+        if (!gotAny && !changed && waitMs > 0)
         {
             if (MsgWaitForMultipleObjectsEx(0, 0, (uint)waitMs, 0x0400, 4) == 0)
                 DrainQueued();
         }
+        deviceChanged = changed;
         return dest.Count;
     }
 

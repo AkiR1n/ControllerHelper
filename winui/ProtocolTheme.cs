@@ -437,6 +437,7 @@ internal static class ProtocolTheme
     internal static string TrayIconName(Status s, bool paused)
     {
         if (paused) return "Paused";
+        if (!s.Connected) return "Waiting";
         if (s.Released) return IsEdge(s.Model) ? "DSE-Direct" : "Direct";
         if (s.Raw == null || s.Mode == OutputMode.Direct) return "Waiting";
 

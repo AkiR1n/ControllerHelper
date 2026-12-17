@@ -92,11 +92,25 @@ public sealed partial class Dashboard
     }
     internal void ApplyAccent(){
         var color=app.Accent;
+        bool isDark=RequestedTheme==ElementTheme.Dark;
+        Color hover=ProtocolTheme.Mix(color,isDark?Microsoft.UI.Colors.White:Microsoft.UI.Colors.Black,0.10);
+        Color pressed=ProtocolTheme.Mix(color,isDark?Microsoft.UI.Colors.Black:Microsoft.UI.Colors.White,0.14);
         var accent=new SolidColorBrush(color);
-        var ink=new SolidColorBrush(AccentInk(color));
+        var ink=AccentInk(color);
+        var pressedInk=Color.FromArgb(204,ink.R,ink.G,ink.B);
         if(appliedColor!=color){
-            foreach(string key in PaletteKeys)
-                ((SolidColorBrush)Resources[key]).Color=key.StartsWith("ToggleSwitchKnob") || key.StartsWith("AccentButtonForeground")?ink.Color:color;
+            foreach(string key in PaletteKeys){
+                Color c;
+                if(key.StartsWith("ToggleSwitchKnob") || key.StartsWith("AccentButtonForeground"))
+                    c=key.EndsWith("Pressed")?pressedInk:ink;
+                else if(key.EndsWith("PointerOver"))
+                    c=hover;
+                else if(key.EndsWith("Pressed"))
+                    c=pressed;
+                else
+                    c=color;
+                ((SolidColorBrush)Resources[key]).Color=c;
+            }
             appliedColor=color;
         }
         if(swatch!=null)swatch.Background=accent;

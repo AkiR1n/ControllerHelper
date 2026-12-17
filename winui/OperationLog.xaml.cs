@@ -32,7 +32,7 @@ public sealed partial class OperationLog : UserControl
         Refresh(events);
     }
     internal void Render(InputEvents events,Status status){
-        if(events.Entries.Count==0)Empty.Text=status.Released?"已停止采集":status.Raw==null?"等待连接手柄":"等待手柄输入";
+        if(events.Entries.Count==0)Empty.Text=!status.Connected?"等待连接手柄":status.Released?"原生直连（未记录按键）":status.Raw==null?"等待手柄连接":"等待手柄输入";
         Refresh(events);
     }
     void Refresh(InputEvents events){

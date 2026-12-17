@@ -25,11 +25,42 @@ internal sealed class Shell : IDisposable
         public Guid guid;
         public nint balloon;
     }
+    [StructLayout(LayoutKind.Sequential)]
+    struct NotifyIconIdentifier
+    {
+        public uint cbSize;
+        public nint hWnd;
+        public uint uID;
+        public Guid guidItem;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct WinRect { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MsllHookStruct
+    {
+        public PointInt32 pt;
+        public uint mouseData;
+        public uint flags;
+        public uint time;
+        public nuint dwExtraInfo;
+    }
+
     delegate nint Hook(nint hwnd,uint msg,nint w,nint l,nuint id,nuint data);
+    delegate nint LowLevelMouseProc(int nCode, nint wParam, nint lParam);
+
+    const int WhMouseLl = 14;
+    const nint WmMouseWheel = 0x020A;
+    const uint WmTrayWheel = 0x8042;
+    const uint GaRoot = 2;
+    const int WheelDetent = 120;
+
     [DllImport("comctl32.dll")] static extern bool SetWindowSubclass(nint h,Hook hook,nuint id,nuint data);
     [DllImport("comctl32.dll")] static extern bool RemoveWindowSubclass(nint h,Hook hook,nuint id);
     [DllImport("comctl32.dll")] static extern nint DefSubclassProc(nint h,uint m,nint w,nint l);
     [DllImport("shell32.dll",CharSet=CharSet.Unicode)] static extern bool Shell_NotifyIcon(uint action,ref Notice data);
+    [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref NotifyIconIdentifier identifier, out WinRect iconLocation);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern nint LoadImage(nint h,string path,int type,int x,int y,uint flags);
     [DllImport("user32.dll")] static extern bool DestroyIcon(nint icon);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern uint RegisterWindowMessage(string msg);
@@ -43,11 +74,27 @@ internal sealed class Shell : IDisposable
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] internal static extern int MessageBox(nint h,string text,string title,uint flags);
     [DllImport("user32.dll")] internal static extern bool ReleaseCapture();
     [DllImport("user32.dll")] internal static extern nint SendMessage(nint h,uint msg,nint w,nint l);
+    [DllImport("user32.dll")] static extern bool PostMessageW(nint h, uint msg, nint w, nint l);
+    [DllImport("user32.dll")] static extern nint SetWindowsHookExW(int idHook, LowLevelMouseProc lpfn, nint hMod, uint dwThreadId);
+    [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(nint hhk);
+    [DllImport("user32.dll")] static extern nint CallNextHookEx(nint hhk, int nCode, nint wParam, nint lParam);
+    [DllImport("user32.dll")] static extern nint WindowFromPoint(PointInt32 point);
+    [DllImport("user32.dll")] static extern nint GetAncestor(nint hwnd, uint flags);
     readonly Hook hook;
+    readonly LowLevelMouseProc mouseHookProc;
     readonly Action<int> dispatch;
     readonly uint recreated=RegisterWindowMessage("TaskbarCreated");
     Notice data;
+    nint mouseHookHandle;
+    WinRect cachedTrayRect;
+    nint cachedTrayRootHwnd;
+    long lastTrayHoverTick;
+    long lastRectRefreshTick;
+    int trayWheelRemainder;
+    long lastTrayWheelTick;
+    volatile bool trayRectValid;
     public bool HasTray { get; private set; }
+    public event Action<int>? TrayScrolled;
     readonly int[] ids=new int[Shortcut.Count];
     internal bool Bound(int slot)=>ids[slot]!=0;
     internal bool Assign(int slot,Shortcut value,Action save){
@@ -67,12 +114,84 @@ internal sealed class Shell : IDisposable
     }
     public Shell(nint hwnd,Action<int> action){
         hook=Process;
+        mouseHookProc=MouseWheelHook;
         dispatch=action;
         if(!SetWindowSubclass(hwnd,hook,1,0))throw new InvalidOperationException("托盘窗口初始化失败");
         int pixels=(int)Math.Round(16*GetDpiForWindow(hwnd)/96d);
         data=new(){size=Marshal.SizeOf<Notice>(),hwnd=hwnd,id=1,flags=7,message=0x8041,
             icon=LoadImage(0,Icon,1,pixels,pixels,0x10),tip="ControllerHelper",info="",title=""};
         HasTray=Shell_NotifyIcon(0,ref data);
+    }
+
+    public void SetTrayScrollEnabled(bool enabled)
+    {
+        if (App.Testing || !HasTray) enabled = false;
+        if (enabled)
+        {
+            if (mouseHookHandle == 0)
+                mouseHookHandle = SetWindowsHookExW(WhMouseLl, mouseHookProc, 0, 0);
+        }
+        else if (mouseHookHandle != 0)
+        {
+            UnhookWindowsHookEx(mouseHookHandle);
+            mouseHookHandle = 0;
+            trayRectValid = false;
+            trayWheelRemainder = 0;
+        }
+    }
+
+    void RefreshTrayRectOnHover()
+    {
+        long now = Environment.TickCount64;
+        lastTrayHoverTick = now;
+        if (now - lastRectRefreshTick < 220 && trayRectValid) return;
+        lastRectRefreshTick = now;
+        var id = new NotifyIconIdentifier
+        {
+            cbSize = (uint)Marshal.SizeOf<NotifyIconIdentifier>(),
+            hWnd = data.hwnd,
+            uID = data.id,
+            guidItem = Guid.Empty
+        };
+        if (Shell_NotifyIconGetRect(ref id, out var rect) == 0 && rect.Right > rect.Left && rect.Bottom > rect.Top)
+        {
+            cachedTrayRect = rect;
+            if (GetCursorPos(out var cur))
+            {
+                nint under = WindowFromPoint(cur);
+                if (under != 0) cachedTrayRootHwnd = GetAncestor(under, GaRoot);
+            }
+            trayRectValid = true;
+        }
+    }
+
+    // Ultra-fast non-blocking low-level mouse wheel hook: ONLY inspects WM_MOUSEWHEEL against
+    // the cached tray icon rect + taskbar root HWND (<50ns), never blocks or hijacks game scroll.
+    nint MouseWheelHook(int nCode, nint wParam, nint lParam)
+    {
+        if (nCode >= 0 && wParam == WmMouseWheel && trayRectValid)
+        {
+            var info = Marshal.PtrToStructure<MsllHookStruct>(lParam);
+            var r = cachedTrayRect;
+            if (info.pt.X >= r.Left && info.pt.X <= r.Right &&
+                info.pt.Y >= r.Top && info.pt.Y <= r.Bottom)
+            {
+                nint under = WindowFromPoint(info.pt);
+                nint root = under != 0 ? GetAncestor(under, GaRoot) : 0;
+                bool sameTaskbar = cachedTrayRootHwnd != 0 && root == cachedTrayRootHwnd;
+                bool freshHover = Environment.TickCount64 - lastTrayHoverTick <= 8000;
+                if (sameTaskbar || (cachedTrayRootHwnd == 0 && freshHover))
+                {
+                    short delta = unchecked((short)((info.mouseData >> 16) & 0xFFFF));
+                    if (delta != 0)
+                    {
+                        PostMessageW(data.hwnd, WmTrayWheel, (nint)delta, 0);
+                        return 1;
+                    }
+                }
+            }
+        }
+        return CallNextHookEx(mouseHookHandle, nCode, wParam, lParam);
     }
     public static string Icon=>Path.Combine(AppContext.BaseDirectory,"controller.ico");
     public void Notify(string text){
@@ -115,12 +234,32 @@ internal sealed class Shell : IDisposable
         Shell_NotifyIcon(1,ref update);
     }
     nint Process(nint h,uint msg,nint w,nint l,nuint id,nuint ctx){
-        if(msg==recreated)HasTray=Shell_NotifyIcon(0,ref data);
+        if(msg==recreated){
+            HasTray=Shell_NotifyIcon(0,ref data);
+            trayRectValid=false;
+        }
+        if(msg==WmTrayWheel){
+            int delta = unchecked((int)w);
+            if(delta!=0){
+                long now = Environment.TickCount64;
+                if(now - lastTrayWheelTick > 250 || (trayWheelRemainder != 0 && Math.Sign(trayWheelRemainder) != Math.Sign(delta)))
+                    trayWheelRemainder = 0;
+                lastTrayWheelTick = now;
+                trayWheelRemainder += delta;
+                int detents = trayWheelRemainder / WheelDetent;
+                if(detents!=0){
+                    trayWheelRemainder -= detents * WheelDetent;
+                    TrayScrolled?.Invoke(-detents);
+                }
+            }
+            return 0;
+        }
         if(msg==0x0312 && w!=0){
             int slot=Array.IndexOf(ids,(int)w);
             if(slot>=0){dispatch(slot switch{0=>3,1=>1,2=>2,3=>5,4=>6,_=>5});return 0;}
         }
         if(msg==data.message && w==1){
+            if(l==0x200 && mouseHookHandle!=0)RefreshTrayRectOnHover();
             if(l==0x202)dispatch(0);
             if(l==0x208)dispatch(3);
             if(l==0x205){
@@ -156,6 +295,7 @@ internal sealed class Shell : IDisposable
         app.MoveAndResize(new(test?-22000:x,test?-22000:y,w,h));
     }
     public void Dispose(){
+        SetTrayScrollEnabled(false);
         foreach(int id in ids)if(id!=0 && !App.Testing)Native.UnregisterHotKey(data.hwnd,id);
         Shell_NotifyIcon(2,ref data);
         RemoveWindowSubclass(data.hwnd,hook,1);

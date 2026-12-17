@@ -23,7 +23,7 @@
   <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="Transparent"/>
   <Style TargetType="Border" x:Key="Card">
    <Setter Property="Padding" Value="13,11"/>
-   <Setter Property="CornerRadius" Value="12"/>
+   <Setter Property="CornerRadius" Value="8"/>
    <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
    <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
    <Setter Property="BorderThickness" Value="1"/>
@@ -35,12 +35,12 @@
    <Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
  </UserControl.Resources>
- <Border x:Name="ShellBorder" CornerRadius="18" BorderThickness="1">
+ <Border x:Name="ShellBorder" CornerRadius="8" BorderThickness="1">
   <Grid>
    <Image x:Name="OldTheme" Stretch="Fill" IsHitTestVisible="False"/>
    <Grid x:Name="Root" x:FieldModifier="public" Background="Transparent">
     <local:ThemeSurface x:Name="Surface" IsHitTestVisible="False"/>
-    <Border x:Name="BloomLayer" CornerRadius="17" IsHitTestVisible="False"/>
+    <Border x:Name="BloomLayer" CornerRadius="7" IsHitTestVisible="False"/>
 
     <Grid RowSpacing="8" Padding="16,12,16,12">
      <Grid.RowDefinitions>
@@ -50,14 +50,14 @@
       <RowDefinition Height="Auto"/>
      </Grid.RowDefinitions>
 
-     <!-- Row 0: Companion Header (40 DIP) -->
+     <!-- Row 0: Companion Header (38 DIP) -->
      <Grid x:Name="HeaderRow" Height="38" ColumnSpacing="8">
       <Grid.ColumnDefinitions>
        <ColumnDefinition Width="Auto"/>
        <ColumnDefinition/>
        <ColumnDefinition Width="Auto"/>
       </Grid.ColumnDefinitions>
-      <Button x:Name="BackBtn" x:FieldModifier="internal" Width="32" Height="32" Padding="0" CornerRadius="10"
+      <Button x:Name="BackBtn" x:FieldModifier="internal" Width="32" Height="32" Padding="0" CornerRadius="4"
               Style="{StaticResource SubtleButtonStyle}" AutomationProperties.Name="关闭弹出面板" ToolTipService.ToolTip="关闭弹出面板 (Alt + ← / Esc)">
        <Button.KeyboardAccelerators><KeyboardAccelerator Key="Left" Modifiers="Menu"/></Button.KeyboardAccelerators>
        <FontIcon Glyph="&#xE72B;" FontSize="14"/>
@@ -66,7 +66,7 @@
        <TextBlock x:Name="RouteTitle" x:FieldModifier="internal" FontSize="15" FontWeight="SemiBold" Text="按键与摇杆配置" TextTrimming="CharacterEllipsis"/>
        <TextBlock x:Name="RouteSubtitle" x:FieldModifier="internal" Style="{StaticResource Minor}" FontSize="11.5"/>
       </StackPanel>
-      <Button x:Name="CloseBtn" x:FieldModifier="internal" Grid.Column="2" Width="32" Height="32" Padding="0" CornerRadius="10"
+      <Button x:Name="CloseBtn" x:FieldModifier="internal" Grid.Column="2" Width="32" Height="32" Padding="0" CornerRadius="4"
               Style="{StaticResource SubtleButtonStyle}" AutomationProperties.Name="收起面板" ToolTipService.ToolTip="收起弹出面板">
        <FontIcon Glyph="&#xE711;" FontSize="11"/>
       </Button>
@@ -95,27 +95,34 @@
      </ScrollViewer>
      <Grid Grid.Row="2" x:Name="LogHost" Visibility="Collapsed"/>
 
-     <!-- Row 3: Contextual Companion Footer Actions -->
+     <!-- Row 3: Contextual Companion Footer Actions (with B-Tier Draft Save/Discard) -->
      <Grid x:Name="CompanionActions" Grid.Row="3" Padding="0,8,0,0" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
-      <StackPanel x:Name="ProfileFooterLeft" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Left" Visibility="Collapsed">
-       <Button x:Name="Import" Content="导入全部" Height="30" Padding="10,0" CornerRadius="8" FontSize="12"/>
-       <Button x:Name="Export" Content="导出全部" Height="30" Padding="10,0" CornerRadius="8" FontSize="12"/>
-      </StackPanel>
-      <Button x:Name="Bind" HorizontalAlignment="Right" Height="30" Padding="12,0" CornerRadius="8" FontSize="12"
-              Style="{StaticResource AccentButtonStyle}" Visibility="Collapsed">
-       <StackPanel Orientation="Horizontal" Spacing="5">
-        <FontIcon Glyph="&#xE710;" FontSize="11" VerticalAlignment="Center"/>
-        <TextBlock Text="绑定新游戏" VerticalAlignment="Center"/>
+      <Grid.ColumnDefinitions>
+       <ColumnDefinition/>
+       <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Left" VerticalAlignment="Center">
+       <StackPanel x:Name="ProfileFooterLeft" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
+        <Button x:Name="Import" Content="导入全部" Height="30" Padding="10,0" CornerRadius="4" FontSize="12"/>
+        <Button x:Name="Export" Content="导出全部" Height="30" Padding="10,0" CornerRadius="4" FontSize="12"/>
        </StackPanel>
-      </Button>
-      <TextBlock x:Name="Saved" x:FieldModifier="public" Style="{StaticResource Minor}" Text="自动保存" HorizontalAlignment="Left" Visibility="Collapsed"/>
-      <Button x:Name="Reset" Content="恢复默认" HorizontalAlignment="Right" Height="30" Padding="10,0" CornerRadius="8" FontSize="12" Visibility="Collapsed"/>
+       <TextBlock x:Name="Saved" x:FieldModifier="public" Style="{StaticResource Minor}" Text="已保存" Visibility="Collapsed"/>
+      </StackPanel>
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center">
+       <Button x:Name="Reset" Content="恢复默认" Height="30" Padding="10,0" CornerRadius="4" FontSize="12" Visibility="Collapsed"/>
+       <Button x:Name="DiscardDraftBtn" x:FieldModifier="internal" Content="取消" Height="30" Padding="10,0" CornerRadius="4" FontSize="12" Visibility="Collapsed"/>
+       <Button x:Name="SaveDraftBtn" x:FieldModifier="internal" Content="保存" Height="30" Padding="12,0" CornerRadius="4" FontSize="12"
+               Style="{StaticResource AccentButtonStyle}" Visibility="Collapsed"/>
+       <Button x:Name="Bind" Height="30" Padding="12,0" CornerRadius="4" FontSize="12"
+               Style="{StaticResource AccentButtonStyle}" Visibility="Collapsed">
+        <StackPanel Orientation="Horizontal" Spacing="5">
+         <FontIcon Glyph="&#xE710;" FontSize="11" VerticalAlignment="Center"/>
+         <TextBlock Text="绑定新游戏" VerticalAlignment="Center"/>
+        </StackPanel>
+       </Button>
+      </StackPanel>
      </Grid>
     </Grid>
-
-    <Canvas x:Name="Glow" IsHitTestVisible="False" Opacity="0">
-     <Canvas.OpacityTransition><ScalarTransition Duration="0:0:0.15"/></Canvas.OpacityTransition>
-    </Canvas>
    </Grid>
   </Grid>
  </Border>

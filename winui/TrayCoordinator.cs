@@ -32,8 +32,12 @@ internal enum CompanionRoute
 internal sealed class TrayCoordinator : IDisposable
 {
     internal const int PrimaryWidthDip = 392;
-    internal const int PrimaryBaseHeightDip = 552;
+    internal const int PrimaryMinWidthDip = 256;
+    internal const int PrimaryBaseHeightDip = 528;
+    internal const int PrimaryMinHeightDip = 168;
     internal const int PrimaryMaxHeightDip = 604;
+    internal const int PureOrbWidthDip = 272;
+    internal const int PureOrbRestHeightDip = 188;
     internal const int CompanionWidthDip = 448;
     internal const int CompanionHeightDip = 552;
     const int PairGapDip = 8;
@@ -76,6 +80,7 @@ internal sealed class TrayCoordinator : IDisposable
     bool companionOwned;
     bool disposed;
     long lastDismissedTick = -1000;
+    int primaryWidthDip = PrimaryWidthDip;
     int primaryHeightDip = PrimaryBaseHeightDip;
     CompanionRoute currentRoute = CompanionRoute.None;
 
@@ -88,7 +93,9 @@ internal sealed class TrayCoordinator : IDisposable
 
     internal Func<bool>? IsModalBusy;
     internal Action? GroupDismissing;
+    internal Action? GroupDeactivated;
     internal Action<CompanionRoute>? RouteChanged;
+    internal Action<bool>? VisibilityChanged;
 
     internal TrayCoordinator(Window primaryWindow, Window companionWindow)
     {
@@ -152,11 +159,15 @@ internal sealed class TrayCoordinator : IDisposable
         if (!value && IsAnyVisible) ScheduleDismissCheck();
     }
 
-    internal void SetPrimaryHeight(int heightDip)
+    internal void SetPrimaryHeight(int heightDip) => SetPrimarySize(primaryWidthDip, heightDip);
+
+    internal void SetPrimarySize(int widthDip, int heightDip)
     {
-        int clamped = Math.Clamp(heightDip, PrimaryBaseHeightDip, PrimaryMaxHeightDip);
-        if (clamped == primaryHeightDip) return;
-        primaryHeightDip = clamped;
+        int clampedW = Math.Clamp(widthDip, PrimaryMinWidthDip, PrimaryWidthDip);
+        int clampedH = Math.Clamp(heightDip, PrimaryMinHeightDip, PrimaryMaxHeightDip);
+        if (clampedW == primaryWidthDip && clampedH == primaryHeightDip) return;
+        primaryWidthDip = clampedW;
+        primaryHeightDip = clampedH;
         if (IsPrimaryVisible)
         {
             PlacePrimary(preservePosition: true);
@@ -175,6 +186,7 @@ internal sealed class TrayCoordinator : IDisposable
             Shell.SetForegroundWindow(primaryHwnd);
         }
         if (IsCompanionVisible) PlaceCompanion();
+        VisibilityChanged?.Invoke(true);
     }
 
     internal void OpenRoute(CompanionRoute route, bool toggleIfSame = true)
@@ -233,6 +245,7 @@ internal sealed class TrayCoordinator : IDisposable
         try { companion.AppWindow.Hide(); } catch { }
         try { primary.AppWindow.Hide(); } catch { }
         RouteChanged?.Invoke(CompanionRoute.None);
+        VisibilityChanged?.Invoke(false);
     }
 
     internal void SyncCompanionPosition()
@@ -244,7 +257,7 @@ internal sealed class TrayCoordinator : IDisposable
     {
         if (App.Testing)
         {
-            primary.AppWindow.MoveAndResize(new RectInt32(-22000, -22000, PrimaryWidthDip, primaryHeightDip));
+            primary.AppWindow.MoveAndResize(new RectInt32(-22000, -22000, primaryWidthDip, primaryHeightDip));
             return;
         }
 
@@ -252,14 +265,26 @@ internal sealed class TrayCoordinator : IDisposable
         if (preservePosition && IsPrimaryVisible)
         {
             var curPos = primary.AppWindow.Position;
-            work = DisplayArea.GetFromPoint(new PointInt32(curPos.X + 20, curPos.Y + 20), DisplayAreaFallback.Primary).WorkArea;
+            var curSize = primary.AppWindow.Size;
+            work = DisplayArea.GetFromPoint(new PointInt32(curPos.X + curSize.Width / 2, curPos.Y + curSize.Height / 2), DisplayAreaFallback.Primary).WorkArea;
             double sc = Math.Max(1.0, GetDpiForWindow(primaryHwnd) / 96.0);
-            int w = Math.Min(work.Width - 16, (int)Math.Ceiling(PrimaryWidthDip * sc));
-            int h = Math.Min(work.Height - 24, (int)Math.Ceiling(primaryHeightDip * sc));
-            // Keep bottom edge anchored when growing upward for bind banner or warnings.
-            int bottom = curPos.Y + primary.AppWindow.Size.Height;
-            int y = Math.Clamp(bottom - h, work.Y + 12, work.Y + work.Height - h - 12);
-            int x = Math.Clamp(curPos.X, work.X + 12, work.X + work.Width - w - 12);
+            int marginPx = (int)Math.Round(EdgeMarginDip * sc);
+            int maxW = Math.Max(160, work.Width - marginPx * 2);
+            int maxH = Math.Max(160, work.Height - marginPx * 2);
+            int w = Math.Min(maxW, (int)Math.Ceiling(primaryWidthDip * sc));
+            int h = Math.Min(maxH, (int)Math.Ceiling(primaryHeightDip * sc));
+
+            // Keep bottom edge anchored when growing/shrinking vertically, and keep right edge anchored
+            // when near the right half of the monitor (standard tray position).
+            int bottom = curPos.Y + curSize.Height;
+            int right = curPos.X + curSize.Width;
+            bool rightHalf = curPos.X + curSize.Width / 2 >= work.X + work.Width / 2;
+            int minX = work.X + marginPx;
+            int maxX = Math.Max(minX, work.X + work.Width - w - marginPx);
+            int minY = work.Y + marginPx;
+            int maxY = Math.Max(minY, work.Y + work.Height - h - marginPx);
+            int x = Math.Clamp(rightHalf ? right - w : curPos.X, minX, maxX);
+            int y = Math.Clamp(bottom - h, minY, maxY);
             primary.AppWindow.MoveAndResize(new RectInt32(x, y, w, h));
             return;
         }
@@ -270,8 +295,8 @@ internal sealed class TrayCoordinator : IDisposable
 
         double scale = Math.Max(1.0, GetDpiForWindow(primaryHwnd) / 96.0);
         int margin = (int)Math.Round(EdgeMarginDip * scale);
-        int pw = Math.Min(work.Width - margin * 2, (int)Math.Ceiling(PrimaryWidthDip * scale));
-        int ph = Math.Min(work.Height - margin * 2, (int)Math.Ceiling(primaryHeightDip * scale));
+        int pw = Math.Min(Math.Max(160, work.Width - margin * 2), (int)Math.Ceiling(primaryWidthDip * scale));
+        int ph = Math.Min(Math.Max(160, work.Height - margin * 2), (int)Math.Ceiling(primaryHeightDip * scale));
         int px = work.X + work.Width - pw - margin;
         int py = work.Y + work.Height - ph - margin;
         primary.AppWindow.MoveAndResize(new RectInt32(px, py, pw, ph));
@@ -323,20 +348,20 @@ internal sealed class TrayCoordinator : IDisposable
 
     void ScheduleDismissCheck()
     {
-        if (App.Testing || disposed || pinned || transferDepth > 0 || !IsAnyVisible) return;
-        int gen = ++dismissGen;
+        if (App.Testing || disposed || transferDepth > 0 || !IsAnyVisible) return;
+        dismissGen++;
         if (recheckQueued) return;
         recheckQueued = true;
         dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
             recheckQueued = false;
-            if (gen == dismissGen) EvaluateDismiss(gen, allowRetry: true);
+            EvaluateDismiss(dismissGen, allowRetry: true);
         });
     }
 
     void EvaluateDismiss(int gen, bool allowRetry)
     {
-        if (App.Testing || disposed || gen != dismissGen || pinned || transferDepth > 0 || !IsAnyVisible)
+        if (App.Testing || disposed || gen != dismissGen || transferDepth > 0 || !IsAnyVisible)
             return;
         if (IsModalBusy?.Invoke() == true)
             return;
@@ -360,7 +385,10 @@ internal sealed class TrayCoordinator : IDisposable
         if (BelongsToGroup(fg))
             return;
 
-        HideAll(recordDismissTime: true);
+        // Always notify genuine deactivation (even when Pinned) so any pending 2.5s mode countdown cancels cleanly.
+        GroupDeactivated?.Invoke();
+        if (!pinned)
+            HideAll(recordDismissTime: true);
     }
 
     bool BelongsToGroup(nint hwnd)

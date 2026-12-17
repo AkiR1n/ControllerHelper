@@ -43,7 +43,14 @@ internal sealed class GlassBackdrop : IDisposable
         _ = CreateDispatcherQueueController(options, out dispatcherQueueController);
     }
 
+    const int DwmwaUseImmersiveDarkMode = 20;
+    const int DwmwaWindowCornerPreference = 33;
+    const int DwmwaBorderColor = 34;
+    const int DwmwaColorNone = unchecked((int)0xFFFFFFFEu);
+    const int DwmwaColorDefault = unchecked((int)0xFFFFFFFFu);
+
     readonly Window window;
+    readonly Windows.UI.ViewManagement.AccessibilitySettings access = new();
     DesktopAcrylicController? controller;
     SystemBackdropConfiguration? config;
     bool disposed;
@@ -109,7 +116,9 @@ internal sealed class GlassBackdrop : IDisposable
     {
         Dark = dark;
         Level = level;
-        if (disposed || !Supported || controller == null || config == null) return;
+        if (disposed) return;
+        ApplyChrome(WinRT.Interop.WindowNative.GetWindowHandle(window), dark, access.HighContrast);
+        if (!Supported || controller == null || config == null) return;
         try
         {
             config.Theme = dark ? SystemBackdropTheme.Dark : SystemBackdropTheme.Light;
@@ -150,9 +159,9 @@ internal sealed class GlassBackdrop : IDisposable
                 controller.LuminosityOpacity = dark ? 0.62f : 0.72f;
                 break;
 
-            default: // GlassLevel.Solid
-                controller.TintOpacity = dark ? 0.90f : 0.92f;
-                controller.LuminosityOpacity = dark ? 0.95f : 0.96f;
+            default: // GlassLevel.Solid — genuinely opaque surface
+                controller.TintOpacity = 1.0f;
+                controller.LuminosityOpacity = 1.0f;
                 break;
         }
     }
@@ -190,20 +199,20 @@ internal sealed class GlassBackdrop : IDisposable
 
     internal static Brush WindowFallbackFill(bool dark, GlassLevel level, bool acrylicActive)
     {
-        if (acrylicActive) return new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        if (acrylicActive && level != GlassLevel.Solid) return new SolidColorBrush(Microsoft.UI.Colors.Transparent);
 
         Color fill = dark
             ? level switch
             {
-                GlassLevel.Ultra => Color.FromArgb(236, 16, 20, 30),
-                GlassLevel.High => Color.FromArgb(244, 18, 22, 32),
-                _ => Color.FromArgb(255, 22, 26, 36)
+                GlassLevel.Ultra => Color.FromArgb(236, 20, 23, 30),
+                GlassLevel.High => Color.FromArgb(244, 24, 27, 34),
+                _ => Color.FromArgb(255, 28, 31, 38)
             }
             : level switch
             {
-                GlassLevel.Ultra => Color.FromArgb(238, 245, 248, 253),
-                GlassLevel.High => Color.FromArgb(246, 243, 246, 252),
-                _ => Color.FromArgb(255, 240, 244, 250)
+                GlassLevel.Ultra => Color.FromArgb(238, 246, 248, 252),
+                GlassLevel.High => Color.FromArgb(246, 243, 245, 249),
+                _ => Color.FromArgb(255, 243, 243, 243)
             };
 
         return new SolidColorBrush(fill);
@@ -214,43 +223,40 @@ internal sealed class GlassBackdrop : IDisposable
         Color fill = dark
             ? level switch
             {
-                GlassLevel.Ultra => Color.FromArgb(92, 28, 34, 48),
-                GlassLevel.High => Color.FromArgb(136, 26, 32, 46),
-                _ => Color.FromArgb(228, 30, 35, 48)
+                GlassLevel.Ultra => Color.FromArgb(88, 34, 38, 48),
+                GlassLevel.High => Color.FromArgb(128, 36, 40, 50),
+                _ => Color.FromArgb(255, 38, 41, 48)
             }
             : level switch
             {
-                GlassLevel.Ultra => Color.FromArgb(146, 255, 255, 255),
-                GlassLevel.High => Color.FromArgb(184, 255, 255, 255),
-                _ => Color.FromArgb(238, 255, 255, 255)
+                GlassLevel.Ultra => Color.FromArgb(156, 255, 255, 255),
+                GlassLevel.High => Color.FromArgb(196, 255, 255, 255),
+                _ => Color.FromArgb(255, 252, 252, 252)
             };
 
         return new SolidColorBrush(fill);
     }
 
-    internal static Brush SpecularBorder(bool dark)
+    // Native Windows 11 single 1-physical-pixel window surface hairline (replaces bright white outer borders).
+    internal static Brush WindowHairlineBrush(bool dark) =>
+        new SolidColorBrush(dark
+            ? Color.FromArgb(0x22, 255, 255, 255)
+            : Color.FromArgb(0x1A, 0, 0, 0));
+
+    // Native Windows 11 subtle card border (Fluent 2 CardStrokeColorDefault).
+    internal static Brush CardStroke(bool dark) =>
+        new SolidColorBrush(dark
+            ? Color.FromArgb(0x18, 255, 255, 255)
+            : Color.FromArgb(0x12, 0, 0, 0));
+
+    internal static Thickness HairlineThickness(double scale)
     {
-        var brush = new LinearGradientBrush
-        {
-            StartPoint = new Point(0.15, 0.0),
-            EndPoint = new Point(0.85, 1.0)
-        };
-
-        if (dark)
-        {
-            brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(68, 255, 255, 255), Offset = 0.0 });
-            brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(22, 255, 255, 255), Offset = 0.45 });
-            brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(16, 255, 255, 255), Offset = 1.0 });
-        }
-        else
-        {
-            brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(192, 255, 255, 255), Offset = 0.0 });
-            brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(46, 25, 40, 70), Offset = 0.55 });
-            brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(32, 20, 35, 65), Offset = 1.0 });
-        }
-
-        return brush;
+        double px = 1.0 / Math.Max(1.0, scale);
+        return new Thickness(px);
     }
+
+    // Kept for legacy callers; softened to subtle Win11 Fluent 2 elevation stroke (no bright white edge).
+    internal static Brush SpecularBorder(bool dark) => CardStroke(dark);
 
     internal static Brush AmbientBloom(Color inColor, Color outColor, bool dark, bool muted)
     {
@@ -262,16 +268,16 @@ internal sealed class GlassBackdrop : IDisposable
 
         if (muted)
         {
-            byte a = dark ? (byte)18 : (byte)12;
+            byte a = dark ? (byte)14 : (byte)10;
             Color neutral = ProtocolTheme.WithAlpha(ProtocolTheme.MutedGray, a);
             brush.GradientStops.Add(new GradientStop { Color = neutral, Offset = 0.0 });
             brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0, neutral.R, neutral.G, neutral.B), Offset = 1.0 });
             return brush;
         }
 
-        byte edgeIn = dark ? (byte)42 : (byte)26;
-        byte center = dark ? (byte)14 : (byte)10;
-        byte edgeOut = dark ? (byte)44 : (byte)28;
+        byte edgeIn = dark ? (byte)32 : (byte)20;
+        byte center = dark ? (byte)10 : (byte)7;
+        byte edgeOut = dark ? (byte)34 : (byte)22;
         Color mid = ProtocolTheme.Mix(inColor, outColor, 0.5);
 
         brush.GradientStops.Add(new GradientStop { Color = ProtocolTheme.WithAlpha(inColor, edgeIn), Offset = 0.0 });
@@ -280,11 +286,33 @@ internal sealed class GlassBackdrop : IDisposable
         return brush;
     }
 
-    internal static void ApplyWindowCorners(nint hwnd, bool round = true)
+    internal static void ApplyChrome(nint hwnd, bool dark, bool highContrast = false, bool round = true)
     {
         if (hwnd == 0) return;
-        int pref = round ? 2 : 1; // DWMWCP_ROUND = 2, DWMWCP_DONOTROUND = 1
-        try { _ = DwmSetWindowAttribute(hwnd, 33, ref pref, sizeof(int)); }
+        try
+        {
+            int darkVal = dark ? 1 : 0;
+            _ = DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref darkVal, sizeof(int));
+        }
+        catch { }
+
+        try
+        {
+            int pref = round ? 2 : 1; // DWMWCP_ROUND = 2, DWMWCP_DONOTROUND = 1
+            _ = DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref pref, sizeof(int));
+        }
+        catch { }
+
+        try
+        {
+            // Suppress Windows 11's default bright/accent DWM outer frame on borderless flyouts;
+            // restore OS default border under High Contrast for accessibility.
+            int border = highContrast ? DwmwaColorDefault : DwmwaColorNone;
+            _ = DwmSetWindowAttribute(hwnd, DwmwaBorderColor, ref border, sizeof(int));
+        }
         catch { }
     }
+
+    internal static void ApplyWindowCorners(nint hwnd, bool round = true) =>
+        ApplyChrome(hwnd, dark: true, highContrast: false, round: round);
 }

@@ -1,0 +1,229 @@
+using System;
+using System.Linq;
+
+namespace ControllerHelper;
+
+internal enum CandidateStepKind
+{
+    None = 0,
+    Started = 1,
+    Updated = 2,
+    RevertedToOrigin = 3
+}
+
+// Pure, clock-injectable state machine for A-tier 2.5-second delayed mode switching.
+// Guarantees rapid scrolling never churns ViGEmBus / HidHide / HID handles, and guarantees
+// one-shot confirmation with cancellation on outside dismiss, Esc, pause, disconnect, or scroll-back.
+internal sealed class ModeCandidateController
+{
+    public const int DefaultDelayMs = 2500;
+
+    public bool Active { get; private set; }
+    public long Generation { get; private set; }
+    public string ProfileKey { get; private set; } = "";
+    public OutputMode OriginMode { get; private set; } = OutputMode.XInput;
+    public OutputMode TargetMode { get; private set; } = OutputMode.XInput;
+    public long StartedAtMs { get; private set; }
+    public long DeadlineMs { get; private set; }
+    public int DurationMs { get; private set; } = DefaultDelayMs;
+    public bool FromTray { get; private set; }
+
+    public static string KeyFor(Profile p) =>
+        string.IsNullOrEmpty(p.Exe) ? "<default>" : p.Exe.ToLowerInvariant();
+
+    public CandidateStepKind StartOrStep(
+        string profileKey,
+        OutputMode committedMode,
+        OutputMode candidateMode,
+        long nowMs,
+        int delayMs = DefaultDelayMs,
+        bool fromTray = false)
+    {
+        int duration = Math.Clamp(delayMs, 250, 10000);
+        if (candidateMode == committedMode)
+        {
+            if (Active)
+            {
+                Cancel();
+                return CandidateStepKind.RevertedToOrigin;
+            }
+            return CandidateStepKind.None;
+        }
+
+        bool wasActive = Active;
+        Active = true;
+        Generation++;
+        ProfileKey = profileKey;
+        OriginMode = committedMode;
+        TargetMode = candidateMode;
+        StartedAtMs = nowMs;
+        DurationMs = duration;
+        DeadlineMs = nowMs + duration;
+        FromTray = fromTray;
+        return wasActive ? CandidateStepKind.Updated : CandidateStepKind.Started;
+    }
+
+    public double RemainingFraction(long nowMs)
+    {
+        if (!Active || DurationMs <= 0) return 0.0;
+        return Math.Clamp((DeadlineMs - nowMs) / (double)DurationMs, 0.0, 1.0);
+    }
+
+    public double RemainingSeconds(long nowMs)
+    {
+        if (!Active) return 0.0;
+        return Math.Max(0.0, (DeadlineMs - nowMs) / 1000.0);
+    }
+
+    // One-shot explicit confirmation (click front orb / click active dot / press Enter).
+    public bool TryConsumeConfirm(long expectedGeneration, out OutputMode targetMode, out string profileKey)
+    {
+        targetMode = TargetMode;
+        profileKey = ProfileKey;
+        if (!Active || (expectedGeneration != 0 && expectedGeneration != Generation))
+            return false;
+
+        Active = false;
+        Generation++;
+        FromTray = false;
+        return true;
+    }
+
+    // One-shot timer expiry check: strictly waits until nowMs >= DeadlineMs.
+    public bool TryConsumeDue(long nowMs, out OutputMode targetMode, out string profileKey, out bool fromTray)
+    {
+        targetMode = TargetMode;
+        profileKey = ProfileKey;
+        fromTray = FromTray;
+        if (!Active || nowMs < DeadlineMs)
+            return false;
+
+        Active = false;
+        Generation++;
+        FromTray = false;
+        return true;
+    }
+
+    public bool Cancel()
+    {
+        if (!Active) return false;
+        Active = false;
+        Generation++;
+        FromTray = false;
+        return true;
+    }
+}
+
+// Per-profile B-tier draft buffer for explicit Save / Discard in Companion editors.
+// Tracks exact field-level edits relative to Baseline and merges ONLY modified B-tier fields
+// onto the latest committed Profile on Save so concurrent C-tier volume/rumble/mic updates are never clobbered.
+internal sealed class ProfileDraftSession
+{
+    public string ProfileKey { get; private set; } = "<default>";
+    public Profile Baseline { get; private set; } = new();
+    public Profile Working { get; private set; } = new();
+
+    public void Bind(Profile committed)
+    {
+        ProfileKey = ModeCandidateController.KeyFor(committed);
+        Baseline = committed.Copy();
+        Working = committed.Copy();
+    }
+
+    public bool Matches(Profile p) =>
+        ProfileKey.Equals(ModeCandidateController.KeyFor(p), StringComparison.OrdinalIgnoreCase);
+
+    public int DirtyCount
+    {
+        get
+        {
+            int count = 0;
+            if (Working.Guide != Baseline.Guide) count++;
+            if (Working.Shift != Baseline.Shift) count++;
+            if (Working.HoldMs != Baseline.HoldMs) count++;
+            for (int i = 0; i < Profile.Sources.Length; i++)
+            {
+                if (Working.Keys[i] != Baseline.Keys[i] ||
+                    Working.Alternate[i] != Baseline.Alternate[i] ||
+                    Working.Hold[i] != Baseline.Hold[i])
+                    count++;
+                if (Working.KeyboardKeys[i] != Baseline.KeyboardKeys[i])
+                    count++;
+            }
+            if (Working.Left != Baseline.Left) count++;
+            if (Working.Right != Baseline.Right) count++;
+            if (Working.Trigger != Baseline.Trigger) count++;
+            if (Working.Curve != Baseline.Curve) count++;
+            if (Working.Flip != Baseline.Flip) count++;
+            if (Working.Swap != Baseline.Swap) count++;
+            if (Working.TouchMouse != Baseline.TouchMouse) count++;
+            if (Working.TouchInertia != Baseline.TouchInertia) count++;
+            if (Working.Gyro != Baseline.Gyro) count++;
+            if (Working.Gain != Baseline.Gain) count++;
+            if (Working.InvertGyro != Baseline.InvertGyro) count++;
+            if (Working.Smooth != Baseline.Smooth) count++;
+            if (Working.Resistance != Baseline.Resistance) count++;
+            if (!Equals(Working.TriggerEffects, Baseline.TriggerEffects)) count++;
+            if (Working.Exclusive != Baseline.Exclusive) count++;
+            return count;
+        }
+    }
+
+    public bool IsDirty => DirtyCount > 0;
+
+    // Merge ONLY modified B-tier fields onto latestCommitted, preserving concurrent C-tier live values
+    // (Rumble, Light, Speaker, MuteMic, Mode, Name, Exe, WhileRunning).
+    public void MergeInto(Profile target)
+    {
+        if (Working.Guide != Baseline.Guide) target.Guide = Working.Guide;
+        if (Working.Shift != Baseline.Shift) target.Shift = Working.Shift;
+        if (Working.HoldMs != Baseline.HoldMs) target.HoldMs = Working.HoldMs;
+
+        for (int i = 0; i < Profile.Sources.Length; i++)
+        {
+            if (Working.Keys[i] != Baseline.Keys[i]) target.Keys[i] = Working.Keys[i];
+            if (Working.Alternate[i] != Baseline.Alternate[i]) target.Alternate[i] = Working.Alternate[i];
+            if (Working.Hold[i] != Baseline.Hold[i]) target.Hold[i] = Working.Hold[i];
+            if (Working.KeyboardKeys[i] != Baseline.KeyboardKeys[i]) target.KeyboardKeys[i] = Working.KeyboardKeys[i];
+        }
+
+        if (Working.Left != Baseline.Left) target.Left = Working.Left;
+        if (Working.Right != Baseline.Right) target.Right = Working.Right;
+        if (Working.Trigger != Baseline.Trigger) target.Trigger = Working.Trigger;
+        if (Working.Curve != Baseline.Curve) target.Curve = Working.Curve;
+        if (Working.Flip != Baseline.Flip) target.Flip = Working.Flip;
+        if (Working.Swap != Baseline.Swap) target.Swap = Working.Swap;
+
+        if (Working.TouchMouse != Baseline.TouchMouse) target.TouchMouse = Working.TouchMouse;
+        if (Working.TouchInertia != Baseline.TouchInertia) target.TouchInertia = Working.TouchInertia;
+        if (Working.Gyro != Baseline.Gyro) target.Gyro = Working.Gyro;
+        if (Working.Gain != Baseline.Gain) target.Gain = Working.Gain;
+        if (Working.InvertGyro != Baseline.InvertGyro) target.InvertGyro = Working.InvertGyro;
+        if (Working.Smooth != Baseline.Smooth) target.Smooth = Working.Smooth;
+
+        if (Working.Resistance != Baseline.Resistance) target.Resistance = Working.Resistance;
+        if (!Equals(Working.TriggerEffects, Baseline.TriggerEffects)) target.TriggerEffects = Working.TriggerEffects;
+        if (Working.Exclusive != Baseline.Exclusive) target.Exclusive = Working.Exclusive;
+
+        // Refresh baseline & working from the merged committed state.
+        Bind(target);
+    }
+
+    public void Discard()
+    {
+        Working = Baseline.Copy();
+    }
+
+    // Refresh non-dirty C-tier live fields from latest committed profile so UI stays synchronized.
+    public void SyncLiveFieldsFrom(Profile committed)
+    {
+        if (!Matches(committed)) return;
+        Baseline.Mode = Working.Mode = committed.Mode;
+        Baseline.Rumble = Working.Rumble = committed.Rumble;
+        Baseline.Light = Working.Light = committed.Light;
+        Baseline.Speaker = Working.Speaker = committed.Speaker;
+        Baseline.MuteMic = Working.MuteMic = committed.MuteMic;
+        Baseline.Name = Working.Name = committed.Name;
+        Baseline.WhileRunning = Working.WhileRunning = committed.WhileRunning;
+    }
+}
