@@ -33,16 +33,16 @@ sealed class RadialDetector
 {
     long heldSince = -1;
     bool waitFullRelease;
-    RadialTrigger lastTrigger = RadialTrigger.Disabled;
+    RadialTrigger? lastTrigger;
 
     public bool Update(Frame f, RadialTrigger trigger, long nowMs)
     {
-        if (trigger != lastTrigger)
+        if (lastTrigger != trigger)
         {
             heldSince = -1;
             int nextMask = RadialTriggers.ButtonMask(trigger);
-            // If any trigger button is already held on trigger change, wait for neutral first.
-            waitFullRelease = nextMask != 0 && (f.Bits & nextMask) != 0;
+            // If switching from one active trigger to another while buttons are already held, wait for neutral first.
+            waitFullRelease = lastTrigger.HasValue && nextMask != 0 && (f.Bits & nextMask) != 0;
             lastTrigger = trigger;
         }
         if (trigger == RadialTrigger.Disabled) return false;
@@ -91,6 +91,7 @@ sealed class RadialDetector
     {
         heldSince = -1;
         waitFullRelease = requireRelease;
+        lastTrigger = null;
     }
 }
 
