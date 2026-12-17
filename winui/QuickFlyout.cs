@@ -1599,9 +1599,9 @@ internal sealed class QuickFlyout : UserControl
         if (app.Coordinator == null) return;
         int baseH = CommittedMode switch
         {
-            OutputMode.Direct => directBtOnlyText.Visibility == Visibility.Visible ? 356 : 396,
-            OutputMode.Keyboard => 404,
-            _ => 468
+            OutputMode.Direct => directBtOnlyText.Visibility == Visibility.Visible ? 368 : 414,
+            OutputMode.Keyboard => 408,
+            _ => 506
         };
         if (previewStatusLine.Visibility == Visibility.Visible) baseH += 22;
         if (Notice.Visibility == Visibility.Visible) baseH += 46;
