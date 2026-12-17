@@ -76,18 +76,18 @@ sealed class PassiveRateMeter
         if (lastFrameMs >= 0 && (nowMs < lastFrameMs || nowMs - lastFrameMs > JumpResetMs))
             Reset();
 
-        if (firstFrameMs < 0)
-        {
-            firstFrameMs = nowMs;
-            lastCheckpointMs = nowMs;
-            Push(nowMs, 0);
-        }
-
         totalFrames += frames;
         lastFrameMs = nowMs;
         Fresh = true;
 
-        if (nowMs - lastCheckpointMs >= SampleStepMs)
+        if (firstFrameMs < 0)
+        {
+            firstFrameMs = nowMs;
+            lastCheckpointMs = nowMs;
+            // Anchor baseline AFTER the initial fencepost batch so [t0, t0+1000ms] counts only elapsed intervals.
+            Push(nowMs, totalFrames);
+        }
+        else if (nowMs - lastCheckpointMs >= SampleStepMs)
         {
             Push(nowMs, totalFrames);
             lastCheckpointMs = nowMs;
